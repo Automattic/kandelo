@@ -1,5 +1,5 @@
 import { expect, test } from "../playwright-test";
-import { gotoInPreview } from "./support/kandelo-machine";
+import { gotoInPreview } from "./support/kandelo-computer";
 
 for (const { title, options } of [
   { title: "preview navigation waits for the destination document to commit", options: undefined },

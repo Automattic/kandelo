@@ -1,7 +1,7 @@
 // Pointer geometry for a KMS display pane: which pixels of the program's
 // mode a point on the page names.
 //
-// WHY from the stats slots: on a kgpu display machine the GPU worker's
+// WHY from the stats slots: on a kgpu display computer the GPU worker's
 // presenter draws display-sized frames with the mode letterboxed inside
 // (crates/gpu-executor `letterbox`), so the frame size (slots 2/3) is not
 // the mode's. Rust decides that rectangle and KgpuHost publishes it with

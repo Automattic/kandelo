@@ -8,9 +8,9 @@
 
 import * as React from "react";
 import type {
-  ActiveComputer, MachineStatus, DmesgLine, Snapshot, WebPreviewState, DemoPresentation,
+  ActiveComputer, ComputerStatus, DmesgLine, Snapshot, WebPreviewState, DemoPresentation,
   SurfaceAvailability, GalleryItem, GalleryTab, LazyDownloadEvent, LazyDownloadSummary,
-  MachineProgress, DiskStorage,
+  ComputerProgress, DiskStorage,
 } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import { visibleLazyDownloadSummaries } from "../../../../../web-libs/kandelo-session/src/lazy-download";
 import type {
@@ -47,9 +47,9 @@ export function useRemovePty(): (path: string) => void {
   return React.useCallback((path: string) => host.removePty(path), [host]);
 }
 
-export function useStatus(): MachineStatus {
+export function useStatus(): ComputerStatus {
   const host = useActiveComputer();
-  const [s, setS] = React.useState<MachineStatus>(() => host.getStatus());
+  const [s, setS] = React.useState<ComputerStatus>(() => host.getStatus());
   React.useEffect(() => host.subscribeStatus(setS), [host]);
   return s;
 }
@@ -72,14 +72,14 @@ export function useDmesg(): DmesgLine[] {
  * Seeds from the getter because the boot may already be under way by the time
  * this component mounts — an eager image starts loading at module load.
  */
-export function useMachineProgress(): MachineProgress | null {
+export function useComputerProgress(): ComputerProgress | null {
   const host = useActiveComputer();
-  const [progress, setProgress] = React.useState<MachineProgress | null>(() =>
-    host.getMachineProgress()
+  const [progress, setProgress] = React.useState<ComputerProgress | null>(() =>
+    host.getComputerProgress()
   );
   React.useEffect(() => {
-    setProgress(host.getMachineProgress());
-    return host.subscribeMachineProgress(setProgress);
+    setProgress(host.getComputerProgress());
+    return host.subscribeComputerProgress(setProgress);
   }, [host]);
   return progress;
 }
@@ -132,7 +132,7 @@ export function useLazyDownloads(): VisibleLazyDownload[] {
     const off = host.subscribeLazyDownloads(applyEvent);
     const offSummaries = host.subscribeLazyDownloadSummaries(() => {
       if (host.lazyDownloadSummaries().length !== 0) return;
-      // WHY: persistent failures belong to this machine's asset state. A new
+      // WHY: persistent failures belong to this computer's asset state. A new
       // boot clears that authoritative state without a raw transfer event;
       // carrying the old error forward would falsely accuse the replacement.
       for (const timer of timers.values()) clearTimeout(timer);
@@ -253,7 +253,7 @@ export function useDemoExchange(): DemoExchangeConfig | null {
   return state;
 }
 
-/** Kandelo exchange: whether and how the machine accepts files. */
+/** Kandelo exchange: whether and how the computer accepts files. */
 export function useExchangeConsumer(): ExchangeConsumerStateView | null {
   const host = useActiveComputer();
   const [state, setState] = React.useState(() => host.getExchange().consumer);

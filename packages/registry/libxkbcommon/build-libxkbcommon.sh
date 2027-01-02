@@ -69,7 +69,7 @@ mkdir -p "$INSTALL_DIR"
 find "$INSTALL_DIR" -mindepth 1 -delete
 
 # The XKB data paths are compiled into the library and resolved inside
-# the Kandelo machine, not under the install prefix: the xkeyboard-config
+# the Kandelo computer, not under the install prefix: the xkeyboard-config
 # package's rules sit at /usr/share/X11/xkb there. --datadir sets the
 # legacy X11 root, which upstream derives from it and exposes no option
 # for.

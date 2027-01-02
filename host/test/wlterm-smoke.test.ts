@@ -62,7 +62,7 @@ const SIGKILL = 9;
 
 function wltermRootfs(compositor: "cage" | "sway" = "cage", letter = "a"): Promise<Uint8Array> {
   // The compositor and everything it execs run grouped: a kgpu display
-  // machine gives dumb buffers only to memory-group processes, and a
+  // computer gives dumb buffers only to memory-group processes, and a
   // grouped process execs grouped images.
   return sessionRootfs(compositor, [
     ...compositorFiles(compositor),

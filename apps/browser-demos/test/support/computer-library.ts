@@ -25,7 +25,7 @@ export async function configureNewComputer(page: Page, profileId: string, title?
     if (Buffer.byteLength(text) > 256 * 1024) throw new Error(`test Library input exceeds 256KiB: ${file}`);
     return text;
   };
-  const preparedUrls = process.env.KANDELO_TEST_MACHINE_URLS;
+  const preparedUrls = process.env.KANDELO_TEST_COMPUTER_URLS;
   const partial = partialManifest === undefined ? null : partialLibrarySelection(profileId, page.url(),
     readSmallFile(partialManifest), preparedUrls === undefined ? undefined : readSmallFile(preparedUrls));
   if (partial !== null) {

@@ -61,7 +61,7 @@ afterAll(() => { for (const cleanup of cleanups) cleanup(); });
 
 interface Output { stdout: string; stderr: string; diagnostics: unknown[] }
 
-async function machine(run: (host: NodeComputer, output: Output) => Promise<void>) {
+async function computer(run: (host: NodeComputer, output: Output) => Promise<void>) {
   const output: Output = { stdout: '', stderr: '', diagnostics: [] };
   const host = new NodeComputer({
     maxProgramMemoryBytes: 128 * 1024 * 1024,
@@ -87,7 +87,7 @@ const memgroup = async (host: NodeComputer, ...argv: string[]) =>
 
 describe.skipIf(!built)('kandelo-memgroup in a guest', () => {
   it('creates a group and starts a program in it', async () => {
-    await machine(async (host, output) => {
+    await computer(async (host, output) => {
       expect(await memgroup(host, '--new', '--name', 'desktop', '--memory', '32M', '--', '/bin/member'), output.stderr).toBe(0);
       expect(output.stdout).toContain('proc image=desktop\n');
       expect(output.stdout).toContain(`parent group name=desktop bytes=${32 * MiB} processes=1 gpu=0 allocated=1\n`);
@@ -98,7 +98,7 @@ describe.skipIf(!built)('kandelo-memgroup in a guest', () => {
   }, 120_000);
 
   it('finds the program on PATH and uses the default budget', async () => {
-    await machine(async (host, output) => {
+    await computer(async (host, output) => {
       expect(await memgroup(host, '--new', '--', 'member'), output.stderr).toBe(0);
       expect(output.stdout).toContain(`parent group name= bytes=${64 * MiB} processes=1 gpu=0 allocated=1\n`);
       expect(output.diagnostics).toEqual([]);
@@ -106,7 +106,7 @@ describe.skipIf(!built)('kandelo-memgroup in a guest', () => {
   }, 120_000);
 
   it('joins the named group, or creates it when it does not exist', async () => {
-    await machine(async (host, output) => {
+    await computer(async (host, output) => {
       // The first --create creates "desktop". Its program starts the utility
       // again with --create and other attributes: that one joins the live
       // group, whose attributes do not change, and its program is a second
@@ -126,7 +126,7 @@ describe.skipIf(!built)('kandelo-memgroup in a guest', () => {
   }, 180_000);
 
   it('joins by name only a group that exists', async () => {
-    await machine(async (host, output) => {
+    await computer(async (host, output) => {
       expect(await memgroup(host, '-n', 'desktop', '--', '/bin/member')).toBe(FAILED);
       expect(output.stderr).toBe('kandelo-memgroup: cannot join group desktop: no such group\n');
       expect(output.stdout).toBe('');
@@ -139,16 +139,16 @@ describe.skipIf(!built)('kandelo-memgroup in a guest', () => {
     });
   }, 180_000);
 
-  it('lists the machine\'s groups and their members', async () => {
-    await machine(async (host, output) => {
+  it('lists the computer\'s groups and their members', async () => {
+    await computer(async (host, output) => {
       expect(await memgroup(host, '--list'), output.stderr).toBe(0);
-      expect(output.stdout).toBe('machine: 0 of 128M reserved, 0 of 3 groups\n');
+      expect(output.stdout).toBe('computer: 0 of 128M reserved, 0 of 3 groups\n');
       output.stdout = '';
       expect(await memgroup(host, '--new', '--name', 'build', '--memory', '32M', '--', '/bin/member', 'spawn', UTILITY, '--list'),
         output.stderr).toBe(0);
       const pid = /member pid=(\d+)/.exec(output.stdout)?.[1];
       expect(pid).toBeDefined();
-      expect(output.stdout).toContain('machine: 32M of 128M reserved, 1 of 3 groups\n');
+      expect(output.stdout).toContain('computer: 32M of 128M reserved, 1 of 3 groups\n');
       // id, name, state, budget, bytes in use, flags, member pids. The
       // listing utility is itself a member while it runs: it has a grouped
       // build, so its parent's group continues in it.
@@ -158,7 +158,7 @@ describe.skipIf(!built)('kandelo-memgroup in a guest', () => {
   }, 120_000);
 
   it('says why a program cannot start in a group, and starts nothing', async () => {
-    await machine(async (host, output) => {
+    await computer(async (host, output) => {
       expect(await memgroup(host, '--new', '--', '/bin/plain')).toBe(126);
       expect(output.stderr).toContain('/bin/plain: this program has no build for memory groups, so it cannot run in one.');
       expect(output.stdout).toBe('');
@@ -166,9 +166,9 @@ describe.skipIf(!built)('kandelo-memgroup in a guest', () => {
       expect(await memgroup(host, '--new', '--', '/bin/absent')).toBe(127);
       expect(output.stderr).toContain('/bin/absent: no such program');
       output.stderr = '';
-      // More than the machine has.
+      // More than the computer has.
       expect(await memgroup(host, '--new', '--memory', '1G', '--', '/bin/member')).toBe(FAILED);
-      expect(output.stderr).toContain('cannot create the group: the machine does not have that much group memory free');
+      expect(output.stderr).toContain('cannot create the group: the computer does not have that much group memory free');
       expect(output.stdout).toBe('');
       // Each refused launch left no group behind.
       await expect.poll(() => internals(host).getMemoryGroupUsage(), { timeout: 30_000 }).toEqual([]);
@@ -176,7 +176,7 @@ describe.skipIf(!built)('kandelo-memgroup in a guest', () => {
   }, 120_000);
 
   it('runs a member\'s ungrouped program as an ordinary process', async () => {
-    await machine(async (host, output) => {
+    await computer(async (host, output) => {
       expect(await memgroup(host, '--new', '--name', 'desktop', '--memory', '32M', '--', '/bin/member', 'spawn', '/bin/plain'),
         output.stderr).toBe(0);
       expect(output.stdout).toContain(`parent group name=desktop bytes=${32 * MiB} processes=1 gpu=0 allocated=1\n`);
@@ -189,7 +189,7 @@ describe.skipIf(!built)('kandelo-memgroup in a guest', () => {
   }, 120_000);
 
   it('stops a group by name', async () => {
-    await machine(async (host, output) => {
+    await computer(async (host, output) => {
       const held = await host.spawn(UTILITY, ['kandelo-memgroup', '--new', '--name', 'desktop', '--memory', '32M',
         '--', '/bin/member', 'hold'], { stdin: "open" }).then(({ pid, exit }) => { return { pid, exit }; });
       await expect.poll(() => output.stdout, { timeout: 60_000 }).toContain('holding\n');

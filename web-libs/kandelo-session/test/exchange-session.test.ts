@@ -112,7 +112,7 @@ describe("ExchangeSession", () => {
 
     second.refuseWith("unavailable");
     await session.offer([{ name: "c", source: new Blob(["c"]) }], "drop");
-    expect(session.batches.at(-1)).toMatchObject({ phase: "failed", status: "This machine doesn't accept files" });
+    expect(session.batches.at(-1)).toMatchObject({ phase: "failed", status: "This computer doesn't accept files" });
 
     session.reportUnreadable("NotFoundError");
     expect(session.batches.at(-1)).toMatchObject({ names: [], phase: "failed", status: "Could not read the files: NotFoundError" });
@@ -197,7 +197,7 @@ describe("ExchangeSession", () => {
     expect(opened).toEqual([]);
     expect(session.outputs).toEqual([]);
     expect(session.batches.map((b) => [b.names, b.phase, b.status])).toEqual([
-      [["req-3.txt"], "failed", "The machine asked for a terminal, but the request's command contains control characters"],
+      [["req-3.txt"], "failed", "The computer asked for a terminal, but the request's command contains control characters"],
       [["busy"], "failed", "Could not open a terminal: Another activity is starting or stopping"],
     ]);
   });
@@ -208,6 +208,6 @@ describe("ExchangeSession", () => {
     expect(describeExchangeConsumer({ state: "idle", activation: "off" })).toBe("Waiting for a file handler");
     expect(describeExchangeConsumer({ state: "starting", activation: "on-demand", lastFailure: { exitStatus: 78 } }))
       .toBe("The file handler exited with status 78; retrying");
-    expect(describeExchangeConsumer({ state: "unavailable", activation: "on-demand" })).toBe("This machine doesn't accept files");
+    expect(describeExchangeConsumer({ state: "unavailable", activation: "on-demand" })).toBe("This computer doesn't accept files");
   });
 });

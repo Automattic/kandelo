@@ -324,11 +324,11 @@ pub trait HostIO {
         let (sec, nsec) = self.host_clock_gettime(wasm_posix_shared::clock::CLOCK_MONOTONIC)?;
         sec.checked_mul(1_000_000_000).and_then(|ns| ns.checked_add(nsec)).ok_or(Errno::EOVERFLOW)
     }
-    /// The memory and load of the machine that Kandelo runs on, now. `None` if
+    /// The memory and load of the host system, now. `None` if
     /// the host cannot say, as in a browser, or must not, as for an image
-    /// builder, whose output may not depend on the machine that builds.
+    /// builder, whose output may not depend on the computer that builds.
     /// An error says that another instance of the kernel must ask.
-    fn host_machine_usage(&mut self) -> Result<Option<crate::syscalls::MachineUsage>, Errno> {
+    fn host_computer_usage(&mut self) -> Result<Option<crate::syscalls::ComputerUsage>, Errno> {
         Ok(None)
     }
     fn host_ftruncate(&mut self, handle: i64, length: i64) -> Result<(), Errno>;
@@ -423,7 +423,7 @@ pub trait HostIO {
         Err(Errno::ENETUNREACH)
     }
     fn host_getaddrinfo(&mut self, name: &[u8], result: &mut [u8]) -> Result<usize, Errno>;
-    /// Hand a frame to a link of the machine's session (`crate::session`).
+    /// Hand a frame to a link of the computer's session (`crate::session`).
     /// Returns `false` if the link takes nothing now.
     fn host_link_send(&mut self, link: u32, kind: u32, frame: &[u8]) -> bool {
         let _ = (link, kind, frame);
@@ -432,7 +432,7 @@ pub trait HostIO {
     fn host_link_close(&mut self, link: u32, reason: &str) {
         let _ = (link, reason);
     }
-    /// The machine's real assigned IPv4 address and the netmask of the link
+    /// The computer's real assigned IPv4 address and the netmask of the link
     /// it is on, for the kernel-owned network-interface `ioctl`s and for the
     /// subnet-broadcast permission check on the one non-loopback virtual
     /// interface. `None` means the host has no address configured (yet) or
@@ -579,9 +579,9 @@ pub trait HostIO {
     /// record is ever queued for it.
     fn kgpu_kick(&self) {}
 
-    /// Whether the CRTC has a cursor plane: true on a kgpu display machine,
+    /// Whether the CRTC has a cursor plane: true on a kgpu display computer,
     /// whose presenter composes it from display records. The Rust GPU
-    /// switch removed the host cursor transport, so a machine without a
+    /// switch removed the host cursor transport, so a computer without a
     /// display has no cursor plane.
     fn kms_cursor_supported(&mut self) -> bool {
         false
@@ -814,7 +814,7 @@ pub struct EventFdState {
 ///
 /// Linux keys an interest on the pair `(struct file *, fd)`: the open file
 /// description the descriptor named at registration, plus the descriptor
-/// number. `ofd_id` is the identity half — machine-wide, never reused, and
+/// number. `ofd_id` is the identity half — computer-wide, never reused, and
 /// preserved by `dup`, `fork`, and `exec` — so a registration follows the
 /// description rather than the number a later `open` may reuse.
 #[derive(Debug, Clone)]
@@ -1193,10 +1193,10 @@ pub struct Process {
     /// keeps it.
     pub(crate) exec_memory_group: Option<crate::memory_group::GroupHold>,
     /// The most pages and threads that whoever starts the first program gives
-    /// it, each 0 for what the machine gives. It ends with that launch.
+    /// it, each 0 for what the computer gives. It ends with that launch.
     pub first_limits: [u32; 2],
     /// Counts how many times this process has called fork() (parent side, on success).
-    /// Read-only from outside the kernel (`machine_request_wire::KIND_FORK_COUNT`).
+    /// Read-only from outside the kernel (`computer_request_wire::KIND_FORK_COUNT`).
     /// Used as a regression guardrail by the spawn test suite to confirm
     /// non-forking spawn doesn't sneak through the fork path.
     pub fork_count: u64,
@@ -3017,7 +3017,7 @@ pub mod test_host {
         pub entropy_max_window: usize,
         pub entropy_fill_calls: bool,
         pub entropy_seeded: Option<crate::image_build_determinism::Determinism>,
-        /// The machine's interface, whose address its programs may bind.
+        /// The computer's interface, whose address its programs may bind.
         pub network_interface: Option<crate::netif::InterfaceConfig>,
         /// The host numbers of datagram ports, as the kernel bound (`true`) and
         /// unbound (`false`) them.

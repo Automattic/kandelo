@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { sharedMemoryProgramPath } from "../../../host/src/program/shared-memory-program";
-import { buildImage } from "../../../host/test/support/shared-library-machine";
+import { buildImage } from "../../../host/test/support/shared-library-computer";
 import type { WasmModuleCacheStats } from "../../../host/src/kernel/wasm-module-cache";
 
 // Programs linked against the same libraries share one compiled copy of each

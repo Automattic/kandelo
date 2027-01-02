@@ -7,7 +7,7 @@ import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { ABI_VERSION } from "../../../host/src/generated/abi";
 import { ensureDirRecursive } from "../../../images/vfs/lib/image-helpers";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import { gotoMachineOrSkip } from "./support/kandelo-machine";
+import { gotoComputerOrSkip } from "./support/kandelo-computer";
 import { runTerminalCommand } from "./support/terminal-command";
 
 persistentTest("base shell boots and fetches packaged jq on first use", async ({ page }) => {
@@ -19,7 +19,7 @@ persistentTest("base shell boots and fetches packaged jq on first use", async ({
         !url.searchParams.has("import") && !url.searchParams.has("url") &&
         /\/jq(?:-[^/]*)?\.wasm$/.test(url.pathname)) downloads.push(request.url());
   });
-  await gotoMachineOrSkip(page, "shell");
+  await gotoComputerOrSkip(page, "shell");
   await expect.poll(
     () => page.locator(".xterm-rows").first().textContent(),
     { timeout: 120_000 },

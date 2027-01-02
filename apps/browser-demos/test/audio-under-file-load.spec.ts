@@ -10,8 +10,8 @@
 // keeps the speakers silent.
 import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
-import { expectRunningMachineAudio } from "./support/machine-audio";
-import { gotoMachine } from "./support/kandelo-machine";
+import { expectRunningComputerAudio } from "./support/computer-audio";
+import { gotoComputer } from "./support/kandelo-computer";
 import { runTerminalCommand } from "./support/terminal-command";
 
 type UnderrunReport = { time: number; underruns: number; rms: number };
@@ -91,7 +91,7 @@ const audible = (report: UnderrunReport | undefined) => report !== undefined && 
 test("a playing tone has no gaps while programs read many installed files", async ({ page }) => {
   test.setTimeout(300_000);
   await installUnderrunReports(page);
-  await gotoMachine(page, "shell");
+  await gotoComputer(page, "shell");
   await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 180_000 });
   await expect.poll(() => page.locator(".xterm-rows").first().textContent(), { timeout: 120_000 })
     .toMatch(/maker@[^:\s]+:[^\r\n]*\$ ?/);
@@ -101,7 +101,7 @@ test("a playing tone has no gaps while programs read many installed files", asyn
   // context tears down the guest and its audio stream.
   await runTerminalCommand(page,
     "(ffplay -hide_banner -loglevel error -nodisp -f lavfi -i sine=frequency=440) >/dev/null 2>&1 &");
-  await expectRunningMachineAudio(page);
+  await expectRunningComputerAudio(page);
   await expect.poll(async () => audible(await latestReport(page)), { timeout: 60_000, message: "the tone must be audible" })
     .toBe(true);
   const before = (await latestReport(page))!;

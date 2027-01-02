@@ -4,7 +4,7 @@
 // package's own grouped output (its `-shared.zip`, which the resolver
 // derives with the SDK translator) at the path the shell composer uses,
 // addressed by the ordinary executable's digest. The runner launches the
-// ordinary path into the display memory group on a kgpu display machine,
+// ordinary path into the display memory group on a kgpu display computer,
 // and refuses a run whose process is not a group participant.
 import { describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
@@ -73,7 +73,7 @@ describe('dEQP from its packaged grouped executables (slice 6 Task 6)', () => {
 
   it('run_refuses_ungrouped_launch', () => {
     const usage = (processes: number) => ({ admission: { processes } });
-    // A run whose machine has no memory group, or whose launched process
+    // A run whose computer has no memory group, or whose launched process
     // is not a participant, is an infrastructure error: no case verdict
     // may come from an ordinary process.
     expect(() => assertCtsGroupParticipant(null)).toThrow(CtsInfrastructureError);
@@ -81,7 +81,7 @@ describe('dEQP from its packaged grouped executables (slice 6 Task 6)', () => {
     expect(() => assertCtsGroupParticipant(usage(1))).not.toThrow();
   });
 
-  it('gles2_on_display_machine', () => {
+  it('gles2_on_display_computer', () => {
     // GLES2 renders into hidden GBM windows of the driver's RGBA8888,
     // depth 24, stencil 8 GBM config, at the slice 5 pbuffers' 512x512.
     const window = ctsArguments('gles2', 'window');
@@ -129,9 +129,9 @@ describe('dEQP from its packaged grouped executables (slice 6 Task 6)', () => {
     }
   });
 
-  it('caselist_run_enumerates_on_the_run_machine', () => {
+  it('caselist_run_enumerates_on_the_run_computer', () => {
     // The case-list run creates the package's render context on the
-    // machine and config a run uses, and writes upstream's default name
+    // computer and config a run uses, and writes upstream's default name
     // under /tmp.
     const args = ctsCaselistArguments('gles3', 'window');
     expect(args[0]).toBe('deqp-gles3');

@@ -121,9 +121,9 @@ impl MemoryGroupIdentity {
     }
 }
 
-/// The machine-wide budget and what is charged against it.
+/// The computer-wide budget and what is charged against it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MemoryGroupMachine {
+pub struct MemoryGroupComputer {
     pub configured: bool,
     pub total_bytes: u64,
     pub reserved_bytes: u64,
@@ -326,10 +326,10 @@ impl MemoryGroups {
         Ok(())
     }
 
-    /// Configure once from the embedder's machine budget, in bytes, and the
+    /// Configure once from the embedder's computer budget, in bytes, and the
     /// adapter's platform facts. The total is rounded down to whole granules:
-    /// the machine never reserves more than it was given.
-    pub fn configure_machine(
+    /// the computer never reserves more than it was given.
+    pub fn configure_computer(
         &mut self,
         total_bytes: u64,
         maximum_groups: u32,
@@ -350,8 +350,8 @@ impl MemoryGroups {
         Ok(if self.platform_flags & PLATFORM_PROVISION_AT_CONSTRUCTION != 0 { maximum } else { 1 })
     }
 
-    pub fn machine(&self) -> MemoryGroupMachine {
-        MemoryGroupMachine {
+    pub fn computer(&self) -> MemoryGroupComputer {
+        MemoryGroupComputer {
             configured: self.configured,
             total_bytes: u64::from(self.maximum_reserved_pages) * GRANULE_BYTES,
             reserved_bytes: u64::from(self.reserved_pages) * GRANULE_BYTES,
@@ -417,7 +417,7 @@ impl MemoryGroups {
             .find_map(|(_, group)| (group.identity.name() == name).then_some(group.snapshot.id))
     }
 
-    /// The group the machine's GPU device serves, while one holds the
+    /// The group the computer's GPU device serves, while one holds the
     /// attribute. A sealed group keeps it while it has members: they may
     /// still be drawing. A group with no member and no holder has ended,
     /// whether or not the lifetime pass has removed it yet, so it no longer
@@ -432,7 +432,7 @@ impl MemoryGroups {
         })
     }
 
-    /// Whether the machine's GPU device serves `group`'s members: the group
+    /// Whether the computer's GPU device serves `group`'s members: the group
     /// was created with the GPU attribute. The device addresses one backing,
     /// so no other group's memory can reach it.
     pub fn serves_gpu(&self, group: MemoryGroupId) -> Result<bool, Errno> {
@@ -506,15 +506,15 @@ impl MemoryGroups {
     }
 
     /// `/proc/kandelo/memgroups/machine`.
-    pub fn render_machine(&self) -> Result<crate::IoBuffer<u8>, Errno> {
-        let machine = self.machine();
+    pub fn render_computer(&self) -> Result<crate::IoBuffer<u8>, Errno> {
+        let computer = self.computer();
         let mut out = crate::IoBuffer::try_with_capacity(160)?;
         out.try_write_fmt(format_args!(
             "TotalBytes:\t{}\nReservedBytes:\t{}\nGroups:\t{}\nMaxGroups:\t{}\nDefaultBytes:\t{}\n",
-            machine.total_bytes,
-            machine.reserved_bytes,
-            machine.groups,
-            machine.maximum_groups,
+            computer.total_bytes,
+            computer.reserved_bytes,
+            computer.groups,
+            computer.maximum_groups,
             wasm_posix_shared::memgroup::MEMGROUP_DEFAULT_MEMORY_BYTES,
         ))?;
         Ok(out)
@@ -1187,7 +1187,7 @@ mod tests {
         let late = table.create_process().unwrap();
         table.join_memory_group_for_test(group, late);
         assert_eq!(table.prepare_process_memory_group(group, late), Err(Errno::EBUSY));
-        // The whole machine stops.
+        // The whole computer stops.
         table.stop_memory_groups(&mut NoopHost).unwrap();
         assert_eq!(table.get(other).unwrap().state, ProcessState::Exited);
         assert_eq!(table.get(ordinary).unwrap().state, ProcessState::Running);
@@ -1634,7 +1634,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_enable_and_machine_capacity() {
+    fn explicit_enable_and_computer_capacity() {
         let mut groups = MemoryGroups::new();
         assert_eq!(groups.create(limits()), Err(Errno::ENOTSUP));
         groups.configure(1024, 1).unwrap();
@@ -1779,16 +1779,16 @@ mod tests {
         }
     }
 
-    fn machine_groups() -> MemoryGroups {
+    fn computer_groups() -> MemoryGroups {
         let mut groups = MemoryGroups::new();
-        groups.configure_machine(64 * GRANULE_BYTES, 3, 0).unwrap();
+        groups.configure_computer(64 * GRANULE_BYTES, 3, 0).unwrap();
         groups
     }
 
     #[test]
     fn owned_group_budgets_are_bytes_rounded_up_to_the_granule() {
-        let mut groups = machine_groups();
-        assert_eq!(groups.machine(), MemoryGroupMachine {
+        let mut groups = computer_groups();
+        assert_eq!(groups.computer(), MemoryGroupComputer {
             configured: true, total_bytes: 64 * GRANULE_BYTES, reserved_bytes: 0, groups: 0, maximum_groups: 3,
         });
         assert_eq!(groups.create_owned(attributes(b"", 0)), Err(Errno::EINVAL));
@@ -1800,16 +1800,16 @@ mod tests {
             Err(Errno::EINVAL),
         );
         assert_eq!(groups.create_owned(attributes(b"", u64::MAX)), Err(Errno::EINVAL));
-        // More than the machine has is ENOMEM, never a clamp.
+        // More than the computer has is ENOMEM, never a clamp.
         assert_eq!(groups.create_owned(attributes(b"", 65 * GRANULE_BYTES)), Err(Errno::ENOMEM));
-        assert_eq!(groups.machine().reserved_bytes, 0);
+        assert_eq!(groups.computer().reserved_bytes, 0);
 
         let hold_bytes = GRANULE_BYTES + 1;
         let id = groups.create_owned(attributes(b"build", hold_bytes)).unwrap();
         let snapshot = groups.snapshot(id).unwrap();
         assert_eq!(snapshot.limits.maximum_pages, 2);
         assert_eq!((snapshot.limits.maximum_processes, snapshot.limits.maximum_tasks), (u32::MAX, u32::MAX));
-        assert_eq!(groups.machine().reserved_bytes, 2 * GRANULE_BYTES);
+        assert_eq!(groups.computer().reserved_bytes, 2 * GRANULE_BYTES);
         let identity = groups.identity(id).unwrap();
         assert_eq!(identity.name(), b"build");
         assert_eq!((identity.uid, identity.gid, identity.mode), (1000, 100, 0o700));
@@ -1818,7 +1818,7 @@ mod tests {
 
     #[test]
     fn owned_group_attributes_are_validated() {
-        let mut groups = machine_groups();
+        let mut groups = computer_groups();
         let size = 4 * GRANULE_BYTES;
         for name in [&b"12"[..], b".x", b"-x", b"a b", b"a/b"] {
             assert_eq!(groups.create_owned(attributes(name, size)), Err(Errno::EINVAL), "{name:?}");
@@ -1839,7 +1839,7 @@ mod tests {
         quotas.maximum_processes = 4;
         quotas.maximum_tasks = 3;
         assert_eq!(groups.create_owned(quotas), Err(Errno::EINVAL));
-        assert_eq!(groups.machine().reserved_bytes, 0, "a refused create reserved memory");
+        assert_eq!(groups.computer().reserved_bytes, 0, "a refused create reserved memory");
         quotas.maximum_tasks = 0;
         let id = groups.create_owned(quotas).unwrap();
         let identity = groups.identity(id).unwrap();
@@ -1855,7 +1855,7 @@ mod tests {
     #[test]
     fn group_names_are_unique_while_live_and_reusable_after_the_group_ends() {
         use crate::process::test_host::NoopHost;
-        let mut groups = machine_groups();
+        let mut groups = computer_groups();
         let size = 4 * GRANULE_BYTES;
         let first = groups.create_owned(attributes(b"desktop", size)).unwrap();
         let first_hold = groups.hold(first).unwrap();
@@ -1865,20 +1865,20 @@ mod tests {
         let unnamed = groups.create_owned(attributes(b"", size)).unwrap();
         let unnamed_hold = groups.hold(unnamed).unwrap();
         let _ = groups.create_owned(attributes(b"", size)).unwrap();
-        // The machine admits three groups.
+        // The computer admits three groups.
         assert_eq!(groups.create_owned(attributes(b"more", size)), Err(Errno::ENOMEM));
 
         // The third group was never held: the lifetime pass removes it.
         groups.settle_lifetimes(&mut NoopHost);
-        assert_eq!(groups.machine().groups, 2);
-        assert_eq!(groups.machine().reserved_bytes, 2 * size);
+        assert_eq!(groups.computer().groups, 2);
+        assert_eq!(groups.computer().reserved_bytes, 2 * size);
 
         drop(first_hold);
         assert!(take_settle_request());
         groups.settle_lifetimes(&mut NoopHost);
         assert_eq!(groups.find_by_name(b"desktop"), None);
         assert_eq!(groups.snapshot(first), Err(Errno::ENOENT));
-        assert_eq!(groups.machine().reserved_bytes, size);
+        assert_eq!(groups.computer().reserved_bytes, size);
         let second = groups.create_owned(attributes(b"desktop", size)).unwrap();
         assert_ne!(second, first);
         assert_eq!(groups.find_by_name(b"desktop"), Some(second));
@@ -1889,7 +1889,7 @@ mod tests {
     fn one_live_group_holds_the_gpu_attribute() {
         use crate::process::test_host::NoopHost;
         use wasm_posix_shared::memgroup::MEMGROUP_GPU;
-        let mut groups = machine_groups();
+        let mut groups = computer_groups();
         let mut gpu = attributes(b"display", 4 * GRANULE_BYTES);
         gpu.flags = MEMGROUP_GPU;
         let first = groups.create_owned(gpu).unwrap();
@@ -1913,7 +1913,7 @@ mod tests {
     #[test]
     fn rights_follow_owner_group_and_other_mode_bits() {
         use wasm_posix_shared::memgroup::*;
-        let mut groups = machine_groups();
+        let mut groups = computer_groups();
         let mut attrs = attributes(b"", 4 * GRANULE_BYTES);
         attrs.mode = 0o750;
         let id = groups.create_owned(attrs).unwrap();
@@ -1934,7 +1934,7 @@ mod tests {
     fn a_kernel_group_lives_while_it_has_a_member_or_a_holder() {
         use crate::process::test_host::NoopHost;
         let mut table = crate::process_table::ProcessTable::new();
-        table.memory_groups().configure_machine(64 * GRANULE_BYTES, 2, 0).unwrap();
+        table.memory_groups().configure_computer(64 * GRANULE_BYTES, 2, 0).unwrap();
         let group = table.memory_groups().create_owned(attributes(b"g", 4 * GRANULE_BYTES)).unwrap();
         let hold = table.memory_groups().hold(group).unwrap();
         let pid = table.create_process().unwrap();
@@ -1960,17 +1960,17 @@ mod tests {
         table.memory_groups().quarantine(main).unwrap();
         table.memory_groups().settle_lifetimes(&mut NoopHost);
         assert!(table.memory_groups().snapshot(group).is_ok());
-        assert_eq!(table.memory_groups().machine().reserved_bytes, 4 * GRANULE_BYTES);
+        assert_eq!(table.memory_groups().computer().reserved_bytes, 4 * GRANULE_BYTES);
 
         table.memory_groups().retire_quiescent(main).unwrap();
         table.memory_groups().retire_image(pid, 0).unwrap();
         assert!(take_settle_request());
         table.memory_groups().settle_lifetimes(&mut NoopHost);
         assert_eq!(table.memory_groups().snapshot(group), Err(Errno::ENOENT));
-        assert_eq!(table.memory_groups().machine().reserved_bytes, 0);
+        assert_eq!(table.memory_groups().computer().reserved_bytes, 0);
         // A second pass finds nothing and returns nothing twice.
         table.memory_groups().settle_lifetimes(&mut NoopHost);
-        assert_eq!(table.memory_groups().machine(), MemoryGroupMachine {
+        assert_eq!(table.memory_groups().computer(), MemoryGroupComputer {
             configured: true, total_bytes: 64 * GRANULE_BYTES, reserved_bytes: 0, groups: 0, maximum_groups: 2,
         });
     }
@@ -1978,12 +1978,12 @@ mod tests {
     #[test]
     fn platform_facts_select_the_initial_backing_size() {
         let mut lazy = MemoryGroups::new();
-        lazy.configure_machine(64 * GRANULE_BYTES, 1, 0).unwrap();
+        lazy.configure_computer(64 * GRANULE_BYTES, 1, 0).unwrap();
         let group = lazy.create_owned(attributes(b"", 8 * GRANULE_BYTES)).unwrap();
         assert_eq!(lazy.initial_backing_pages(group), Ok(1));
         let mut provisioned = MemoryGroups::new();
-        assert_eq!(provisioned.configure_machine(64 * GRANULE_BYTES, 1, 1 << 9), Err(Errno::EINVAL));
-        provisioned.configure_machine(64 * GRANULE_BYTES, 1, PLATFORM_PROVISION_AT_CONSTRUCTION).unwrap();
+        assert_eq!(provisioned.configure_computer(64 * GRANULE_BYTES, 1, 1 << 9), Err(Errno::EINVAL));
+        provisioned.configure_computer(64 * GRANULE_BYTES, 1, PLATFORM_PROVISION_AT_CONSTRUCTION).unwrap();
         let group = provisioned.create_owned(attributes(b"", 8 * GRANULE_BYTES)).unwrap();
         assert_eq!(provisioned.initial_backing_pages(group), Ok(8));
     }

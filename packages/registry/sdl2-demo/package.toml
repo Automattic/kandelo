@@ -37,7 +37,7 @@ install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run thro
 name = "sdl2"
 wasm = "sdl2.wasm"
 
-# The memory-group program a kgpu display machine launches (ruling H1):
+# The memory-group program a kgpu display computer launches (ruling H1):
 # its GL reaches the GPU only through kandelo.kgpu.v2, which answers only
 # a group member. The ordinary output stays at its path; outside a group
 # its EGL initialization fails (ruling H2).

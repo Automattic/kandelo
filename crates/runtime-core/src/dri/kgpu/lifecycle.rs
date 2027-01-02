@@ -6,7 +6,7 @@
 //! worker has a generation, so nothing a stopped worker sent is mistaken for
 //! its successor's.
 //!
-//! - A worker starts with the first record the device queues: most machines
+//! - A worker starts with the first record the device queues: most computers
 //!   never render, and a worker holds a renderer and 16 MiB of memory.
 //! - A worker that dies, or that makes no progress, resets the device. The
 //!   restart policy (`KgpuDevice::reset`) says when the next one starts, and

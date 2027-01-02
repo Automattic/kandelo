@@ -13,9 +13,9 @@ import { ensurePersistentProfileAssets } from "./persistent-profile-assets";
 import { runImageActivityCommand } from "./image-activity-command";
 import { createServiceControls } from "./service-controls";
 import { imageActivity, imageActivityPresentation } from "../../../../../web-libs/kandelo-session/src/image-activities";
-import { applyMachineProgramAfterExit, assertMachineServed, constructMachineKernel, limitMemoryGroup, machineMemoryGroup } from "../../../../../web-libs/kandelo-session/src/machine-display";
+import { applyComputerProgramAfterExit, assertComputerServed, constructComputerKernel, limitMemoryGroup, computerMemoryGroup } from "../../../../../web-libs/kandelo-session/src/computer-display";
 // The deployment's GPU executor (Rust GPU slice 6 ruling H5). A build that
-// cannot supply it fails, so a kgpu display machine's request is granted
+// cannot supply it fails, so a kgpu display computer's request is granted
 // whenever this app runs; the URL is the deployment's, never an image's.
 import gpuExecutorUrl from "@kandelo-gpu-executor32-wasm?url";
 import { isDiskImageFilename, stripDiskImageExtension } from "../../../../../web-libs/kandelo-session/src/disk-image-name";
@@ -29,8 +29,8 @@ import { releaseBytes } from "@host/shared/program-bytes";
 import { detectRuntimeMemoryProfile } from "@host/shared/runtime-memory-profile";
 import { composeImageInWorker } from "./image-composer-client";
 import { logEachStepOnce } from "./boot-log";
-import { imageMachine, machineProfileFile, resolveImageProfileId, type ComposeImageResult, type ImageMachine } from "./image-composer";
-import { readDiskDemoConfig, readDiskMachine } from "./disk-machine";
+import { imageComputer, computerProfileFile, resolveImageProfileId, type ComposeImageResult, type ImageComputer } from "./image-composer";
+import { readDiskDemoConfig, readDiskComputer } from "./disk-computer";
 import { acquireBrowserPersistenceComputerLease, type BrowserPersistenceComputerLease } from "../../../../../host/src/owner/browser/persistence-computer-lease";
 import { assertSavedComputerBootAllowed, hasDiskFiles, recordedLazyAddresses, refuseOlderComputer, removeUnfinishedDisk } from "./saved-disk";
 import { startFromDisk } from "./start-from-disk";
@@ -39,7 +39,7 @@ import { UnconfirmedPersistentWebBridgeOwnership } from "../../../lib/init/servi
 import {
   initialDestroyProgress,
   subscribeDestroyProgress,
-} from "./machine-progress";
+} from "./computer-progress";
 import {
   CUSTOM_VFS_PROFILE_MAX_BYTES,
   MAIN_SHELL_VFS_PROFILE_MAX_BYTES,
@@ -79,7 +79,7 @@ import {
   type ImageDecompressionProgress,
 } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import { encodeBootDescriptor, validateBootDescriptor } from "../../../../../web-libs/kandelo-session/src/boot-descriptor";
-import { webPreviewForMachineChromeMessage } from "../../../../../web-libs/kandelo-session/src/machine-chrome-message";
+import { webPreviewForComputerChromeMessage } from "../../../../../web-libs/kandelo-session/src/computer-chrome-message";
 import { resolveInitArgv } from "../../../../../web-libs/kandelo-session/src/init-boot-identity";
 import {
   genericDemoPresentation,
@@ -183,7 +183,7 @@ const CANONICAL_PAGES_VFS_LOADER = CANONICAL_PAGES_VFS_PRODUCTS === null
 
 /**
  * The worktree's partial image (`./run.sh partial <image> <pkg>...`), when
- * one is built and this is the dev server: a machine composed from the rootfs
+ * one is built and this is the dev server: a computer composed from the rootfs
  * base plus a few named packages, listed as its own gallery entry. Never
  * present in a production build. See vite/dev-partial-image.ts.
  */
@@ -266,20 +266,20 @@ const KNOWN_PID1_ACCOUNTS = new Map<number, { user: string; home: string }>([
   [DEMO_UID, { user: DEMO_USER, home: DEMO_HOME }],
 ]);
 
-// pid 1's environment, as HOST POLICY rather than machine identity.
+// pid 1's environment, as HOST POLICY rather than computer identity.
 //
-// A machine booted through `init.target` gets its real per-service
+// A computer booted through `init.target` gets its real per-service
 // environment from the image's own dinit env-file
 // (`/etc/dinit.d/env`, see images/vfs/scripts/dinit-image-helpers.ts), so
-// dinit itself needs nothing from the host. A machine booted through
+// dinit itself needs nothing from the host. A computer booted through
 // `init.program` runs that program as pid 1 before any service manager
 // (the image families start the `/sbin/kandelo-init` shell script, which
 // then runs dinit), so nothing inside the image would otherwise establish the
 // POSIX baseline every program expects. The host supplies that baseline
-// uniformly, for every direct-program machine, never per machine id — and it
+// uniformly, for every direct-program computer, never per computer id — and it
 // is deliberately identical to the image-owned dinit baseline so the two
 // shapes agree. The account part follows the uid the IMAGE declared, because
-// `init.program` machines no longer all run as root.
+// `init.program` computers no longer all run as root.
 function pid1BaselineEnv(uid: number): string[] {
   const account = KNOWN_PID1_ACCOUNTS.get(uid);
   return [
@@ -303,10 +303,10 @@ function agentIdentity(): WebMcpIdentity {
 }
 
 /**
- * What every machine's init learns about this device at each boot. It is not
+ * What every computer's init learns about this device at each boot. It is not
  * on the disk: a saved computer can be opened again under another memory
  * profile. The images' service files read it (docs/browser-support.md), and a
- * machine that does not use it is not affected.
+ * computer that does not use it is not affected.
  *
  * KANDELO_PREFORK_WORKERS: how many processes a service that starts them all
  * at once (php-fpm with `pm = static`) can have. Each one reserves an address
@@ -320,7 +320,7 @@ function hostSuppliedInitEnv(): string[] {
  * The single launcher that turns an image-declared dinit TARGET into a
  * command. `demo.json` names which target to bring up; composing the
  * `dinit --container` invocation is the host's job, and it is one constant
- * shared by every dinit machine rather than an argv copied per machine.
+ * shared by every dinit computer rather than an argv copied per computer.
  */
 function dinitContainerArgv(target: string): string[] {
   return ["/sbin/dinit", "--container", "-p", "/run/kandelo-services/dinitctl", target];
@@ -347,9 +347,9 @@ type GalleryProductId = Exclude<PagesVfsProductId, "platform-rootfs">;
 /**
  * Where a product's VFS bytes come from in THIS deployment.
  *
- * This is artifact plumbing, not machine identity: it maps a product id to
+ * This is artifact plumbing, not computer identity: it maps a product id to
  * the bytes on disk (or the Pages activation that serves them) and says
- * nothing about what machine those bytes contain. Everything a machine IS
+ * nothing about what computer those bytes contain. Everything a computer IS
  * comes from its own `/etc/kandelo/demo.json`.
  */
 type VfsProductSource =
@@ -448,11 +448,11 @@ function galleryProductSource(productId: string): VfsProductSource | undefined {
 
 
 /**
- * Everything the host knows about the machine it is ABOUT to boot, before
- * that machine's image has been read.
+ * Everything the host knows about the computer it is ABOUT to boot, before
+ * that computer's image has been read.
  *
  * Deliberately almost empty: which image, which profile of it was asked for,
- * and the host policy that applies to those bytes. What the machine IS — its
+ * and the host policy that applies to those bytes. What the computer IS — its
  * init, features, resource requests, panes, guide, readiness probe — comes
  * out of the image's own `/etc/kandelo/demo.json` inside `bootProfile`, and
  * from nowhere else.
@@ -484,10 +484,10 @@ interface LiveProfile {
 }
 
 /**
- * The machine, as the image itself declares it. Every field here was read
+ * The computer, as the image itself declares it. Every field here was read
  * out of the booting image's `/etc/kandelo/demo.json`.
  */
-/** How the host launches the machine's pid 1. */
+/** How the host launches the computer's pid 1. */
 interface InitLaunch {
   argv: string[];
   cwd: string;
@@ -504,9 +504,8 @@ interface WebReadinessState {
   failed: boolean;
 }
 
-// The public URL segment for a booted machine's web surface:
-// <base>/computer/<name>/. Machines are "computers" in the product vocabulary;
-// the per-machine <name> is minted by the service worker at bridge handshake.
+// The public URL segment for a booted computer's web surface:
+// <base>/computer/<name>/. The <name> of each is minted by the service worker at bridge handshake.
 // APP_PREFIX here is only the pre-mint placeholder (used by error states that
 // never mount the iframe); live web previews use the minted /computer/<name>/.
 const APP_PREFIX = import.meta.env.BASE_URL + "computer/";
@@ -530,7 +529,7 @@ const COI_RELOAD_SESSION_STATE = createCoiReloadSessionState(
 /**
  * Read the `?memoryProfile=` dev override from the page URL. Passed through to
  * `BrowserComputer` (which otherwise auto-detects) and used for app-side sizing
- * below, so one query parameter drives the whole machine's memory posture —
+ * below, so one query parameter drives the whole computer's memory posture —
  * e.g. `?memoryProfile=constrained` reproduces the iOS budget on a desktop.
  * An unknown id fails loudly in `detectRuntimeMemoryProfile`.
  */
@@ -576,7 +575,7 @@ export interface CreateLiveHostOptions {
   /** Prepare the image, then wait for explicit Join and open consent. */
   deferActivityLaunch?: boolean;
   /**
-   * `&profile=<id>` — which machine inside the image to boot. The app knows
+   * `&profile=<id>` — which computer inside the image to boot. The app knows
    * no profile names; an id the image does not declare is a loud boot error,
    * never a silent fall back to the image's default.
    */
@@ -715,7 +714,7 @@ async function createLiveHostWithLease(
         return;
       }
       // A descriptor applied in place (gallery launch, pasted link) carries
-      // its own profile. The page's `&profile=` belongs to the machine the
+      // its own profile. The page's `&profile=` belongs to the computer the
       // visitor ARRIVED on and must not follow them onto a different image.
       await startBoot(h, profileForDescriptor(desc, "none", null), desc, false, false, null);
     },
@@ -1026,7 +1025,7 @@ async function createLiveHostWithLease(
         return;
       }
       if (computerStore !== null) h.setStatus("booting");
-      // The descriptor still names the OUTGOING machine here: setDescriptor for
+      // The descriptor still names the OUTGOING computer here: setDescriptor for
       // the incoming one runs inside bootProfile, after this teardown.
       const outgoingTitle = h.getBootDescriptor().title;
       currentKernel = null;
@@ -1037,16 +1036,16 @@ async function createLiveHostWithLease(
       setWebMcpSession(h, null);
       h.detachKernel();
       if (previousKernel) {
-        // No reclamation nudge needed after destroy: the previous machine's
+        // No reclamation nudge needed after destroy: the previous computer's
         // workers are terminated inside destroy(), and this boot path leaves no
         // main-thread SharedArrayBuffer behind — image composition runs in a
         // disposable worker whose buffer dies with its realm.
-        h.setMachineProgress(initialDestroyProgress(outgoingTitle));
+        h.setComputerProgress(initialDestroyProgress(outgoingTitle));
         const offDestroyProgress = subscribeDestroyProgress(
           internals(previousKernel),
           outgoingTitle,
           () => seq === bootSeq,
-          (progress) => h.setMachineProgress(progress),
+          (progress) => h.setComputerProgress(progress),
         );
         try {
           await previousKernel.destroy().catch(() => {});
@@ -1212,7 +1211,7 @@ function showBootError(
   bootStartedAt: number,
 ): void {
   console.error(`Failed to boot ${descriptor.title || descriptor.id}`, err);
-  host.setMachineProgress(null);
+  host.setComputerProgress(null);
   // The boot log is what users copy into reports: keep names, causes and stack.
   const message = formatHostErrorDiagnostic(err);
   host.clearDmesg();
@@ -1248,12 +1247,12 @@ function bootElapsedMs(bootStartedAt: number): number {
 /**
  * The boot descriptor for the requested URL, BEFORE the image has been read.
  *
- * Almost nothing here is machine identity: a first boot descriptor can only
+ * Almost nothing here is computer identity: a first boot descriptor can only
  * describe which image to fetch and which profile of it was asked for. Title,
  * packages, features, argv, and caps are placeholders that `bootProfile`
  * replaces the moment the image's own `/etc/kandelo/demo.json` has been
  * parsed. That order is deliberate — the gallery's aggregate of tracked
- * sources never feeds the boot path, so the listing and the machine cannot
+ * sources never feeds the boot path, so the listing and the computer cannot
  * disagree about what runs.
  */
 async function descriptorForBootQuery(
@@ -1272,8 +1271,8 @@ async function descriptorForBootQuery(
 }
 
 /**
- * With no `?vfs=` at all, boot the first machine on the curated roster. The
- * app picks a ROSTER POSITION, not a machine: what that entry is comes from
+ * With no `?vfs=` at all, boot the first computer on the curated roster. The
+ * app picks a ROSTER POSITION, not a computer: what that entry is comes from
  * its product's own image. The roster's first entry's declared profile
  * (`shell`) matches the shell image's own `defaultProfile`, so no profile id
  * needs to travel with this URL — the image's own declared default resolves
@@ -1375,7 +1374,7 @@ function profileForDescriptor(
  * apply that product's host policy.
  *
  * A third-party `?vfs=` URL simply has no product: it travels the SAME code
- * path under the custom-image policy, and its machine still comes entirely
+ * path under the custom-image policy, and its computer still comes entirely
  * from its own `demo.json`. There is no separate "custom VFS" profile any
  * more — that asymmetry is what this work removes.
  */
@@ -1383,7 +1382,7 @@ async function bindVfsProduct(profile: LiveProfile): Promise<LiveProfile> {
   if (profile.candidateEvidence !== undefined || profile.localImageComputerId !== undefined) return profile;
   // A descriptor that names no image (an older pasted link that carried only
   // a script) gets the same image a bare page load gets: the roster's first
-  // entry. That is the app choosing a DEFAULT MACHINE, which it is allowed to
+  // entry. That is the app choosing a DEFAULT COMPUTER, which it is allowed to
   // do — not inventing one, which it is not.
   profile = profile.vfsUrl
     ? profile
@@ -1412,9 +1411,9 @@ function profileForCandidateEvidence(
   evidence: InjectedProtectedCandidateVfsV1,
   placement: ProtectedCandidatePagesVfsPlacement,
 ): LiveProfile {
-  // The allow-list here is a protected-path boundary, not a machine table:
+  // The allow-list here is a protected-path boundary, not a computer table:
   // it decides which evidence profiles the live Kandelo page will host at
-  // all. The machine itself still comes from the candidate image.
+  // all. The computer itself still comes from the candidate image.
   const profileId = candidateEvidenceLiveDemoId(evidence.vfs.profile);
   const productId = Object.hasOwn(VFS_PRODUCTS, evidence.vfs.productId)
     ? (evidence.vfs.productId as GalleryProductId)
@@ -1439,7 +1438,7 @@ function profileForCandidateEvidence(
 
 
 /**
- * An image may put its whole machine at the top level with no `profiles`
+ * An image may put its whole computer at the top level with no `profiles`
  * block at all. The resolvers already fall back to the top level for an
  * unknown profile id, so this sentinel selects exactly that.
  */
@@ -1447,16 +1446,16 @@ function profileForCandidateEvidence(
 
 /**
  * Turn the image's declared `init` into the pid-1 launch, or `null` when the
- * machine declares no pid 1 of its own.
+ * computer declares no pid 1 of its own.
  *
  * `demo.json` SELECTS (which dinit target, or which program in the image);
  * the host composes the launcher and supplies pid 1's baseline environment as
  * policy. No shape lets anything outside the image name what runs.
  *
  * `{ shellCommand }` has no pid-1 launch by construction: it is a command for
- * the machine's ordinary login session, so the image's default init stands.
+ * the computer's ordinary login session, so the image's default init stands.
  */
-function initLaunchForMachine(init: DemoInitConfig): InitLaunch | null {
+function initLaunchForComputer(init: DemoInitConfig): InitLaunch | null {
   if ("shellCommand" in init) return null;
   if ("target" in init) {
     return {
@@ -1473,7 +1472,7 @@ function initLaunchForMachine(init: DemoInitConfig): InitLaunch | null {
     argv: [init.program, ...init.args],
     cwd: init.cwd ?? ROOT_HOME,
     // The privilege pid 1 runs with is the IMAGE'S declaration, not a host
-    // default: `init.program` requires uid/gid precisely so no machine gets
+    // default: `init.program` requires uid/gid precisely so no computer gets
     // root by omission.
     uid: init.uid,
     gid: init.gid,
@@ -1483,7 +1482,7 @@ function initLaunchForMachine(init: DemoInitConfig): InitLaunch | null {
 }
 
 /** The command an image asked its login shell to run, if it asked for one. */
-function shellCommandForMachine(init: DemoInitConfig | null): string | null {
+function shellCommandForComputer(init: DemoInitConfig | null): string | null {
   return init !== null && "shellCommand" in init ? init.shellCommand : null;
 }
 
@@ -1492,13 +1491,13 @@ function envArray(env: Record<string, string>): string[] {
   return Object.entries(env).map(([key, value]) => `${key}=${value}`);
 }
 
-function presentationForWebMachine(
+function presentationForWebComputer(
   web: DemoWebConfig | null,
   presentation: DemoPresentation,
 ): DemoPresentation {
   // Older released VFS images put Terminal before Syslog for web demos,
   // which briefly focuses a shell while dinit is still bringing services up.
-  // Keyed on the machine DECLARING a web readiness probe, not on an id list.
+  // Keyed on the computer DECLARING a web readiness probe, not on an id list.
   if (
     web === null ||
     presentation.bootPrimary !== "syslog" ||
@@ -1579,7 +1578,7 @@ class RepeatDiskInstall extends Error {}
  * The image REQUESTS; the host clamps. An untrusted `?vfs=` image cannot hand
  * itself a worker flood or a gigabyte ceiling.
  */
-function machineProcessLimits({ requests }: Pick<DemoRuntimeConfig, "requests">) {
+function computerProcessLimits({ requests }: Pick<DemoRuntimeConfig, "requests">) {
   return {
     maxWorkers: clampRequest(requests.maxWorkers, HOST_MAX_WORKERS) ?? HOST_DEFAULT_WORKERS,
     maxProgramMemoryBytes: clampRequest(memorySizeBytes(requests.maxProgramMemory), HOST_MAX_PROGRAM_MEMORY_BYTES),
@@ -1608,7 +1607,7 @@ async function bootProfile(
   ) => Promise<ServiceWorker>,
   resources: BootResources,
   legacyScriptIgnored = false,
-  /** The computer's name in browser storage. Its disk is there or is made. Without it, the machine runs in memory. */
+  /** The computer's name in browser storage. Its disk is there or is made. Without it, the computer runs in memory. */
   diskName?: string,
   persistenceComputerLease?: BrowserPersistenceComputerLease,
   deferActivityLaunch = false,
@@ -1656,7 +1655,7 @@ async function bootProfile(
     mounts: requestedDescriptor.mounts,
     boot: effectiveBoot,
   });
-  // Nothing is known about the machine yet; the image has not been fetched.
+  // Nothing is known about the computer yet; the image has not been fetched.
   // The real presentation lands as soon as /etc/kandelo/demo.json is parsed.
   host.setPresentation(genericDemoPresentation("terminal"));
   host.setStatus("booting");
@@ -1746,7 +1745,7 @@ async function bootProfile(
   const reportVfsImageProgress: VfsImageProgressReport = (report) => {
     // A superseded boot must not keep driving the current boot screen.
     if (!isCurrent()) return;
-    host.setMachineProgress({
+    host.setComputerProgress({
       phase: "image",
       label: vfsImageLabel,
       completed: report.loadedBytes,
@@ -1811,10 +1810,10 @@ async function bootProfile(
   // Wasm memory grows with the staged tree; on WebKit only Worker.terminate()
   // reclaims such memory deterministically — memory this persistent thread
   // merely dropped waits on a GC that reserved memory rarely provokes,
-  // accumulating across machine switches until Safari throws "Out of memory".
+  // accumulating across computer switches until Safari throws "Out of memory".
   // The worker returns plain transferable bytes, and the kernel worker then
   // owns the live VFS. A computer with a disk of its own needs none of this:
-  // its machine is read from the disk once the kernel has mounted it.
+  // its computer is read from the disk once the kernel has mounted it.
   // Supersession is enforced by terminating the worker,
   // which also frees its staging memory. See image-composer.ts for the
   // composition itself.
@@ -1851,29 +1850,29 @@ async function bootProfile(
   tick("instantiating kernel...");
   const seenPorts = new Set<number>();
   let bridgeSent = false;
-  // The service worker mints this machine's app prefix (/base/computer/<name>/) and
+  // The service worker mints this computer's app prefix (/base/computer/<name>/) and
   // returns it from the bridge handshake. Every web-preview URL must use the
-  // minted value: the bare /computer/ no longer routes to any machine, so the SW
+  // minted value: the bare /computer/ no longer routes to any computer, so the SW
   // serves it as the Kandelo shell — mounting the whole app inside its own
   // web-preview iframe and recursing (stacked docks). Until the handshake
   // returns, this holds the base prefix (only used by error states, which
   // never mount the iframe).
-  let machineAppPrefix = APP_PREFIX;
+  let computerAppPrefix = APP_PREFIX;
   let kernel: BrowserComputer | null = null;
-  // The session's end of the machine's display channel; owned here until
+  // The session's end of the computer's display channel; owned here until
   // the host takes it with the kernel.
   let displayPort: MessagePort | null = null;
   let displayPortAttached = false;
   const linuxAssets = linuxRunAssets(location);
   const createKernel = (runtime: Pick<DemoRuntimeConfig, "features" | "requests">) => {
-    // Every machine is a kgpu display machine. The kernel owns memory groups
-    // within the machine budget the memory profile sets.
-    const machineKernel = constructMachineKernel(runtime, { gpuExecutorUrl }, (display) => new BrowserComputer({
+    // Every computer has a kgpu display. The kernel owns memory groups
+    // within the computer budget the memory profile sets.
+    const computerKernel = constructComputerKernel(runtime, { gpuExecutorUrl }, (display) => new BrowserComputer({
       // WHY: the service worker, guest sockets, and lazy VFS are separate
       // transports. The live shell must explicitly give its kernel the same
       // deployment proxy or release-hosted lazy bottles bypass it under COEP.
       corsProxy: BROWSER_CORS_PROXY,
-      ...machineProcessLimits(runtime),
+      ...computerProcessLimits(runtime),
       onStdout: (_pid, data) => recordProcessOutput(data, "stdout"),
       onStderr: (_pid, data) => recordProcessOutput(data, "stderr"),
       onHostDiagnostic: (diagnostic) => {
@@ -1925,35 +1924,35 @@ async function bootProfile(
       },
     }));
     tick(gpuExecutorUrl
-      ? "kgpu display machine: the GPU worker draws the display"
-      : "kgpu display machine without a GPU executor: KMS flips on timer vblanks, GL answers ENODEV");
-    return machineKernel;
+      ? "kgpu display computer: the GPU worker draws the display"
+      : "kgpu display computer without a GPU executor: KMS flips on timer vblanks, GL answers ENODEV");
+    return computerKernel;
   };
   try {
-    // A saved computer's machine is on its disk, so the kernel comes first.
-    // It starts without what that machine asks for, and runs no program yet.
+    // A saved computer is described on its disk, so the kernel comes first.
+    // It starts without what the image asks for, and runs no program yet.
     let source: Omit<ComposeImageResult, "imageBytes">;
     if (diskName !== undefined) {
       ({ kernel, displayPort } = createKernel({ features: [], requests: {} }));
       try {
         if (installDisk) tick("making the computer's disk...");
         const starting = kernel;
-        let onDisk: Awaited<ReturnType<typeof readDiskMachine>>;
+        let onDisk: Awaited<ReturnType<typeof readDiskComputer>>;
         await startFromDisk(starting, {
           name: diskName, image: installDisk ? loadedVfs.positionedSource : undefined, lease: persistenceComputerLease,
           kernel: kernelBytes, lazyFiles: { urlBase: lazyUrlBase, assetDirectory: lazyAssetDirectory },
           limits: async () => {
-            onDisk = await readDiskMachine(internals(starting),
+            onDisk = await readDiskComputer(internals(starting),
               { profileId: profile.requestedProfileId, source: profile.requestedProfileSource }, !requireExistingFilesystem);
-            const { runtime } = imageMachine(onDisk.imageConfig, onDisk.profileId);
-            assertMachineServed(runtime, { gpuExecutorUrl });
-            return machineProcessLimits(runtime);
+            const { runtime } = imageComputer(onDisk.imageConfig, onDisk.profileId);
+            assertComputerServed(runtime, { gpuExecutorUrl });
+            return computerProcessLimits(runtime);
           },
         });
-        source = { ...onDisk!, bootInputFiles: [machineProfileFile(onDisk!.profileId)] };
+        source = { ...onDisk!, bootInputFiles: [computerProfileFile(onDisk!.profileId)] };
         assertCurrent();
         reportVfsImageProgress({ loadedBytes: 0, status: "complete", operation: "mount" });
-        host.setMachineProgress(null);
+        host.setComputerProgress(null);
         tick("persistent filesystem mounted; file blocks load on demand");
       } catch (error) {
         let failure = error;
@@ -1968,35 +1967,35 @@ async function bootProfile(
     } else source = composed!;
     const { imageConfig, terminalSession, bootInputManifest } = source;
     const profileId = source.profileId;
-    // ── The machine, read from the image it lives in ────────────────────────
+    // ── The computer, read from the image it lives in ────────────────────────
     //
-    // Its reader already failed the boot if the image declares no machine
+    // Its reader already failed the boot if the image declares no computer
     // (no /etc/kandelo/demo.json) or the requested profile does not exist.
-    const machine = imageMachine(imageConfig, profileId);
-    const machineTitle = machine.identity?.title
+    const computer = imageComputer(imageConfig, profileId);
+    const computerTitle = computer.identity?.title
       ?? (profile.vfsUrl ? titleFromVfsImageUrl(profile.vfsUrl) : profileId);
     const rawPresentation = resolveDemoPresentation(imageConfig, profileId)
-      ?? genericPresentationForMachine(machine, profile.framebufferTest);
-    const web = deferActivityLaunch ? null : machine.web;
-    const presentation = deferActivityLaunch ? genericDemoPresentation("terminal") : presentationForWebMachine(web, rawPresentation);
+      ?? genericPresentationForComputer(computer, profile.framebufferTest);
+    const web = deferActivityLaunch ? null : computer.web;
+    const presentation = deferActivityLaunch ? genericDemoPresentation("terminal") : presentationForWebComputer(web, rawPresentation);
     host.setPresentation(presentation);
     host.setDemoGuide(resolveDemoGuide(imageConfig, profileId));
     // Exchange hints are image-owned presentation (the picker's label and
-    // filter). Absence is valid: the machine still accepts dropped files.
+    // filter). Absence is valid: the computer still accepts dropped files.
     host.setDemoExchange(resolveDemoExchange(imageConfig, profileId));
     host.setDemoDockActions(resolveDemoDockActions(imageConfig, profileId));
-    // The one command this machine asked its login shell to run, if any. Read
-    // once here: `init` is the single block that says what a machine runs.
-    const machineShellCommand = deferActivityLaunch ? null : shellCommandForMachine(machine.init);
+    // The one command this computer asked its login shell to run, if any. Read
+    // once here: `init` is the single block that says what a computer runs.
+    const computerShellCommand = deferActivityLaunch ? null : shellCommandForComputer(computer.init);
 
-    const initLaunch = deferActivityLaunch || machine.init === null
+    const initLaunch = deferActivityLaunch || computer.init === null
       ? null
       : profile.candidateEvidence === undefined
-      ? initLaunchForMachine(machine.init)
+      ? initLaunchForComputer(computer.init)
       : {
         // A protected ABI-staging candidate pins its whole boot block as
         // evidence; honouring the image's init instead would measure a
-        // different machine than the one the evidence attests.
+        // different computer than the one the evidence attests.
         argv: profile.candidateEvidence.boot.argv.slice(),
         cwd: profile.candidateEvidence.boot.cwd,
         uid: profile.candidateEvidence.boot.uid,
@@ -2007,35 +2006,35 @@ async function bootProfile(
     for (const service of source.requiredServices) {
       requiredServices.add(service);
     }
-    if (web !== null) webPaneLabel = machineTitle;
+    if (web !== null) webPaneLabel = computerTitle;
     host.setDescriptor(
-      descriptorForMachine(profile, machine, machineTitle, requestedDescriptor),
+      descriptorForComputer(profile, computer, computerTitle, requestedDescriptor),
     );
 
     maybeUpdateWebReadiness = () => {
       maybeMarkWebReady(
         host,
         web,
-        machineTitle,
+        computerTitle,
         requiredServices,
         seenPorts,
         bridgeSent,
-        machineAppPrefix,
+        computerAppPrefix,
         webReadiness,
         dinitBootTracker,
         tick,
         isCurrent,
       );
     };
-    if (diskName === undefined) ({ kernel, displayPort } = createKernel(machine.runtime));
-    if (kernel === null) throw new Error("The machine has no kernel");
+    if (diskName === undefined) ({ kernel, displayPort } = createKernel(computer.runtime));
+    if (kernel === null) throw new Error("The computer has no kernel");
     if (diskName === undefined) {
       const image = composed!.imageBytes;
       await kernel.start(profile.candidateEvidence === undefined
         ? { from: image, kernel: kernelBytes, lazyFiles: { urlBase: lazyUrlBase, assetDirectory: lazyAssetDirectory } }
         : candidateEvidenceStartOptions(profile.candidateEvidence, kernelBytes, image));
     }
-    // The machine runs the compiled kernel. The file is 6 MB, and handlers
+    // The computer runs the compiled kernel. The file is 6 MB, and handlers
     // that live as long as the page would keep it.
     releaseBytes(kernelBytes);
     assertCurrent();
@@ -2061,10 +2060,10 @@ async function bootProfile(
     source.bootInputFiles = undefined;
     await markFilesystemInitialized?.();
     assertCurrent();
-    // A launch into the machine's memory group asks the kernel for the
-    // group the image declares for this machine, within what this host's
+    // A launch into the computer's memory group asks the kernel for the
+    // group the image declares for this computer, within what this host's
     // memory profile gives one group.
-    const declaredMemoryGroup = machineMemoryGroup(imageConfig, profileId);
+    const declaredMemoryGroup = computerMemoryGroup(imageConfig, profileId);
     const memoryGroup = declaredMemoryGroup === undefined
       ? undefined
       : limitMemoryGroup(declaredMemoryGroup, HOST_MEMORY_PROFILE.memoryGroupMaximumBytes);
@@ -2119,19 +2118,19 @@ async function bootProfile(
       dispose: () => {
         // WHY: cancel this exact activation before taking its HTTP bridge
         // offline. An isCurrent check after polling finishes cannot revoke an
-        // in-flight fetch or prevent retries against the retired machine.
+        // in-flight fetch or prevent retries against the retired computer.
         webReadiness.controller.abort(new BootSuperseded());
         previewConnection.dispose();
         disposeLocalWebBridge();
       } });
     setWebMcpSession(host, agentIdentity());
     const terminalPolicy = terminalSession === null ? null : experimentalTerminalSessionPolicy(terminalSession);
-    // Every terminal is an ordinary login. A `kms` machine's command is its
+    // Every terminal is an ordinary login. A `kms` computer's command is its
     // terminal's program (below), so the terminal's after-exit program
     // becomes the automatic login a new terminal gets
-    // (`applyMachineProgramAfterExit`).
+    // (`applyComputerProgramAfterExit`).
     if (terminalPolicy !== null && !deferActivityLaunch) {
-      applyMachineProgramAfterExit(terminalPolicy, machine.runtime);
+      applyComputerProgramAfterExit(terminalPolicy, computer.runtime);
     }
     const runScriptId = requestedDescriptor.boot.parameters?.runScript;
     const scriptInput = typeof runScriptId === "string"
@@ -2156,14 +2155,14 @@ async function bootProfile(
     if (web !== null) {
       tick("initializing HTTP bridge...");
       try {
-        // Unique id for this machine instance. Scopes the service worker's
+        // Unique id for this computer instance. Scopes the service worker's
         // cookie jar so sessions never share cookies. Temporary instances get a
-        // fresh random id per boot; when machines become persistable this is
+        // fresh random id per boot; when computers become persistable this is
         // where their durable id would be passed instead.
         const sessionId = crypto.randomUUID();
-        // The service worker mints the machine name and app prefix; the
+        // The service worker mints the computer name and app prefix; the
         // web-preview URL comes from the returned prefix, not a static
-        // constant, so this tab addresses its own machine.
+        // constant, so this tab addresses its own computer.
         const { name, appPrefix, dispose } = await setupServiceWorkerFetchBridge(
           SW_URL,
           SW_SCOPE,
@@ -2184,10 +2183,10 @@ async function bootProfile(
         assertCurrent();
         disposeLocalWebBridge = dispose;
         // Every later web-preview update (readiness "running", probe URL) must
-        // address this machine's minted prefix, not the bare /computer/ constant.
-        machineAppPrefix = appPrefix;
+        // address this computer's minted prefix, not the bare /computer/ constant.
+        computerAppPrefix = appPrefix;
         host.setWebPreview({
-          label: machineTitle,
+          label: computerTitle,
           url: appPrefix,
           port: HTTP_PORT,
           status: "starting",
@@ -2195,14 +2194,14 @@ async function bootProfile(
         });
         bridgeSent = true;
         maybeUpdateWebReadiness();
-        // The service worker pushes machine-offline (owning tab closed) and
-        // machine-reconnecting (transient SW restart) to viewer clients. React
-        // to pushes for THIS machine's SW-minted name only, and let the shared
+        // The service worker pushes computer-offline (owning tab closed) and
+        // computer-reconnecting (transient SW restart) to viewer clients. React
+        // to pushes for THIS computer's SW-minted name only, and let the shared
         // mapping decide whether the pane should change — it enforces the
         // strict name match, the isCurrent() supersession guard, and preserves
         // the preview identity while switching status/message.
-        const onMachineMessage = (event: MessageEvent) => {
-          const next = webPreviewForMachineChromeMessage({
+        const onComputerMessage = (event: MessageEvent) => {
+          const next = webPreviewForComputerChromeMessage({
             data: (event as MessageEvent).data,
             mintedName: name,
             current: host.getWebPreview(),
@@ -2210,9 +2209,9 @@ async function bootProfile(
           });
           if (next !== null) host.setWebPreview(next);
         };
-        navigator.serviceWorker.addEventListener("message", onMachineMessage);
+        navigator.serviceWorker.addEventListener("message", onComputerMessage);
         disposeLocalWebBridge = () => {
-          navigator.serviceWorker.removeEventListener("message", onMachineMessage);
+          navigator.serviceWorker.removeEventListener("message", onComputerMessage);
           dispose();
         };
       } catch (err) {
@@ -2221,7 +2220,7 @@ async function bootProfile(
         const message = formatErrorSummary(err);
         tick(`HTTP bridge failed: ${message}`);
         host.setWebPreview({
-          label: machineTitle,
+          label: computerTitle,
           url: APP_PREFIX,
           port: HTTP_PORT,
           status: "error",
@@ -2239,7 +2238,7 @@ async function bootProfile(
     // size report before anything that could start such a client runs.
     // Bounded: a pane that never lays out must not stall boot; the
     // connector then keeps its default 1920×1080 mode, as on Node.
-    // Only when the pane is part of this machine's presentation: the KMS
+    // Only when the pane is part of this computer's presentation: the KMS
     // demo surface mounts from runningPrimary, so without "kms" there no
     // pane will ever report.
     // The GPU worker draws at the pane's size (ruling H3), and the
@@ -2322,27 +2321,27 @@ async function bootProfile(
     // ── Input, then the command ─────────────────────────────────────────
     //
     // The old ladder (framebufferTest → sdl2 → espeak → evdev → runScript →
-    // the machine's command) named six machines. It collapses to: attach an input
+    // the computer's command) named six computers. It collapses to: attach an input
     // source when the image DECLARES it needs one, then run the one command.
     // Attachment has to precede the command because a program that polls
     // /dev/input/event{0,1} misses everything delivered before it starts.
-    if (machine.runtime.features.includes("evdev-input")) {
-      attachDeclaredInputSource(kernel, machine, tick, host);
+    if (computer.runtime.features.includes("evdev-input")) {
+      attachDeclaredInputSource(kernel, computer, tick, host);
     } else {
       // A package activity may open KMS after booting a terminal-only image.
       // Capture only over its real canvas, using the same evdev input path.
       // A program may likewise bind /dev/fb0 after boot without a terminal to
       // read keys from (the retro ROM exchange handler starts the emulator so).
-      // While the framebuffer canvas holds focus its keys go to the machine
+      // While the framebuffer canvas holds focus its keys go to the computer
       // too. Each reaches the keyboard's evdev device and the console; a
       // program reads one or the other.
-      attachDeclaredInputSource(kernel, machine, tick, host, KMS_DISPLAY_SELECTOR, ".kframebuffer-canvas");
+      attachDeclaredInputSource(kernel, computer, tick, host, KMS_DISPLAY_SELECTOR, ".kframebuffer-canvas");
     }
 
     if (profile.framebufferTest) {
       // `?fb=test` is an APP-LEVEL DEV TOGGLE, deliberately not expressible
       // in demo.json: it spawns a host-fetched framebuffer probe over
-      // whatever machine is booting.
+      // whatever computer is booting.
       const fbtestWasmUrl = await optionalBinaryUrl(
         [
           "../../../../../local-binaries/programs/wasm32/fbtest.wasm",
@@ -2378,12 +2377,12 @@ async function bootProfile(
           );
         }
       } else {
-        if (machineShellCommand !== null) {
+        if (computerShellCommand !== null) {
           // The link wins, matching what the ladder always did — but the
-          // machine's own command is not dropped in silence.
+          // computer's own command is not dropped in silence.
           tick(
-            "boot-link script replaces the machine's configured command: "
-              + machineShellCommand,
+            "boot-link script replaces the computer's configured command: "
+              + computerShellCommand,
           );
         }
         tick("showing and running boot-link script in the initial shell...");
@@ -2394,28 +2393,28 @@ async function bootProfile(
           tick(`boot-link script failed: ${formatErrorSummary(err)}`);
         });
       }
-    } else if (machineShellCommand !== null) {
-      const autoCommand = machineShellCommand;
+    } else if (computerShellCommand !== null) {
+      const autoCommand = computerShellCommand;
       tick(`running ${autoCommand}...`);
-      // A `kms` machine's command is the machine terminal's program, not a
-      // child of its shell. On any other machine the terminal's shell runs
-      // it. A machine that declares a memory group runs its command there:
+      // A `kms` computer's command is the computer terminal's program, not a
+      // child of its shell. On any other computer the terminal's shell runs
+      // it. A computer that declares a memory group runs its command there:
       // the terminal's user starts it through `kandelo-memgroup` and so
       // owns the group.
-      const started = machine.runtime.features.includes("kms")
-        ? host.startMachineProgram(autoCommand, { memoryGroup: true, untilExit: true })
-        : host.runShellCommand(autoCommand, { memoryGroup: machine.runtime.memoryGroup !== undefined });
+      const started = computer.runtime.features.includes("kms")
+        ? host.startComputerProgram(autoCommand, { memoryGroup: true, untilExit: true })
+        : host.runShellCommand(autoCommand, { memoryGroup: computer.runtime.memoryGroup !== undefined });
       void started.then(
-        // A display machine's program replaced the terminal's shell, so the
+        // A display computer's program replaced the terminal's shell, so the
         // kernel's exit status is the only report of how it ended.
         (status: number | void) => tick(typeof status === "number"
           ? `${autoCommand} exited with status ${status}`
           : `${autoCommand} exited`),
         (err) => {
           const message = err instanceof Error ? err.message : String(err);
-          // A machine whose configured command never returns (an editor, an
+          // A computer whose configured command never returns (an editor, an
           // input logger) trips runShellCommand's own prompt timeout. That is
-          // the expected shape for those machines, not a failure.
+          // the expected shape for those computers, not a failure.
           tick(
             /timed out waiting for PTY prompt/.test(message)
               ? `${autoCommand} running (long-tail; no further status updates)`
@@ -2451,7 +2450,7 @@ async function bootProfile(
 /**
  * Browser specs only: the kgpu GPU worker hooks a spec installs before the
  * page loads (`globalThis.__kandeloSpecGpuTestHooks`), for a kgpu display
- * machine's kernel (`BrowserComputerOptions.gpuTestHooks`). WHY: a desktop's
+ * computer's kernel (`BrowserComputerOptions.gpuTestHooks`). WHY: a desktop's
  * recovery from a GPU reset (Rust GPU slice 7 J5,
  * `desktop_recovers_after_gpu_reset`) can only be shown on a real loss;
  * `loseContextAfter` makes the first GPU worker lose its own WebGL context
@@ -2481,24 +2480,24 @@ function specGpuTestHooks(): { gpuTestHooks: { loseContextAfter?: number; captur
 
 /**
  * The pane layout for an image that declares no `presentation` block, derived
- * from what it DOES declare: a readiness probe means a web machine, a
+ * from what it DOES declare: a readiness probe means a web computer, a
  * display feature means that display's pane.
  */
-function genericPresentationForMachine(
-  machine: ImageMachine,
+function genericPresentationForComputer(
+  computer: ImageComputer,
   framebufferTest: boolean,
 ): DemoPresentation {
-  if (machine.web !== null) return genericDemoPresentation("web");
-  if (machine.runtime.features.includes("kms")) {
+  if (computer.web !== null) return genericDemoPresentation("web");
+  if (computer.runtime.features.includes("kms")) {
     return genericDemoPresentation("kms");
   }
-  if (framebufferTest || machine.runtime.features.includes("framebuffer")) {
+  if (framebufferTest || computer.runtime.features.includes("framebuffer")) {
     return genericDemoPresentation("framebuffer");
   }
   return genericDemoPresentation("terminal");
 }
 
-// The element a page marks as a machine's screen, which input capture is
+// The element a page marks as a computer's screen, which input capture is
 // scoped to: `data-kandelo-display="kms"` on the KMS canvas,
 // `data-kandelo-display="framebuffer"` on the framebuffer surface.
 const KMS_DISPLAY_SELECTOR = '[data-kandelo-display="kms"]';
@@ -2521,15 +2520,15 @@ const FRAMEBUFFER_DISPLAY_SELECTOR = '[data-kandelo-display="framebuffer"]';
  */
 function attachDeclaredInputSource(
   kernel: BrowserComputer,
-  machine: ImageMachine,
+  computer: ImageComputer,
   tick: (msg: string) => void,
   host: Pick<ActiveComputer, "reportClipboardPasteFailure">,
   activityDisplaySelector?: string,
   focusedKeyboardSelector?: string,
 ): void {
-  const displaySelector = activityDisplaySelector ?? ( machine.runtime.features.includes("kms")
+  const displaySelector = activityDisplaySelector ?? ( computer.runtime.features.includes("kms")
     ? KMS_DISPLAY_SELECTOR
-    : machine.runtime.features.includes("framebuffer")
+    : computer.runtime.features.includes("framebuffer")
     ? FRAMEBUFFER_DISPLAY_SELECTOR
     : null);
   tick("attaching input source...");
@@ -2548,9 +2547,9 @@ function attachDeclaredInputSource(
         focusedKeyboardSelector,
       ),
       // `clipboard`: the image runs an agent on /dev/kandelo/clipboard, so a
-      // browser paste over the machine becomes the guest's selection before
+      // browser paste over the computer becomes the guest's selection before
       // the paste chord is delivered. A failure is shown, not swallowed.
-      ...(machine.runtime.features.includes("clipboard")
+      ...(computer.runtime.features.includes("clipboard")
         ? {
           paste: {
             // The log names lengths and outcomes, never the pasted text.
@@ -2570,7 +2569,7 @@ function attachDeclaredInputSource(
             onNoPaste: () =>
               tick("clipboard: paste chord produced no browser paste event; sent as keys"),
           },
-          // Copy-out: a copy chord over the machine puts the guest's next
+          // Copy-out: a copy chord over the computer puts the guest's next
           // selection on the host clipboard. Nothing copied in time (Ctrl+C
           // in a terminal is SIGINT) leaves the host clipboard as it was.
           copy: {
@@ -2768,8 +2767,8 @@ async function resolveProfileVfsUrl(profile: LiveProfile): Promise<string> {
   throw new Error("this boot descriptor names no VFS image to load");
 }
 
-/** What to call this image in a boot log or a failure. Never a machine id:
- *  the machine is not known until the image has been read. */
+/** What to call this image in a boot log or a failure. Never a computer id:
+ *  the computer is not known until the image has been read. */
 function imageLabel(profile: LiveProfile): string {
   if (profile.productId !== null) return `${profile.productId} image`;
   if (profile.localImageComputerId !== undefined) return profile.descriptor.title;
@@ -2950,23 +2949,23 @@ function envRecord(env: string[]): Record<string, string> {
 }
 
 /**
- * The machine's real descriptor, built from the image that is booting.
+ * The computer's real descriptor, built from the image that is booting.
  *
  * Identity, features, caps, requested memory, and the init argv all come out
  * of `/etc/kandelo/demo.json`. The caller's descriptor contributes only the
- * mounts it named (which image to boot) — never what the machine is.
+ * mounts it named (which image to boot) — never what the computer is.
  */
-function descriptorForMachine(
+function descriptorForComputer(
   profile: LiveProfile,
-  machine: ImageMachine,
+  computer: ImageComputer,
   title: string,
   requestedDescriptor: BootDescriptor,
 ): BootDescriptor {
-  const identity = machine.identity;
-  const init = machine.init === null ? null : initLaunchForMachine(machine.init);
+  const identity = computer.identity;
+  const init = computer.init === null ? null : initLaunchForComputer(computer.init);
   return {
     version: 1,
-    id: machine.profileId || profile.descriptor.id,
+    id: computer.profileId || profile.descriptor.id,
     title,
     // The ABI this build speaks, computed here rather than restated by every
     // image: the binaries' own `__abi_version` check is what actually
@@ -2975,7 +2974,7 @@ function descriptorForMachine(
     runtime: {
       arch: "wasm32",
       kernel: "kernel@local",
-      features: ["shared-array-buffer", "pty", ...machine.runtime.features],
+      features: ["shared-array-buffer", "pty", ...computer.runtime.features],
       time: "real",
     },
     packages: identity?.packages ?? [],
@@ -2989,7 +2988,7 @@ function descriptorForMachine(
         uid: init.uid,
         gid: init.gid,
       },
-    // No `caps`: the machine declares no capability the host enforces, and a
+    // No `caps`: the computer declares no capability the host enforces, and a
     // flag that reads like a sandbox control but gates nothing is worse than
     // an absent one.
   };
@@ -3034,8 +3033,8 @@ function isPartialImageUrl(vfsUrl: string | null | undefined): boolean {
 
 /**
  * The worktree's partial image as its own gallery entries, listed first. Its
- * machines and activities come from the image itself (the demo.json it
- * bakes), and the default machine's summary says what it is: a development
+ * computers and activities come from the image itself (the demo.json it
+ * bakes), and the default computer's summary says what it is: a development
  * build carrying only the named packages, rebuilt rather than cached.
  */
 function partialGalleryItems(): GalleryItem[] {
@@ -3050,7 +3049,7 @@ function partialGalleryItems(): GalleryItem[] {
     title: `Partial ${manifest.image}`,
     defaultProfileId,
   };
-  // Every machine the image itself declares, default first: the image's
+  // Every computer the image itself declares, default first: the image's
   // demo.json already holds only the profiles its packages can run.
   const profileIds = Object.keys(config.profiles ?? {})
     .sort((left, right) => Number(right === defaultProfileId) - Number(left === defaultProfileId));
@@ -3066,11 +3065,11 @@ function partialGalleryItems(): GalleryItem[] {
       summary: isDefault
         ? `Built in this worktree by ./run.sh partial: the rootfs base plus ${named}. `
           + `Activities: ${manifest.activities.join(", ")}. `
-          + "Never cached; a rebuild resets this machine's saved state."
+          + "Never cached; a rebuild resets this computer's saved state."
         : identity.summary,
       base: `kandelo:shell@abi${ABI_VERSION}`,
       packages: manifest.packages,
-      bootCommand: (init === null ? null : initLaunchForMachine(init))?.argv
+      bootCommand: (init === null ? null : initLaunchForComputer(init))?.argv
         ?? DEFAULT_LOGIN_SESSION_ARGV,
       vfsImageUrl: partialImageUrl()!,
       accent: identity.accent,
@@ -3088,8 +3087,8 @@ function galleryItemForRosterEntry(entry: RosterEntry): GalleryItem | null {
     ? null
     : resolveDemoIdentity(config, entry.profile);
   if (config === undefined || identity === null) {
-    // No tracked machine metadata means nothing truthful to display. Log the
-    // gap rather than inventing a title for a machine the repo does not
+    // No tracked computer metadata means nothing truthful to display. Log the
+    // gap rather than inventing a title for a computer the repo does not
     // describe.
     console.warn(
       `gallery roster entry ${entry.product}/${entry.profile} has no tracked`
@@ -3100,10 +3099,10 @@ function galleryItemForRosterEntry(entry: RosterEntry): GalleryItem | null {
   const availability = galleryEntryAvailability(entry);
   const source = galleryProductSource(entry.product);
   const init = resolveDemoInit(config, entry.profile);
-  // A `shellCommand` machine has no pid 1 of its own, so `initLaunchForMachine`
+  // A `shellCommand` computer has no pid 1 of its own, so `initLaunchForComputer`
   // answers null and the listing shows the login session it really boots —
   // the command runs in that session, after it.
-  const bootCommand = (init === null ? null : initLaunchForMachine(init))?.argv
+  const bootCommand = (init === null ? null : initLaunchForComputer(init))?.argv
     ?? DEFAULT_LOGIN_SESSION_ARGV;
   const eagerUrl = source !== undefined && source.kind === "url"
     ? new URL(source.url, location.href).href
@@ -3256,7 +3255,7 @@ function withoutUrlHash(rawUrl: string): string {
 
 /**
  * Which product, if any, a `?vfs=` URL is. Used only to pick host policy
- * (capacity, Pages activation) — never to decide what machine boots.
+ * (capacity, Pages activation) — never to decide what computer boots.
  */
 async function matchTrustedVfsProductId(
   vfsUrl: string,

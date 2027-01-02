@@ -107,7 +107,7 @@ LIBC_SHARED_PATHS = {
 # change far more often and the full suites run this test, too.
 LIBC_SHARED_PROGRAMS_PREFIXES = ("sdk/lld/", "sdk/bin/", "host/test/fixtures/libc-shared/")
 LIBC_SHARED_PROGRAMS_PATHS = {
-    "host/test/libc-shared.test.ts", "host/test/support/shared-library-machine.ts",
+    "host/test/libc-shared.test.ts", "host/test/support/shared-library-computer.ts",
     "scripts/run-wasm-fork-instrument.sh",
 }
 # What writes an image: the disk format, the file tree that is written, and the

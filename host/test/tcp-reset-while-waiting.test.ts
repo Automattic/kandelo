@@ -12,7 +12,7 @@ beforeAll(() => {
 }, 600_000);
 afterAll(() => { fixture?.cleanup(); });
 
-/** Every address leads to this computer. */
+/** Every address leads to the host system. */
 class Loopback extends TcpNetworkBackend {
   override connect(handle: number, _address: Uint8Array, port: number): void {
     super.connect(handle, new Uint8Array([127, 0, 0, 1]), port);

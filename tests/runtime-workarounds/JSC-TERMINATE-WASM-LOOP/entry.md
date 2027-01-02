@@ -21,7 +21,7 @@ not call `terminate()` before the Worker has collected its instances
 ([`JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN`](../JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN/entry.md)),
 and the call would stop the wait but not the loop.
 Before this workaround, each kill of a busy program left one CPU busy until
-the machine was destroyed
+the computer was destroyed
 ([#2127](https://github.com/Automattic/kandelo/issues/2127)). A thread left
 computing by `exec`, or by another thread's `exit`, stayed the same way.
 
@@ -97,7 +97,7 @@ recursion without a loop.
 
 **When a program is compiled.** The launch waits for the rewriting, and the
 larger module then takes a little longer to compile. The first launch on a
-new machine of a command that does almost nothing, two runs, medians of eight:
+new computer of a command that does almost nothing, two runs, medians of eight:
 
 | Program | Size | Rewriting | Launch longer by |
 |---|---|---|---|

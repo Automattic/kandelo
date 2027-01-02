@@ -1,5 +1,5 @@
 // Changes the file at argv[2] through a shared mapping, synchronizes it as
-// argv[1] says, and then keeps it mapped until the machine stops.
+// argv[1] says, and then keeps it mapped until the computer stops.
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <stdio.h>

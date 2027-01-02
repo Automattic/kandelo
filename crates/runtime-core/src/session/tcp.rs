@@ -1,7 +1,7 @@
-//! TCP between the machines of a session.
+//! TCP between the computers of a session.
 //!
 //! Every connection is a pair of kernel pipes, as a connection within one
-//! machine is. A program holds one end of the pair and the session the other:
+//! computer is. A program holds one end of the pair and the session the other:
 //! it moves what the program writes into frames and what arrives into the
 //! pipe. A sender may be [`TCP_WINDOW`] bytes ahead of the reader, which is
 //! what a pipe holds, so an arriving frame always fits.
@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 use wasm_posix_shared::Errno;
 
 use super::wire::{self, Broken, Endpoint, StreamId, TCP_WINDOW, TcpFrame, TcpKind};
-use super::{FrameKind, Machine, Session};
+use super::{FrameKind, SessionComputer, Session};
 use crate::net_stream::{self, Outcome, Pipes};
 use crate::outside_pipes::Owner;
 
@@ -61,7 +61,7 @@ impl Session {
         pipes: Pipes,
         to: Endpoint,
         source: Option<Endpoint>,
-        machine: &mut dyn Machine,
+        computer: &mut dyn SessionComputer,
     ) -> Result<(), Errno> {
         let me = self.me.ok_or(Errno::ENETUNREACH)?;
         let member = wire::member(to.address)
@@ -80,11 +80,11 @@ impl Session {
         let local = Endpoint { address: wire::address(me), port };
         self.serial += 1;
         let id = StreamId { origin: me, serial: self.serial };
-        let deadline = Some(machine.now_ns().saturating_add(CONNECT_TIME_NS));
+        let deadline = Some(computer.now_ns().saturating_add(CONNECT_TIME_NS));
         pipes.watch(Owner::Session);
         self.streams.insert(id, Stream::new(local, to, pipes, 0, deadline));
         // The call may go on to wait for the answer.
-        self.pump(id, machine);
+        self.pump(id, computer);
         Ok(())
     }
 
@@ -100,15 +100,15 @@ impl Session {
         crate::ports::find_ephemeral(|port| !taken(self, port)).ok_or(Errno::EADDRNOTAVAIL)
     }
 
-    /// Take a frame for this machine. The caller has checked where it is from.
+    /// Take a frame for this computer. The caller has checked where it is from.
     pub(super) fn receive_tcp(
         &mut self,
         frame: &TcpFrame,
-        machine: &mut dyn Machine,
+        computer: &mut dyn SessionComputer,
     ) -> Result<(), Broken> {
         let Some(stream) = self.streams.get_mut(&frame.id) else {
             return match frame.kind {
-                TcpKind::Open => self.receive_open(frame, machine),
+                TcpKind::Open => self.receive_open(frame, computer),
                 // Late, for a connection that is over.
                 _ => Ok(()),
             };
@@ -146,7 +146,7 @@ impl Session {
                 stream.owed += length;
                 let incoming = held.incoming();
                 if incoming.has_readers() && !incoming.read_shutdown() {
-                    // It has room, but perhaps the machine has no memory.
+                    // It has room, but perhaps the computer has no memory.
                     if incoming.try_write(frame.data) != Ok(frame.data.len()) {
                         stream.pipes = None;
                         held.reset();
@@ -179,7 +179,7 @@ impl Session {
         Ok(())
     }
 
-    fn receive_open(&mut self, frame: &TcpFrame, machine: &mut dyn Machine) -> Result<(), Broken> {
+    fn receive_open(&mut self, frame: &TcpFrame, computer: &mut dyn SessionComputer) -> Result<(), Broken> {
         let last = self.last_serials.entry(frame.id.origin).or_default();
         if Some(frame.id.origin) != wire::member(frame.from.address) || frame.id.serial <= *last {
             return Err(Broken("a TCP connection that was there before"));
@@ -190,7 +190,7 @@ impl Session {
         } else if self.streams.len() >= MAX_STREAMS {
             Err(Errno::ENOBUFS)
         } else {
-            machine.accept(frame.to, frame.from)
+            computer.accept(frame.to, frame.from)
         };
         match accepted {
             Ok(incoming) => {
@@ -210,7 +210,7 @@ impl Session {
                     data: &[],
                     ..*frame
                 };
-                if self.transmit(frame.from, FrameKind::Tcp, &refusal.encode(), machine) {
+                if self.transmit(frame.from, FrameKind::Tcp, &refusal.encode(), computer) {
                     Ok(())
                 } else {
                     Err(Broken("a TCP refusal that could not be sent"))
@@ -273,21 +273,21 @@ impl Session {
         }
     }
 
-    pub(super) fn pump_streams(&mut self, machine: &mut dyn Machine) {
+    pub(super) fn pump_streams(&mut self, computer: &mut dyn SessionComputer) {
         let all: Vec<StreamId> = self.streams.keys().copied().collect();
         for id in all {
-            self.pump(id, machine);
+            self.pump(id, computer);
         }
     }
 
     /// Tell the other side what is due, as far as the link takes it.
-    fn pump(&mut self, id: StreamId, machine: &mut dyn Machine) {
+    fn pump(&mut self, id: StreamId, computer: &mut dyn SessionComputer) {
         let Some(mut stream) = self.streams.remove(&id) else { return };
         let remote = stream.remote;
         let max_data = wire::member(remote.address).map_or(0, |member| self.max_tcp_data(member));
         let mut send = |stream: &Stream, kind, value, data: &[u8]| {
             let frame = TcpFrame { kind, id, from: stream.local, to: stream.remote, value, data };
-            self.transmit(remote, FrameKind::Tcp, &frame.encode(), machine)
+            self.transmit(remote, FrameKind::Tcp, &frame.encode(), computer)
         };
         let over = stream.tell(max_data, &mut send);
         if !over {

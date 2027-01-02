@@ -1,6 +1,6 @@
 // Recording regression replays (Rust GPU slice 7, ruling J8;
 // scripts/record-kgpu-replays.sh). Each program's own spec arms a capture
-// before its machine boots (`armReplayCapture`) and marks the moment its
+// before its computer boots (`armReplayCapture`) and marks the moment its
 // screen is the one a replay should end on (`markReplayCapture`). Both do
 // nothing unless KANDELO_KGPU_CAPTURE_DIR names where captures go, so the
 // specs run as before.
@@ -27,7 +27,7 @@ const MARKED = "kandelo.kgpu.capture-marked.v1";
 /** Whether this run records replays. */
 export const recordingReplays = DIR !== undefined && DIR !== "";
 
-/** Before the machine boots: capture from its GPU worker's start. */
+/** Before the computer boots: capture from its GPU worker's start. */
 export async function armReplayCapture(page: Page): Promise<void> {
   if (!recordingReplays) return;
   await page.addInitScript(({ channel, CHUNK, MARKED }) => {

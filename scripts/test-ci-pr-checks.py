@@ -97,7 +97,7 @@ class SelectionTests(unittest.TestCase):
         # These cannot change what libc.so needs, only whether programs work with it.
         for path in ("sdk/lld/0001-kandelo-dynamic-symbol-index.patch", "sdk/bin/wasm32posix-cc",
                      "host/test/libc-shared.test.ts", "host/test/fixtures/libc-shared/host.c",
-                     "host/test/support/shared-library-machine.ts", "scripts/run-wasm-fork-instrument.sh"):
+                     "host/test/support/shared-library-computer.ts", "scripts/run-wasm-fork-instrument.sh"):
             self.assertTrue((Path(selector["ROOT"]) / path).exists(), path)
             selected, _ = checks(path)
             self.assertIn("libc-shared-programs", selected, path)

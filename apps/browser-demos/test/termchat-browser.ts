@@ -35,7 +35,7 @@ export async function startTermchatBrowserTest(imageBytes: number[]) {
       await new Promise(resolve => setTimeout(resolve, 20));
     }
   };
-  const harness = { machines: kernels.map(k => internals(k)), processes, text, raw, stderr, diagnostics,
+  const harness = { computers: kernels.map(k => internals(k)), processes, text, raw, stderr, diagnostics,
     send: (i: number, value: string) => kernels[i].ptyWrite(processes[i].pid, new TextEncoder().encode(value + "\r")),
     resize: async (i: number) => {
       terminals[i].resize(100, 34); kernels[i].ptyResize(processes[i].pid, 34, 100);

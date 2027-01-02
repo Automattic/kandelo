@@ -238,7 +238,7 @@ pub mod platform_limits {
     /// Largest private host/kernel transfer allocation representable by the
     /// u32 byte-length wire used by tokenized scratch reservations.
     pub const MAX_TRANSFER_ALLOCATION_BYTES: usize = u32::MAX as usize;
-    /// Machine-wide admission budget for retained kernel I/O allocations.
+    /// Computer-wide admission budget for retained kernel I/O allocations.
     pub const LIVE_IO_BUDGET_BYTES: usize = 30 * 1024 * 1024;
     /// Highest combined I/O budget selected by the supported host profiles.
     pub const MAX_KERNEL_IO_BUDGET_BYTES: usize = 128 * 1024 * 1024;
@@ -502,7 +502,7 @@ pub mod direct_entry {
         Syscall::Nanosleep as u32,
         Syscall::ClockNanosleep as u32,
         // Transfers on kernel pipes, tmpfs files, and stream sockets
-        // connected within the machine; every other socket takes the channel.
+        // connected within the computer; every other socket takes the channel.
         Syscall::Readv as u32,
         Syscall::Writev as u32,
         Syscall::Send as u32,
@@ -747,11 +747,11 @@ pub mod device_notice_wire {
     /// The server that request `id` (`kernel_host_request_start`) goes to has
     /// taken or sent something. The host goes on writing and reading.
     pub const KIND_HOST_REQUEST: u32 = 6;
-    /// The session began or ended, or this machine got its address in it.
+    /// The session began or ended, or this computer got its address in it.
     pub const KIND_SESSION: u32 = 7;
-    /// Request `id` (`kernel_machine_request`) can go on. The host asks for its
+    /// Request `id` (`kernel_computer_request`) can go on. The host asks for its
     /// answer again.
-    pub const KIND_MACHINE_REQUEST: u32 = 8;
+    pub const KIND_COMPUTER_REQUEST: u32 = 8;
     /// The host draws the display of CRTC `id` at another size now: `status` is
     /// its width in the upper and its height in the lower 16 bits.
     pub const KIND_DISPLAY_SIZE: u32 = 9;
@@ -858,14 +858,14 @@ pub mod computer_start_wire {
     pub const ALL_FLAGS: u64 = (1 << 17) - 1;
 }
 
-/// A request of whoever owns the machine: a page, or the program that embeds it
-/// (`kernel_machine_request`, `kernel_machine_answer`).
+/// A request of whoever owns the computer: a page, or the program that embeds it
+/// (`kernel_computer_request`, `kernel_computer_answer`).
 ///
 /// Every kind has the same little-endian header, and the name follows it; it is
 /// empty if a kind says nothing of one. What the values mean, and what the
 /// answer is, says each kind. An answer's
 /// descriptions of files are `WasmStat` records.
-pub mod machine_request_wire {
+pub mod computer_request_wire {
     pub const KIND_OFFSET: usize = 0;
     /// `u32`: how many bytes the name has.
     pub const NAME_LENGTH_OFFSET: usize = 4;
@@ -991,13 +991,13 @@ pub mod machine_request_wire {
     /// ENXIO if the agent went away with it.
     pub const KIND_NEXT_SELECTION: u32 = 22;
 
-    /// Offer files to the machine's exchange, all or none of them. The name says
+    /// Offer files to the computer's exchange, all or none of them. The name says
     /// where they come from (`drop`, `picker`, `paste`, `share` or `api`), and
     /// value 1 how many bytes follow: for each file a `u32` length and an entry
     /// (see [`exchange`]). The answer has a byte, 1 if programs see the batch
     /// already or 0 if it waits for one that takes it, and then the number of
     /// the batch and of each entry as text, each behind a `u32` length. ENXIO
-    /// if nothing in the machine could ever take files.
+    /// if nothing in the computer could ever take files.
     pub const KIND_OFFER_FILES: u32 = 24;
     /// Take back the batch `name`.
     pub const KIND_CANCEL_OFFER: u32 = 25;
@@ -1050,7 +1050,7 @@ pub mod machine_request_wire {
         pub const USER_OFFSET: usize = 0;
         pub const GROUP_OFFSET: usize = 4;
         /// `u32`: the most pages of memory and the most threads, or 0 for what
-        /// this machine gives a program that says nothing.
+        /// this computer gives a program that says nothing.
         pub const MAXIMUM_PAGES_OFFSET: usize = 8;
         pub const THREADS_OFFSET: usize = 12;
         /// `u32`: one of `STREAMS_*`.
@@ -1088,7 +1088,7 @@ pub mod machine_request_wire {
     /// is empty.
     pub const KIND_SOUND_END: u32 = 35;
 
-    /// Files into and out of a machine. All numbers are little-endian, and a
+    /// Files into and out of a computer. All numbers are little-endian, and a
     /// text has a `u32` length before it.
     pub mod exchange {
         /// An entry of an offer: a byte ([`ENTRY_FILE`] or another), the number
@@ -1114,7 +1114,7 @@ pub mod machine_request_wire {
         pub const SETTLED_CANCELLED: u8 = 3;
         /// The program that takes the batch (text) says how far it is (text).
         pub const EVENT_STATUS: u8 = 3;
-        /// Nothing in the machine reads source `u64` any more.
+        /// Nothing in the computer reads source `u64` any more.
         pub const EVENT_SOURCE_RELEASED: u8 = 4;
         /// A program published something: its number (text), a byte, 1 for a
         /// stream, its size (`u64`), its name, its type or an empty text, and
@@ -1140,7 +1140,7 @@ pub mod machine_request_wire {
     pub const REMOVED: u8 = 2;
 }
 
-/// HTTP requests from the host to a server in the machine
+/// HTTP requests from the host to a server in the computer
 /// (`kernel_host_request_*`).
 ///
 /// The host describes a request with its method, its target, and the name and
@@ -1208,7 +1208,7 @@ pub mod host_input_wire {
     pub const KIND_POINTER_LOST: u32 = 6;
     /// The wheel turned. The values are `f32`: across and down, in pixels.
     pub const KIND_WHEEL: u32 = 7;
-    /// An evdev event as another machine's keyboard or pointer sent it. The
+    /// An evdev event as another computer's keyboard or pointer sent it. The
     /// values are `i32`: device (0 keyboard, 1 pointer), type, code, value.
     pub const KIND_EVDEV: u32 = 8;
     /// The range of the absolute axes that `KIND_EVDEV` positions use: `i32`
@@ -1225,7 +1225,7 @@ pub mod host_input_wire {
     pub const KEY_MODIFIERS_KNOWN: u32 = 1 << 6;
     /// Caps Lock is not on.
     pub const KEY_CAPS_LOCK_OFF: u32 = 1 << 7;
-    /// The event happened outside the machine's screen.
+    /// The event happened outside the computer's screen.
     pub const KEY_OUTSIDE: u32 = 1 << 8;
     /// The host may paste because of this key: hold keys back until
     /// `KIND_PASTE_END`.
@@ -1244,7 +1244,7 @@ pub mod host_input_wire {
     pub const POINTER_DOWN: u32 = 1 << 4;
     /// x and y are how far the pointer moved, not where it is.
     pub const POINTER_RELATIVE: u32 = 1 << 5;
-    /// The event happened outside the machine's screen.
+    /// The event happened outside the computer's screen.
     pub const POINTER_OUTSIDE: u32 = 1 << 6;
 
     /// `KIND_WHEEL`: the values are in lines, not pixels.
@@ -2715,7 +2715,7 @@ pub mod wasm_reader {
 }
 
 /// The network gateway as a Wasm module (`crates/kandelo-net`,
-/// `src/module.rs`), which the kernel embeds and a browser machine's kernel
+/// `src/module.rs`), which the kernel embeds and a browser computer's kernel
 /// Worker instantiates on a private memory. Its functions take and return i32.
 pub mod net_gateway {
     pub const IMPORT_MODULE: &str = "env";
@@ -3517,7 +3517,7 @@ pub mod abi {
         ExecTransitionFailed = 8,
         /// A host/kernel protocol invariant failed for this process.
         ProtocolFailure = 9,
-        /// The host ends the process because its machine is being torn down.
+        /// The host ends the process because its computer is being torn down.
         HostTeardown = 10,
     }
 
@@ -3712,8 +3712,8 @@ pub mod abi {
     ///    presenter's `host_kms_addfb`, `host_kms_rmfb`, `host_kms_set_fb`
     ///    and `host_kms_set_gamma` imports, the ordinary-process
     ///    `host_gbm_bo_bind` import, and the `kernel_kms_cursor_*` and
-    ///    `kernel_dri_fence_host_*` exports are gone: every machine is a
-    ///    kgpu display machine. The `host_gbm_bo_create`,
+    ///    `kernel_dri_fence_host_*` exports are gone: every machine has a
+    ///    kgpu display. The `host_gbm_bo_create`,
     ///    `host_gbm_bo_destroy`, `host_gbm_bo_bind_group` and
     ///    `host_gbm_bo_unbind` imports are gone too: a dumb BO's storage
     ///    is its memory-group object, so the host keeps no BO record. Extension request 604 (`kandelo.kgpu.v1`)
@@ -4063,7 +4063,9 @@ pub mod abi {
     ///     then lists none (`program_extensions::fork_functions_v1`).
     /// 214: the start record says how many processes and threads may live at
     ///     once (`MOST_TASKS`).
-    pub const HOST_ADAPTER_VERSION: u32 = 214;
+    /// 215: names say `computer` where they said `machine`
+    ///     (`kernel_computer_request`, `host_computer_usage`).
+    pub const HOST_ADAPTER_VERSION: u32 = 215;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;
@@ -4246,6 +4248,8 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_channel_retire"),
         HostAdapterKernelExport::required("kernel_clone_done"),
         HostAdapterKernelExport::required("kernel_commit_process_exit"),
+        HostAdapterKernelExport::required("kernel_computer_answer"),
+        HostAdapterKernelExport::required("kernel_computer_request"),
         HostAdapterKernelExport::required("kernel_create_process"),
         HostAdapterKernelExport::required("kernel_dequeue_signal"),
         HostAdapterKernelExport::required("kernel_device_pinned_frames"),
@@ -4298,8 +4302,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_link_closed"),
         HostAdapterKernelExport::required("kernel_link_frame"),
         HostAdapterKernelExport::required("kernel_link_writable"),
-        HostAdapterKernelExport::required("kernel_machine_answer"),
-        HostAdapterKernelExport::required("kernel_machine_request"),
         HostAdapterKernelExport::required("kernel_mark_process_failed"),
         HostAdapterKernelExport::required("kernel_memory_group_next"),
         HostAdapterKernelExport::required("kernel_memory_group_snapshot"),
@@ -5638,12 +5640,12 @@ pub mod oss {
 /// `/dev/kandelo/clipboard`: host clipboard text offered to a guest agent.
 ///
 /// The owner of the computer offers UTF-8 text
-/// ([`machine_request_wire::KIND_OFFER_TEXT`]). The single process that holds
+/// ([`computer_request_wire::KIND_OFFER_TEXT`]). The single process that holds
 /// the device open (the clipboard agent) reads each offer as one record — a
 /// [`ClipboardRecordHeader`] followed by `len` payload bytes — and
 /// acknowledges it by writing a [`ClipboardAck`]. In the other direction
 /// the agent writes the desktop's selection as a `KIND_GUEST_TEXT` record,
-/// which the owner asks for ([`machine_request_wire::KIND_NEXT_SELECTION`]).
+/// which the owner asks for ([`computer_request_wire::KIND_NEXT_SELECTION`]).
 /// The generated `<kandelo/clipboard.h>` mirrors these values for C agents.
 pub mod clipboard {
     /// Device path; `open()` of it is how an agent claims the device.

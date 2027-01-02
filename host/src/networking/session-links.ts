@@ -1,14 +1,14 @@
 /**
- * The links of a machine's network session.
+ * The links of a computer's network session.
  *
  * The kernel has the session itself (`crates/runtime-core/src/session`):
  * addresses, names, ports, datagrams and connections. Here its frames are
- * carried to the other machines and back, over one MessagePort each.
+ * carried to the other computers and back, over one MessagePort each.
  */
 import { ERRNO } from "../generated/abi";
 import { MAX_TCP_DATA_BYTES, SegmentPortBridge, TCP_HEADER_BYTES, type FrameKind, type RemoteSegmentInit, type RemoteSegmentPeer } from "./remote-segment-port";
 
-/** What this machine's session is doing, as the UI may show it. */
+/** What this computer's session is doing, as the UI may show it. */
 export interface RemoteSessionSnapshot {
   state: "offline" | "hosting" | "joining" | "joined";
   /** Why the last session ended on its own (the host left, the link failed). */
@@ -46,7 +46,7 @@ export interface SessionKernel {
 /** `runtime_core::session::FrameKind`, by number. */
 const FRAME_KINDS: readonly FrameKind[] = ["control", "udp", "tcp"];
 
-const ALREADY = "this machine is already in a network session";
+const ALREADY = "this computer is already in a network session";
 
 export class SessionLinks {
   readonly #links = new Map<number, SegmentPortBridge>();
@@ -74,7 +74,7 @@ export class SessionLinks {
 
   async snapshot(): Promise<RemoteSessionSnapshot> { return (await this.#change()).snapshot; }
 
-  /** Start a session with this machine as its host. Resolves with its address. */
+  /** Start a session with this computer as its host. Resolves with its address. */
   async host(): Promise<string> {
     const { status, snapshot } = await this.#change(["host"]);
     if (status !== 0) throw new Error(ALREADY);
@@ -96,7 +96,7 @@ export class SessionLinks {
     });
   }
 
-  /** Let the machine at the other end of a link join. Resolves with its number. */
+  /** Let the computer at the other end of a link join. Resolves with its number. */
   async attach(peer: RemoteSegmentPeer): Promise<number> {
     const link = this.#open(peer);
     const { status } = await this.#change(["attach", link, ...this.#limits(peer)]);
@@ -141,9 +141,9 @@ export class SessionLinks {
     }
   }
 
-  /** The machine is going away. */
+  /** The computer is going away. */
   dispose(): void {
-    for (const link of [...this.#links.keys()]) this.close(link, "the machine ended");
+    for (const link of [...this.#links.keys()]) this.close(link, "the computer ended");
     this.#joining?.reject(new Error("the join was cancelled"));
     this.#joining = undefined;
   }

@@ -11,7 +11,7 @@ import type { KernelToSupervisorMessage, SupervisorToKernelMessage } from "../sr
 //   (memory_quiescent) but ends the Worker only after its
 //   kandelo_instances_drained, which follows once the Worker's instances on
 //   shared memories are collected;
-// - machine destroy waits until the supervisor's spare Workers have ended;
+// - computer destroy waits until the supervisor's spare Workers have ended;
 // - the kernel's messages to a Worker, its init first, reach it on a channel
 //   of its own, so no process memory passes through the supervisor.
 

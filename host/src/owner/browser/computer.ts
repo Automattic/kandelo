@@ -6,10 +6,10 @@ import type { PcmTransportSnapshot } from "../../audio/pcm-transport";
 import {
   checkNames, checkStart, Computer, COMPUTER_OPTIONS, splitOptions, type ComputerOptions, type Names,
 } from "../computer";
-import { internals, setMachine } from "../internals";
+import { internals, setInternals } from "../internals";
 export { internals };
-import { Machine, type InternalOptions } from "../machine";
-import type { ImageSource, MachineLazyFiles, SavedComputer, StartOptions } from "../start-options";
+import { ComputerInternals, type InternalOptions } from "../computer-internals";
+import type { ImageSource, InternalLazyFiles, SavedComputer, StartOptions } from "../start-options";
 import { referenceOpfsFile } from "../../vfs/opfs-file-reference";
 import { createOwnedJobLifetime } from "../owned-job-lifetime";
 /**
@@ -76,7 +76,7 @@ export interface BrowserComputerOptions extends ComputerOptions {
 export interface InternalBrowserOptions extends InternalOptions {
   /**
    * Where the deployment serves `kandelo_gpu_executor32.wasm`, the kgpu GPU
-   * worker's executor. Without it the machine has no renderer and kgpu
+   * worker's executor. Without it the computer has no renderer and kgpu
    * context creation answers ENODEV.
    */
   gpuExecutorUrl?: string;
@@ -114,14 +114,14 @@ export interface InternalBrowserOptions extends InternalOptions {
   audioWorkletUrl?: string | URL;
 }
 
-export type BrowserMachineOptions = BrowserComputerOptions & InternalBrowserOptions;
+export type AllBrowserOptions = BrowserComputerOptions & InternalBrowserOptions;
 
 export const BROWSER_OPTIONS: Names<BrowserComputerOptions> = {
   ...COMPUTER_OPTIONS, corsProxy: true,
 };
 
 /** The arguments for `new BrowserComputer(...)` from all options in one object. */
-export const browserOptions = (all: BrowserMachineOptions = {}) =>
+export const browserOptions = (all: AllBrowserOptions = {}) =>
   splitOptions<BrowserComputerOptions, InternalBrowserOptions>(all, BROWSER_OPTIONS);
 
 export type BrowserImageSource =
@@ -135,13 +135,13 @@ export type BrowserImageSource =
 export type BrowserStartOptions = StartOptions<BrowserImageSource>;
 
 /** `BrowserImageSource`, with what only our own code uses. */
-export type BrowserMachineImageSource =
+export type InternalBrowserImageSource =
   | BrowserImageSource
   /** The disk of `savedComputer`, but it is only an image that was downloaded to its place,
    * and has this SHA-256. This makes it the computer's own. */
   | { downloadedDisk: string };
 
-export interface BrowserMachineSavedComputer extends SavedComputer {
+export interface InternalBrowserSavedComputer extends SavedComputer {
   /**
    * What keeps other pages from using the computer meanwhile: its name if that
    * is not `name`, or a lease that the page has already.
@@ -152,7 +152,7 @@ export interface BrowserMachineSavedComputer extends SavedComputer {
 const mebibytes = (pages: number): string => `${pages * WASM_PAGE_SIZE / (1024 * 1024)} MiB`;
 
 /** `BrowserStartOptions`, with what only our own code uses. */
-export interface BrowserMachineStartOptions extends StartOptions<BrowserMachineImageSource, BrowserMachineSavedComputer, MachineLazyFiles> {
+export interface InternalBrowserStartOptions extends StartOptions<InternalBrowserImageSource, InternalBrowserSavedComputer, InternalLazyFiles> {
   /** Take the buffer of `from` away from the caller instead of copying it. It
    * must be the whole buffer. */
   transferImage?: boolean;
@@ -231,7 +231,7 @@ async function fetchDefaultBrowserComputerArtifact(
  *
  * Resolved through {@link browserDefaultRootfsVfsUrl} so the rootfs stays an
  * on-demand chunk: it is a supporting artifact (empty-filesystem `/etc`
- * seeding, the network demo's machine, explicit `"default"` callers), not
+ * seeding, the network demo's computer, explicit `"default"` callers), not
  * something every boot should transfer.
  */
 async function fetchDefaultRootfsVfsImage(): Promise<ArrayBuffer> {
@@ -271,7 +271,7 @@ export class BrowserComputer extends Computer {
   constructor(options: BrowserComputerOptions = {}, internal: InternalBrowserOptions = {}) {
     super();
     checkNames("BrowserComputer", options, BROWSER_OPTIONS);
-    setMachine(this, new BrowserMachine({ ...options, ...internal }));
+    setInternals(this, new BrowserComputerInternals({ ...options, ...internal }));
   }
 
   /**
@@ -303,8 +303,8 @@ function unlessCanceled<T>(canceled: AbortSignal, work: Promise<T>): Promise<T> 
   })]);
 }
 
-/** The machine behind a `BrowserComputer`; see `internals()`. */
-export class BrowserMachine extends Machine<MainToKernelMessage> {
+/** What is behind a `BrowserComputer`; see `internals()`. */
+export class BrowserComputerInternals extends ComputerInternals<MainToKernelMessage> {
   protected readonly hostName = "BrowserComputer";
   private kernelWorkerHandle!: Worker;
   /**
@@ -328,9 +328,9 @@ export class BrowserMachine extends Machine<MainToKernelMessage> {
   /** Set when a caller asked for more per-process pages than the budget allows. */
   private clampedProgramMemoryFrom: number | undefined;
   protected options: Required<
-    Pick<BrowserMachineOptions, "maxWorkers" | "env">
+    Pick<AllBrowserOptions, "maxWorkers" | "env">
   > &
-    BrowserMachineOptions;
+    AllBrowserOptions;
   /**
    * Mirror of the kernel-worker's FramebufferRegistry, populated by
    * forwarded fb_bind / fb_unbind messages. The renderer
@@ -354,7 +354,7 @@ export class BrowserMachine extends Machine<MainToKernelMessage> {
   private audioMuted = false;
   private audioActivityListeners = new Set<(active: boolean) => void>();
 
-  constructor(options: BrowserMachineOptions) {
+  constructor(options: AllBrowserOptions) {
     super();
     if (options.displayPort !== undefined && typeof MessagePort === "function"
         && !(options.displayPort instanceof MessagePort)) {
@@ -398,7 +398,7 @@ export class BrowserMachine extends Machine<MainToKernelMessage> {
       corsProxy: structuredClone(options.corsProxy),
     };
 
-    // The kernel worker owns the machine's filesystem, POSIX shared memory
+    // The kernel worker owns the computer's filesystem, POSIX shared memory
     // included (the in-kernel tmpfs serves `/dev/shm`). The main thread holds
     // no filesystem buffer at all, so nothing accumulates on it across image
     // switches.
@@ -459,11 +459,11 @@ export class BrowserMachine extends Machine<MainToKernelMessage> {
    *
    * The kernel has the computer's files, and this page keeps none of them.
    */
-  start(options: BrowserMachineStartOptions): Promise<void> {
+  start(options: InternalBrowserStartOptions): Promise<void> {
     return this.starting((begin, canceled) => this.startFrom(options, begin, canceled));
   }
 
-  private async startFrom(options: BrowserMachineStartOptions, begin: () => void, canceled: AbortSignal): Promise<void> {
+  private async startFrom(options: InternalBrowserStartOptions, begin: () => void, canceled: AbortSignal): Promise<void> {
     const { from, savedComputer, transferImage = false } = options;
     const downloadedDisk = typeof from === "object" && "downloadedDisk" in from ? from.downloadedDisk : undefined;
     if (downloadedDisk !== undefined && !/^[0-9a-f]{64}$/.test(downloadedDisk)) {
@@ -473,7 +473,7 @@ export class BrowserMachine extends Machine<MainToKernelMessage> {
     if (fromDisk && savedComputer === undefined) throw new Error("A computer starts from its disk only if it is saved");
     const [kernelWasm, image] = await unlessCanceled(canceled, Promise.all([
       options.kernel ?? fetchDefaultBrowserComputerArtifact("kernelWasm"),
-      fromDisk ? null : readImageSource(from as Exclude<BrowserMachineImageSource, "disk" | { downloadedDisk: string }>),
+      fromDisk ? null : readImageSource(from as Exclude<InternalBrowserImageSource, "disk" | { downloadedDisk: string }>),
     ]));
     if (this.workerStarted || this.persistentJournalQuiescenceUnproven) {
       throw new Error("browser kernel worker is already running");
@@ -536,7 +536,7 @@ export class BrowserMachine extends Machine<MainToKernelMessage> {
     };
     const supervisor = this.supervisorHandle;
     if (supervisor !== null) {
-      // The supervisor fails with the machine: without it no process Worker
+      // The supervisor fails with the computer: without it no process Worker
       // can start or be watched.
       supervisor.onerror = (e: ErrorEvent) => {
         if (!this.workerStarted || this.supervisorHandle !== supervisor) return;
@@ -563,7 +563,7 @@ export class BrowserMachine extends Machine<MainToKernelMessage> {
         // Slice so the caller's ArrayBuffer isn't detached (allows restart)
         const kernelWasmBytes = kernelWasm.slice(0);
         this.maxVfsFileReadBytes = selectVfsFileReadBytes(this.options.maxVfsFileReadBytes, this.memoryProfile.kernelMaxPages);
-        const { options: machine, memoryProfile } = this;
+        const { options: computer, memoryProfile } = this;
         const initMsg: MainToKernelMessage = {
           ...this.startMessage(memoryProfile, this.processLimits()),
           kernelWasmBytes,
@@ -577,14 +577,14 @@ export class BrowserMachine extends Machine<MainToKernelMessage> {
           },
           platform: {
             image,
-            gpuExecutorUrl: machine.gpuExecutorUrl,
-            gpuTestHooks: machine.gpuTestHooks && { ...machine.gpuTestHooks },
-            displayPort: machine.displayPort,
-            env: machine.env,
-            enableSyscallLog: machine.enableSyscallLog,
-            syscallLogPtrWidth: machine.syscallLogPtrWidth,
-            dnsAliases: machine.dnsAliases,
-            corsProxy: machine.corsProxy,
+            gpuExecutorUrl: computer.gpuExecutorUrl,
+            gpuTestHooks: computer.gpuTestHooks && { ...computer.gpuTestHooks },
+            displayPort: computer.displayPort,
+            env: computer.env,
+            enableSyscallLog: computer.enableSyscallLog,
+            syscallLogPtrWidth: computer.syscallLogPtrWidth,
+            dnsAliases: computer.dnsAliases,
+            corsProxy: computer.corsProxy,
           },
         };
         const transfer: Transferable[] = [kernelWasmBytes, this.supervisorPort!];
@@ -641,7 +641,7 @@ export class BrowserMachine extends Machine<MainToKernelMessage> {
     return this.ask({ type: "audio_snapshot" });
   }
 
-  /** Preload the machine-level PCM sink without attempting user activation. */
+  /** Preload the computer-level PCM sink without attempting user activation. */
   async prepareAudio(): Promise<void> {
     if (this.audioClosing) throw new Error("PCM output is closed");
     const port = this.pcmPort;
@@ -703,12 +703,12 @@ export class BrowserMachine extends Machine<MainToKernelMessage> {
   }
 
   /**
-   * Has a guest in this machine opened the audio device?
+   * Has a guest in this computer opened the audio device?
    *
    * Orthogonal to `getAudioState()`, which describes the host sink. This
-   * describes whether anything in the machine ever asked for one, and is what
+   * describes whether anything in the computer ever asked for one, and is what
    * lets a UI tell an idle sink from a broken one instead of warning every
-   * machine about a device it never used.
+   * computer about a device it never used.
    */
   getAudioActivity(): boolean {
     return this.audioActivity;

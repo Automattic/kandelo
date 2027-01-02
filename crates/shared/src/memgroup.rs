@@ -30,7 +30,7 @@ pub const MEMGROUP_NAME_MAX: usize = 31;
 /// Size of a name field: `MEMGROUP_NAME_MAX` bytes and a NUL.
 pub const MEMGROUP_NAME_BYTES: usize = 32;
 
-/// Group attribute: the machine's GPU device serves this group. At most
+/// Group attribute: the computer's GPU device serves this group. At most
 /// one live group holds it.
 pub const MEMGROUP_GPU: u32 = 1 << 0;
 /// Every group attribute bit v1 defines; any other bit is `EINVAL`.

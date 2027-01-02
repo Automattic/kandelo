@@ -110,16 +110,16 @@ fn bytes(fields: &[(String, String)], key: &str) -> String {
 
 fn list() -> ExitCode {
     const ROOT: &str = "/proc/kandelo/memgroups";
-    let Some(machine) = read_fields(&format!("{ROOT}/machine")) else {
-        eprintln!("kandelo-memgroup: this machine has no memory groups");
+    let Some(computer) = read_fields(&format!("{ROOT}/machine")) else {
+        eprintln!("kandelo-memgroup: this computer has no memory groups");
         return ExitCode::from(EXIT_FAILURE);
     };
     println!(
-        "machine: {} of {} reserved, {} of {} groups",
-        bytes(&machine, "ReservedBytes"),
-        bytes(&machine, "TotalBytes"),
-        field(&machine, "Groups"),
-        field(&machine, "MaxGroups"),
+        "computer: {} of {} reserved, {} of {} groups",
+        bytes(&computer, "ReservedBytes"),
+        bytes(&computer, "TotalBytes"),
+        field(&computer, "Groups"),
+        field(&computer, "MaxGroups"),
     );
     let mut ids: Vec<u32> = std::fs::read_dir(ROOT)
         .map(|entries| {

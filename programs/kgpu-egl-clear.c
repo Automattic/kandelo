@@ -19,7 +19,7 @@
  *
  * Any failing EGL call prints `kgpu-egl-clear: <call> failed: 0x<egl
  * error>` and exits 1, and a GL error prints the GL error the same way, so
- * a machine without a renderer (eglInitialize: EGL_NOT_INITIALIZED) or a
+ * a computer without a renderer (eglInitialize: EGL_NOT_INITIALIZED) or a
  * lost GPU (eglSwapBuffers: EGL_CONTEXT_LOST) is visible as that answer
  * rather than as wrong pixels.
  */

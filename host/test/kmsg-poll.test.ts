@@ -29,7 +29,7 @@ import { runCentralizedProgram } from "./centralized-test-helper";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const programPath = join(__dirname, "../../examples/kmsg_tail_test.wasm");
 
-// Vitest's default of 5 s is shorter than a loaded machine needs to boot a
+// Vitest's default of 5 s is shorter than a busy host system needs to boot a
 // kernel and fork a guest. A hang still fails, at this bound.
 const TEST_TIMEOUT_MS = 90_000;
 

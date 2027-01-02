@@ -83,7 +83,7 @@ pub enum Backend {
 }
 
 /// Whether `proc` may allocate GPU-scanned storage: its image runs in the
-/// group the machine's GPU device serves.
+/// group the computer's GPU device serves.
 ///
 /// The DRM ioctl and `mmap` paths ask this with only the process in hand,
 /// so it reads the kernel's ledger, as procfs does. A unit test builds a
@@ -633,7 +633,7 @@ impl ProcessTable {
         crate::exec_target::bind_memory_group_image(proc, locks, host, pid, target, image)
     }
 
-    /// Whether the machine's GPU device serves the group this process's
+    /// Whether the computer's GPU device serves the group this process's
     /// image runs in. The device has one backing to address, so it serves
     /// one group; a process in another group, or in none, is refused.
     pub fn process_group_serves_gpu(&self, pid: u32) -> Result<bool, Errno> {
@@ -753,15 +753,15 @@ mod tests {
 
     fn fixture() -> Fixture {
         let mut f = Fixture::new();
-        f.table.memory_groups().configure_machine(64 * GRANULE_BYTES, 4, 0).unwrap();
+        f.table.memory_groups().configure_computer(64 * GRANULE_BYTES, 4, 0).unwrap();
         let _ = take_settle_request();
         f
     }
 
-    /// A machine with room for programs, and `pid`'s new group in it.
+    /// A computer with room for programs, and `pid`'s new group in it.
     fn roomy(names: &[&[u8]]) -> (Fixture, alloc::vec::Vec<i32>) {
         let mut f = Fixture::new();
-        f.table.memory_groups().configure_machine(4096 * GRANULE_BYTES, 4, 0).unwrap();
+        f.table.memory_groups().configure_computer(4096 * GRANULE_BYTES, 4, 0).unwrap();
         let _ = take_settle_request();
         let pid = f.pid;
         let fds = names.iter().map(|name| {
@@ -843,7 +843,7 @@ mod tests {
         assert_eq!((stat.processes, stat.maximum_processes), (0, 5));
         assert_eq!((stat.tasks, stat.maximum_tasks), (0, 0));
         assert_eq!(name_bytes(&stat.name), Some(&b"build"[..]));
-        assert_eq!(f.table.memory_groups().machine().reserved_bytes, 4 * GRANULE_BYTES);
+        assert_eq!(f.table.memory_groups().computer().reserved_bytes, 4 * GRANULE_BYTES);
     }
 
     #[test]
@@ -873,7 +873,7 @@ mod tests {
         // Descriptor 0 is the process's stdin, not a group.
         assert_eq!(set_exec(&mut f, pid, 0), Err(Errno::EINVAL));
         assert_eq!(stat(&mut f, pid, MEMGROUP_NO_FD).err(), Some(Errno::ENOENT));
-        assert_eq!(f.table.memory_groups().machine().groups, 0);
+        assert_eq!(f.table.memory_groups().computer().groups, 0);
     }
 
     #[test]
@@ -931,7 +931,7 @@ mod tests {
         settle(&mut f);
         assert_eq!(open(&mut f, pid, b"temp", MEMGROUP_RIGHT_READ), Err(Errno::ENOENT));
         assert_eq!(f.table.memory_groups().resolve_group(by_id), Err(Errno::ENOENT));
-        assert_eq!(f.table.memory_groups().machine().reserved_bytes, 0);
+        assert_eq!(f.table.memory_groups().computer().reserved_bytes, 0);
     }
 
     #[test]
@@ -960,7 +960,7 @@ mod tests {
         assert_eq!(joined.id, created.id);
         assert_eq!((joined.memory_bytes, joined.mode), (2 * SIZE, 0o750));
         assert_eq!(joined.rights, MEMGROUP_RIGHT_JOIN | MEMGROUP_RIGHT_READ);
-        assert_eq!(f.table.memory_groups().machine().groups, 1);
+        assert_eq!(f.table.memory_groups().computer().groups, 1);
 
         // Joining needs the join right, and a name to join by.
         assert_eq!(request(&mut f, stranger, MEMGROUP_OP_CREATE, join(b"desktop", 0o750)).0, Err(Errno::EACCES));
@@ -997,7 +997,7 @@ mod tests {
         // It is a new group: this caller created it, so it has every right.
         assert_eq!(again.rights, MEMGROUP_RIGHTS);
         assert_eq!(again.flags & MEMGROUP_GPU, MEMGROUP_GPU);
-        assert_eq!(f.table.memory_groups().machine().groups, 1);
+        assert_eq!(f.table.memory_groups().computer().groups, 1);
     }
 
     #[test]
@@ -1213,7 +1213,7 @@ mod tests {
         f.table.memory_groups().settle_lifetimes(&mut host);
         // Nothing held the group but its one member.
         assert_eq!(f.table.memory_groups().snapshot(group), Err(Errno::ENOENT));
-        assert_eq!(f.table.memory_groups().machine().reserved_bytes, 0);
+        assert_eq!(f.table.memory_groups().computer().reserved_bytes, 0);
     }
 
     #[test]
@@ -1255,7 +1255,7 @@ mod tests {
             assert_eq!(launch(&mut f, other, &mut NoopHost, claim), Err(Errno::EAGAIN));
         }
         let larger = wanted(b"other", 8192 * GRANULE_BYTES, 0);
-        assert_eq!(request(&mut f, other, MEMGROUP_OP_CREATE, larger).0, Err(Errno::ENOMEM), "no machine has room for it");
+        assert_eq!(request(&mut f, other, MEMGROUP_OP_CREATE, larger).0, Err(Errno::ENOMEM), "no computer has room for it");
         crate::wakeup::take_pushed();
         f.table.release_group_place(pid, 1, crate::group_place::Gone::Surely, &mut host).unwrap();
         assert!(!crate::wakeup::take_pushed().is_empty(), "who waits for the group looks again");
@@ -1326,10 +1326,10 @@ mod tests {
         f.table.prepare_process_memory_group(group, member).unwrap();
         let text = |buffer: crate::IoBuffer<u8>| alloc::string::String::from_utf8(buffer.to_vec()).unwrap();
 
-        let machine = text(f.table.memory_groups().render_machine().unwrap());
-        assert!(machine.contains(&alloc::format!("TotalBytes:\t{}\n", 64 * GRANULE_BYTES)), "{machine}");
-        assert!(machine.contains(&alloc::format!("ReservedBytes:\t{SIZE}\n")), "{machine}");
-        assert!(machine.contains("Groups:\t1\nMaxGroups:\t4\n"), "{machine}");
+        let computer = text(f.table.memory_groups().render_computer().unwrap());
+        assert!(computer.contains(&alloc::format!("TotalBytes:\t{}\n", 64 * GRANULE_BYTES)), "{computer}");
+        assert!(computer.contains(&alloc::format!("ReservedBytes:\t{SIZE}\n")), "{computer}");
+        assert!(computer.contains("Groups:\t1\nMaxGroups:\t4\n"), "{computer}");
 
         let status = text(f.table.memory_groups().render_status(group, Some(&mut NoopHost)).unwrap());
         for line in [

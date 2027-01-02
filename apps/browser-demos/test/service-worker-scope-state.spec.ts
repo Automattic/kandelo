@@ -583,7 +583,7 @@ test("the exact worker accepts canonical scopes and rejects noncanonical scope p
   )).activated).toBe(false);
 });
 
-test("mints a validly-formatted machine name and app prefix", async ({ page }) => {
+test("mints a validly-formatted computer name and app prefix", async ({ page }) => {
   await page.goto(`${FIXTURE_ORIGIN}/a/`);
   await registerScope(page, "/a/");
   const first = await installBridge(page, SESSION_A, "first");
@@ -592,7 +592,7 @@ test("mints a validly-formatted machine name and app prefix", async ({ page }) =
   expect(first.body).toBe("bridge:first");
 });
 
-test("two machines in one scope route to their own bridges", async ({ page }) => {
+test("two computers in one scope route to their own bridges", async ({ page }) => {
   await page.goto(`${FIXTURE_ORIGIN}/a/`);
   await registerScope(page, "/a/");
   const one = await installBridge(page, SESSION_A, "one");
@@ -602,22 +602,22 @@ test("two machines in one scope route to their own bridges", async ({ page }) =>
   expect(await fetchText(page, `${two.appPrefix}page`)).toBe("bridge:two");
 });
 
-test("root-relative subresources are attributed to the viewing machine", async ({
+test("root-relative subresources are attributed to the viewing computer", async ({
   context,
   page,
 }) => {
   await page.goto(`${FIXTURE_ORIGIN}/a/`);
   await registerScope(page, "/a/");
-  // The host tab keeps the machine's bridge alive for the whole test. A
+  // The host tab keeps the computer's bridge alive for the whole test. A
   // separate viewer tab navigates to /computer/<name>/ so the SW records its
   // clientId -> name mapping; navigating the host itself would destroy the very
-  // bridge port the machine is served over (see task report), so the viewer is
+  // bridge port the computer is served over (see task report), so the viewer is
   // a distinct page — matching the real cross-tab design.
   const m = await installBridge(page, SESSION_A, "solo");
   const viewer = await context.newPage();
   try {
     await viewer.goto(`${FIXTURE_ORIGIN}${m.appPrefix}`);
-    // A bare root-relative fetch from inside the app must reach the machine.
+    // A bare root-relative fetch from inside the app must reach the computer.
     const body = await viewer.evaluate(async () =>
       (await fetch("/wp-content/x.css", { cache: "no-store" })).text()
     );
@@ -627,14 +627,14 @@ test("root-relative subresources are attributed to the viewing machine", async (
   }
 });
 
-test("root-relative writes preserve their method and exact body in the viewing machine", async ({ context, page }) => {
+test("root-relative writes preserve their method and exact body in the viewing computer", async ({ context, page }) => {
   await page.goto(`${FIXTURE_ORIGIN}/a/`);
   await registerScope(page, "/a/");
-  const machine = await installBridge(page, SESSION_A, "writer");
+  const computer = await installBridge(page, SESSION_A, "writer");
   const other = await installBridge(page, SESSION_B, "other");
   const viewer = await context.newPage();
   try {
-    await viewer.goto(`${FIXTURE_ORIGIN}${machine.appPrefix}`);
+    await viewer.goto(`${FIXTURE_ORIGIN}${computer.appPrefix}`);
     const payload = [0, 1, 127, 128, 255, 10, 13];
     for (const method of ["POST", "PUT", "PATCH"]) {
       const response = await viewer.evaluate(async ({ method, payload }) => {
@@ -654,19 +654,19 @@ test("root-relative writes preserve their method and exact body in the viewing m
       });
       expect(writes.other).toEqual([]);
     }
-    expect(other.name).not.toBe(machine.name);
+    expect(other.name).not.toBe(computer.name);
   } finally {
     await viewer.close();
   }
 });
 
-test("a host-page request to a machine does not make the host a viewer", async ({ page }) => {
+test("a host-page request to a computer does not make the host a viewer", async ({ page }) => {
   // Regression: the web-readiness probe and the boot's kernel.wasm / VFS fetches
   // run on the HOST client (at "/"), not inside the app iframe. installBridge
   // itself makes a host request to /a/computer/<name>/cookie. If a host request to an
   // app path registered the host as a viewer, its later NAMELESS fetches would
-  // be 307-redirected into that machine's app prefix — and after an in-place
-  // machine switch, into the PREVIOUS machine's now-dead prefix, deadlocking
+  // be 307-redirected into that computer's app prefix — and after an in-place
+  // computer switch, into the PREVIOUS computer's now-dead prefix, deadlocking
   // every host fetch (boot hangs forever). The host must never become a viewer:
   // only navigations INTO /computer/<name>/ and subresources with an app referer do.
   await page.goto(`${FIXTURE_ORIGIN}/a/`);
@@ -675,18 +675,18 @@ test("a host-page request to a machine does not make the host a viewer", async (
   const body = await page.evaluate(async () =>
     (await fetch("/a/not-an-app-path", { cache: "no-store" })).text()
   );
-  // Served as a normal same-origin response, NOT redirected into the machine.
+  // Served as a normal same-origin response, NOT redirected into the computer.
   expect(body).toBe("network:/a/not-an-app-path");
   expect(body).not.toContain("bridge:");
 });
 
-test("a bare machine-prefix link in app HTML is not doubled", async ({ page }) => {
+test("a bare computer-prefix link in app HTML is not doubled", async ({ page }) => {
   // Regression: WordPress emits its home link as the bare prefix
   // http://host/a/computer/<name> (no trailing slash). The SW URL-rewriter must
   // treat that as already-prefixed and leave it alone; recognizing only "/" or
   // end-of-text as the boundary re-prefixed it into
   // /a/computer/<name>/computer/<name>. A root-relative absolute link that is
-  // NOT yet under the prefix must still be rewritten into the machine.
+  // NOT yet under the prefix must still be rewritten into the computer.
   await page.goto(`${FIXTURE_ORIGIN}/a/`);
   await registerScope(page, "/a/");
   const out = await page.evaluate(async () => {
@@ -732,11 +732,11 @@ test("a bare machine-prefix link in app HTML is not doubled", async ({ page }) =
   expect(out.body).not.toContain(`/a/computer/${out.name}/computer/${out.name}`);
   // An already-correct deeper link is untouched.
   expect(out.body).toContain(`href="${origin}/a/computer/${out.name}/already.css"`);
-  // A root-relative absolute link is re-prefixed into this machine.
+  // A root-relative absolute link is re-prefixed into this computer.
   expect(out.body).toContain(`href="${origin}/a/computer/${out.name}/wp-content/x.css"`);
 });
 
-test("an unknown machine name returns a 503 HTML page", async ({ page }) => {
+test("an unknown computer name returns a 503 HTML page", async ({ page }) => {
   await page.goto(`${FIXTURE_ORIGIN}/a/`);
   await registerScope(page, "/a/");
   const res = await fetchResponse(page, "/a/computer/happy-teal-otter/");
@@ -750,7 +750,7 @@ test("a bare /computer/ request returns 503, never the app shell", async ({ page
   // Regression: the web-preview iframe once loaded the bare /computer/ (a stale
   // prefix), and the SW served the Kandelo shell for it, mounting the whole
   // app inside its own preview iframe and recursing (stacked docks). An
-  // /computer/-namespaced request that resolves to no machine must be a 503, not a
+  // /computer/-namespaced request that resolves to no computer must be a 503, not a
   // 200 passthrough that could be the shell.
   await page.goto(`${FIXTURE_ORIGIN}/a/`);
   await registerScope(page, "/a/");
@@ -762,7 +762,7 @@ test("a bare /computer/ request returns 503, never the app shell", async ({ page
   expect(invalid.status).toBe(503);
 });
 
-test("closing the host tab pushes machine-offline to viewers", async ({
+test("closing the host tab pushes computer-offline to viewers", async ({
   context,
 }) => {
   const host = await context.newPage();
@@ -773,14 +773,14 @@ test("closing the host tab pushes machine-offline to viewers", async ({
   const viewer = await context.newPage();
   await viewer.goto(`${FIXTURE_ORIGIN}${m.appPrefix}`);
   // Attach the listener and confirm it is installed before the host announces
-  // it is closing, so the machine-offline push cannot race ahead of the
+  // it is closing, so the computer-offline push cannot race ahead of the
   // viewer's subscription.
   await viewer.evaluate((name) => {
     (window as typeof window & { __offline?: Promise<string> }).__offline =
       new Promise<string>((resolve) => {
         navigator.serviceWorker.addEventListener("message", (event) => {
           const data = (event as MessageEvent).data;
-          if (data?.type === "machine-offline" && data.name === name) {
+          if (data?.type === "computer-offline" && data.name === name) {
             resolve("offline");
           }
         });
@@ -804,7 +804,7 @@ test("closing the host tab pushes machine-offline to viewers", async ({
   ).toBe("offline");
 });
 
-test("a restarted-then-closed machine is terminally offlined and GCs its authority", async ({
+test("a restarted-then-closed computer is terminally offlined and GCs its authority", async ({
   context,
   browserName,
 }) => {
@@ -814,10 +814,10 @@ test("a restarted-then-closed machine is terminally offlined and GCs its authori
   await registerScope(host, "/a/");
   const m = await installBridge(host, SESSION_A, "solo");
 
-  // A viewer tab is attributed to the machine while it is live, then the SW is
+  // A viewer tab is attributed to the computer while it is live, then the SW is
   // genuinely restarted. Only the host answers need-bridge, so restoration must
   // re-establish the host as the record's owningClientId — without that, the
-  // machine can never be reconciled offline after the owner closes.
+  // computer can never be reconciled offline after the owner closes.
   const viewer = await context.newPage();
   await viewer.goto(`${FIXTURE_ORIGIN}${m.appPrefix}`);
 
@@ -832,7 +832,7 @@ test("a restarted-then-closed machine is terminally offlined and GCs its authori
   expect(await fetchText(viewer, `${m.appPrefix}after-restart`))
     .toBe("restored:solo");
 
-  await subscribeMachineOffline(viewer, m.name);
+  await subscribeComputerOffline(viewer, m.name);
 
   // The owning tab closes without any further signal. A restart-restored record
   // now knows its owner, so lazy reconciliation on the next request can retire
@@ -842,9 +842,9 @@ test("a restarted-then-closed machine is terminally offlined and GCs its authori
   await expect.poll(async () =>
     (await fetchResponse(viewer, `${m.appPrefix}after-close`)).status
   ).toBe(503);
-  expect(await readMachineOffline(viewer)).toBe("offline");
+  expect(await readComputerOffline(viewer)).toBe("offline");
   // markInstanceOffline GCs the per-name durable authority so a terminated
-  // machine does not re-materialize on the next SW restart.
+  // computer does not re-materialize on the next SW restart.
   await expect.poll(() => readBridgeAuthority(viewer, CACHE_A, m.name)).toBe(
     null,
   );
@@ -860,27 +860,27 @@ test("a crashed owner (no instance-closing) is reconciled offline on the next re
 
   const viewer = await context.newPage();
   await viewer.goto(`${FIXTURE_ORIGIN}${m.appPrefix}`);
-  await subscribeMachineOffline(viewer, m.name);
+  await subscribeComputerOffline(viewer, m.name);
 
   // The owner tab goes away WITHOUT sending instance-closing — a crash, not an
   // orderly pagehide. Only lazy reconcileOwners on a later request can notice
-  // the owning window client is gone and retire the machine.
+  // the owning window client is gone and retire the computer.
   await host.close();
 
   await expect.poll(async () =>
     (await fetchResponse(viewer, `${m.appPrefix}after-crash`)).status
   ).toBe(503);
-  expect(await readMachineOffline(viewer)).toBe("offline");
+  expect(await readComputerOffline(viewer)).toBe("offline");
 });
 
-test("an offlined machine returns the 503 HTML page on a later request", async ({
+test("an offlined computer returns the 503 HTML page on a later request", async ({
   page,
 }) => {
   await page.goto(`${FIXTURE_ORIGIN}/a/`);
   await registerScope(page, "/a/");
   const m = await installBridge(page, SESSION_A, "solo");
 
-  // Retire the machine via the real owner instance-closing message (the same
+  // Retire the computer via the real owner instance-closing message (the same
   // message the pagehide listener sends). The sender is the owning client, so
   // the SW marks it offline.
   await page.evaluate((name) =>
@@ -889,9 +889,9 @@ test("an offlined machine returns the 503 HTML page on a later request", async (
       name,
     }), m.name);
 
-  // A later named request to the now-offline machine returns the 503 HTML page
+  // A later named request to the now-offline computer returns the 503 HTML page
   // (distinct in origin from an unknown name, identical as the real boundary:
-  // this machine is not running here).
+  // this computer is not running here).
   await expect.poll(async () =>
     (await fetchResponse(page, `${m.appPrefix}later`)).status
   ).toBe(503);
@@ -901,16 +901,16 @@ test("an offlined machine returns the 503 HTML page on a later request", async (
   expect(res.body).toContain(m.name);
 });
 
-test("cookie jars are isolated per machine", async ({ page }) => {
+test("cookie jars are isolated per computer", async ({ page }) => {
   await page.goto(`${FIXTURE_ORIGIN}/a/`);
   await registerScope(page, "/a/");
   const one = await installBridge(page, SESSION_A, "one");
   const two = await installBridge(page, SESSION_B, "two");
   await setBridgeCookieValue(page, "one", "ONEVAL");
   await setBridgeCookieValue(page, "two", "TWOVAL");
-  await fetchText(page, `${one.appPrefix}set`); // machine one sets its cookie
-  await fetchText(page, `${two.appPrefix}set`); // machine two sets its cookie
-  // A second request to each machine replays the jar it has accumulated.
+  await fetchText(page, `${one.appPrefix}set`); // computer one sets its cookie
+  await fetchText(page, `${two.appPrefix}set`); // computer two sets its cookie
+  // A second request to each computer replays the jar it has accumulated.
   await fetchText(page, `${one.appPrefix}replay`);
   await fetchText(page, `${two.appPrefix}replay`);
   const oneCookies = await page.evaluate(() =>
@@ -919,14 +919,14 @@ test("cookie jars are isolated per machine", async ({ page }) => {
   const twoCookies = await page.evaluate(() =>
     (window as any).__bridgeCookies.two.at(-1)
   );
-  // Each machine only ever sees its own cookie replayed.
+  // Each computer only ever sees its own cookie replayed.
   expect(oneCookies).toContain("one=ONEVAL");
   expect(oneCookies).not.toContain("two=");
   expect(twoCookies).toContain("two=TWOVAL");
   expect(twoCookies).not.toContain("one=");
 });
 
-test("a restarted SW restores each machine by name", async ({
+test("a restarted SW restores each computer by name", async ({
   context,
   page,
   browserName,
@@ -937,7 +937,7 @@ test("a restarted SW restores each machine by name", async ({
   const one = await installBridge(page, SESSION_A, "one");
   const two = await installBridge(page, SESSION_B, "two");
 
-  // Page-side need-bridge responders, one per machine, each re-answering only
+  // Page-side need-bridge responders, one per computer, each re-answering only
   // for its own SW-minted name — the real cross-restart handshake shape.
   await installNamedRestoreResponder(page, [
     { name: one.name, appPrefix: one.appPrefix, sessionId: SESSION_A, label: "one" },
@@ -971,7 +971,7 @@ test("a restarted SW recovers nameless viewer reads and writes without routing t
     for (const method of ["POST", "GET"]) {
       await stopWorker(context, page, `${FIXTURE_ORIGIN}/a/service-worker.js`);
       // The worker has no viewer map or live port. The original document's
-      // first nameless request must identify its machine and restore its bridge.
+      // first nameless request must identify its computer and restore its bridge.
       const response = await viewer.evaluate(async ({ method, payload }) => {
         const reply = await fetch("/api/probe", {
           method,
@@ -999,7 +999,7 @@ test("a restarted SW recovers nameless viewer reads and writes without routing t
   }
 });
 
-test("a restarted SW reloads durable authority and replays each machine's jar", async ({
+test("a restarted SW reloads durable authority and replays each computer's jar", async ({
   context,
   page,
   browserName,
@@ -1009,7 +1009,7 @@ test("a restarted SW reloads durable authority and replays each machine's jar", 
   await registerScope(page, "/a/");
   const m = await installBridge(page, SESSION_A, "solo");
 
-  // installBridge already fetched once, so the machine's login (a Set-Cookie of
+  // installBridge already fetched once, so the computer's login (a Set-Cookie of
   // solo=1 at path /) is persisted as a durable authority revision keyed by the
   // SW-minted name. The prefixed cookie path mirrors the browser-side URL.
   const persisted = await readBridgeAuthority(page, CACHE_A, m.name);
@@ -1042,9 +1042,9 @@ test("a restarted SW rejects a bridge-restored whose authority does not match", 
   await registerScope(page, "/a/");
   const m = await installBridge(page, SESSION_A, "solo");
 
-  // Two page-side responders re-answer for this machine's name but with a wrong
+  // Two page-side responders re-answer for this computer's name but with a wrong
   // session id and a wrong app prefix. Restore is by exact durable authority,
-  // not merely by name, so both must be rejected and the machine stays offline.
+  // not merely by name, so both must be rejected and the computer stays offline.
   await installNamedRestoreResponder(page, [
     { name: m.name, appPrefix: m.appPrefix, sessionId: SESSION_A_NEXT, label: "wrong-session" },
     { name: m.name, appPrefix: "/a/computer/some-other-name/", sessionId: SESSION_A, label: "wrong-prefix" },
@@ -1054,7 +1054,7 @@ test("a restarted SW rejects a bridge-restored whose authority does not match", 
   expect((await fetchResponse(page, `${m.appPrefix}after-mismatch`)).status)
     .toBe(503);
 
-  // A correct responder restores the same machine over the same durable
+  // A correct responder restores the same computer over the same durable
   // authority the mismatched candidates could not satisfy.
   await installNamedRestoreResponder(page, [
     { name: m.name, appPrefix: m.appPrefix, sessionId: SESSION_A, label: "correct" },
@@ -1102,7 +1102,7 @@ test("restart quarantines malformed or foreign durable authority entries", async
   await stopWorker(context, page, `${FIXTURE_ORIGIN}/a/service-worker.js`);
 
   // The malformed and the name/prefix-mismatched entries never become records:
-  // their machines report unavailable and never trigger a need-bridge handshake.
+  // their computers report unavailable and never trigger a need-bridge handshake.
   expect((await fetchResponse(page, `/a/computer/${foreignName}/probe`)).status)
     .toBe(503);
   expect((await fetchResponse(page, `/a/computer/${malformedName}/probe`)).status)
@@ -1123,7 +1123,7 @@ test("restart rejects every over-limit or malformed persisted authority field", 
   await page.goto(`${FIXTURE_ORIGIN}/a/`);
   await registerScope(page, "/a/");
 
-  // Each invalid record is keyed under a distinct well-formed machine name so
+  // Each invalid record is keyed under a distinct well-formed computer name so
   // the only reason the scan can reject it is the field under test.
   const validAuthority = (name: string) => ({
     version: BRIDGE_AUTHORITY_VERSION,
@@ -1241,17 +1241,17 @@ test("the lazy VFS cache excludes bridge, static, query, navigation, sibling, an
   ]);
 });
 
-// Subscribe a viewer page to the SW's machine-offline push for one machine,
+// Subscribe a viewer page to the SW's computer-offline push for one computer,
 // storing the resolution on window.__offline so a later step can await it. The
 // listener is installed before the offline event is triggered so the push can
 // never race ahead of the subscription.
-async function subscribeMachineOffline(page: Page, name: string): Promise<void> {
-  await page.evaluate((machineName) => {
+async function subscribeComputerOffline(page: Page, name: string): Promise<void> {
+  await page.evaluate((computerName) => {
     (window as typeof window & { __offline?: Promise<string> }).__offline =
       new Promise<string>((resolve) => {
         navigator.serviceWorker.addEventListener("message", (event) => {
           const data = (event as MessageEvent).data;
-          if (data?.type === "machine-offline" && data.name === machineName) {
+          if (data?.type === "computer-offline" && data.name === computerName) {
             resolve("offline");
           }
         });
@@ -1259,7 +1259,7 @@ async function subscribeMachineOffline(page: Page, name: string): Promise<void> 
   }, name);
 }
 
-async function readMachineOffline(page: Page): Promise<string> {
+async function readComputerOffline(page: Page): Promise<string> {
   return page.evaluate(() =>
     (window as typeof window & { __offline?: Promise<string> }).__offline!
   );
@@ -1388,11 +1388,11 @@ async function registerScope(
 test("the guest bridge forwards the browser User-Agent when native request headers omit it", async ({ page }) => {
   await page.goto(`${FIXTURE_ORIGIN}/a/`);
   await registerScope(page, "/a/");
-  const machine = await installBridge(page, SESSION_A, "browser-identity");
+  const computer = await installBridge(page, SESSION_A, "browser-identity");
   const observed = await page.evaluate(async prefix => {
     const response = await fetch(`${prefix}identity`, { cache: "no-store" });
     return { status: response.status, forwarded: response.headers.get("x-forwarded-user-agent"), expected: navigator.userAgent };
-  }, machine.appPrefix);
+  }, computer.appPrefix);
   expect(observed.status).toBe(200);
   expect(observed.forwarded).toBe(observed.expected);
 });
@@ -1530,21 +1530,21 @@ async function lazyCacheEntries(page: Page, cacheName: string): Promise<string[]
   }, cacheName);
 }
 
-interface RestoreResponderMachine {
+interface RestoreResponderComputer {
   name: string;
   appPrefix: string;
   sessionId: string;
   label: string;
 }
 
-// Install one page-side need-bridge responder per machine. Each answers only
+// Install one page-side need-bridge responder per computer. Each answers only
 // for its own SW-minted name with a fresh bridge port that echoes
-// "restored:<label>", mirroring setupServiceWorkerFetchBridge's per-machine
+// "restored:<label>", mirroring setupServiceWorkerFetchBridge's per-computer
 // listener. A responder whose name/appPrefix/sessionId is deliberately wrong
 // exercises the SW's restore-by-name rejection.
 async function installNamedRestoreResponder(
   page: Page,
-  machines: RestoreResponderMachine[],
+  computers: RestoreResponderComputer[],
 ): Promise<void> {
   await page.evaluate((entries) => {
     const keepAlive = window as typeof window & {
@@ -1555,7 +1555,7 @@ async function installNamedRestoreResponder(
     keepAlive.__bridgePorts ??= [];
     keepAlive.__needBridgeCount = 0;
     keepAlive.__restoredBridgeRequests ??= [];
-    for (const machine of entries) {
+    for (const computer of entries) {
       navigator.serviceWorker.addEventListener("message", (event) => {
         if (event.data?.type !== "need-bridge" || !event.ports[0]) return;
         keepAlive.__needBridgeCount! += 1;
@@ -1563,7 +1563,7 @@ async function installNamedRestoreResponder(
         fresh.port1.onmessage = (bridgeEvent) => {
           if (bridgeEvent.data?.type !== "http-request") return;
           keepAlive.__restoredBridgeRequests!.push({
-            name: machine.name, method: bridgeEvent.data.method, url: bridgeEvent.data.url,
+            name: computer.name, method: bridgeEvent.data.method, url: bridgeEvent.data.url,
             body: bridgeEvent.data.body === null ? null : Array.from(bridgeEvent.data.body),
           });
           fresh.port1.postMessage({
@@ -1576,7 +1576,7 @@ async function installNamedRestoreResponder(
               // reloaded durable jar is replayed onto the restored bridge.
               "x-replayed-cookie": bridgeEvent.data.headers?.cookie ?? "",
             },
-            body: new TextEncoder().encode(`restored:${machine.label}`),
+            body: new TextEncoder().encode(`restored:${computer.label}`),
           });
         };
         fresh.port1.start();
@@ -1584,15 +1584,15 @@ async function installNamedRestoreResponder(
         event.ports[0].postMessage(
           {
             type: "bridge-restored",
-            name: machine.name,
-            appPrefix: machine.appPrefix,
-            sessionId: machine.sessionId,
+            name: computer.name,
+            appPrefix: computer.appPrefix,
+            sessionId: computer.sessionId,
           },
           [fresh.port2],
         );
       });
     }
-  }, machines);
+  }, computers);
 }
 
 async function needBridgeCount(page: Page): Promise<number> {
@@ -1609,17 +1609,17 @@ async function readBridgeAuthority(
   | { version: number; revision: number; appPrefix: string; sessionId: string; cookies: Array<{ name: string; value: string; path: string }> }
   | null
 > {
-  return page.evaluate(async ({ cache: cacheName, authorityKey, machineName }) => {
+  return page.evaluate(async ({ cache: cacheName, authorityKey, computerName }) => {
     if (!(await caches.keys()).includes(cacheName)) return null;
     const cache = await caches.open(cacheName);
-    const suffix = `${authorityKey}/${machineName}`;
+    const suffix = `${authorityKey}/${computerName}`;
     const match = (await cache.keys()).find((request) =>
       new URL(request.url).pathname.endsWith(suffix)
     );
     if (!match) return null;
     const response = await cache.match(match);
     return response ? JSON.parse(await response.text()) : null;
-  }, { cache: cacheName, authorityKey: BRIDGE_AUTHORITY_KEY, machineName: name });
+  }, { cache: cacheName, authorityKey: BRIDGE_AUTHORITY_KEY, computerName: name });
 }
 
 async function seedBridgeAuthority(

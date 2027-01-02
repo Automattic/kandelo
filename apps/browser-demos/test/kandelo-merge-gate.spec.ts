@@ -4,10 +4,10 @@ import { runTerminalCommand } from "./support/terminal-command";
 import { configureNewComputer, currentComputerMetadata } from "./support/computer-library";
 import {
   gotoInPreview,
-  gotoMachineOrSkip,
-  machineAppPrefix,
-  waitForMachineBootInput,
-} from "./support/kandelo-machine";
+  gotoComputerOrSkip,
+  computerAppPrefix,
+  waitForComputerBootInput,
+} from "./support/kandelo-computer";
 
 type BrowserDiagnostics = {
   console: string[];
@@ -94,7 +94,7 @@ function webFrame(page: Page, title: string): FrameLocator {
   return page.frameLocator(`iframe[title="${title}"]`);
 }
 
-async function failOnMachineError(
+async function failOnComputerError(
   page: Page,
   timeout: number,
 ): Promise<never> {
@@ -103,11 +103,11 @@ async function failOnMachineError(
     .waitFor({ state: "attached", timeout });
   const syslog = await page.locator(".ksys-line").allTextContents();
   throw new Error(
-    `Kandelo machine failed while WordPress was loading:\n${syslog.slice(-40).join("\n")}`,
+    `Kandelo computer failed while WordPress was loading:\n${syslog.slice(-40).join("\n")}`,
   );
 }
 
-async function waitForWordPressOrMachineError(
+async function waitForWordPressOrComputerError(
   page: Page,
   frame: FrameLocator,
   timeout: number,
@@ -116,7 +116,7 @@ async function waitForWordPressOrMachineError(
     /WordPress on Kandelo|Hello world/i,
     { timeout },
   );
-  await Promise.race([wordpress, failOnMachineError(page, timeout)]);
+  await Promise.race([wordpress, failOnComputerError(page, timeout)]);
 }
 
 async function attachKandeloDiagnostics(page: Page, label: string) {
@@ -145,7 +145,7 @@ async function attachKandeloDiagnostics(page: Page, label: string) {
       title: document.title,
       readyState: document.readyState,
       bodyText: document.body.innerText,
-      machineCurrent: text(document.querySelector(".kdock-status")),
+      computerCurrent: text(document.querySelector(".kdock-status")),
       surfaceButtons: Array.from(document.querySelectorAll(".kdock-item")).map((button) => ({
         text: text(button),
         disabled: (button as HTMLButtonElement).disabled,
@@ -194,8 +194,8 @@ async function runWordPressPreinstalledLogin(page: Page, demo: string, title: st
     // a ready-made `?vfs=` URL would bypass that product path and could pass
     // while Launch still assigned the image an undersized custom-image
     // capacity profile.
-    await gotoMachineOrSkip(page, "shell");
-    await waitForMachineBootInput(page);
+    await gotoComputerOrSkip(page, "shell");
+    await waitForComputerBootInput(page);
     await configureNewComputer(page, demo, title);
     await page.getByRole("button", { name: "Create and boot", exact: true }).click();
     await expect
@@ -217,11 +217,11 @@ async function runWordPressPreinstalledLogin(page: Page, demo: string, title: st
 
     await Promise.race([
       page.waitForSelector(`iframe[title="${title}"]`, { timeout: 240_000 }),
-      failOnMachineError(page, 240_000),
+      failOnComputerError(page, 240_000),
     ]);
     const frame = webFrame(page, title);
 
-    await waitForWordPressOrMachineError(page, frame, 240_000);
+    await waitForWordPressOrComputerError(page, frame, 240_000);
     await expect(frame.locator("form#setup, form#language-chooser")).toHaveCount(0);
 
     if (demo === "wordpress-mariadb") {
@@ -243,7 +243,7 @@ async function runWordPressPreinstalledLogin(page: Page, demo: string, title: st
       }
 
       await frame.locator("body").evaluate(() => window.location.reload());
-      await waitForWordPressOrMachineError(page, frame, 120_000);
+      await waitForWordPressOrComputerError(page, frame, 120_000);
       await expect(page.locator(".kdock-status-text")).toHaveAttribute(
         "data-status",
         "running",
@@ -270,7 +270,7 @@ test.describe.configure({ mode: "serial" });
 test("Kandelo shell demo runs bash, vim, and NetHack", async ({ page }) => {
   test.setTimeout(360_000);
 
-  await gotoMachineOrSkip(page, "shell");
+  await gotoComputerOrSkip(page, "shell");
   await waitForReady(page);
   await expect(page.locator(".xterm-rows").first()).toBeVisible({ timeout: 120_000 });
   // Input typed before bash's first prompt is legitimately discarded by the
@@ -340,7 +340,7 @@ test("Kandelo Node.js demo evaluates JavaScript in the terminal", async ({ page 
     }
   });
 
-  await gotoMachineOrSkip(page, "node");
+  await gotoComputerOrSkip(page, "node");
   await waitForReady(page);
   // Temporary computers get their own name. The stored profile identifies
   // the Node.js boot on the shared shell image.
@@ -388,7 +388,7 @@ test("Kandelo Node.js demo evaluates JavaScript in the terminal", async ({ page 
 test("web-stack-nginx-browser-startup: Kandelo nginx demo serves its web preview", async ({ page }) => {
   test.setTimeout(240_000);
 
-  await gotoMachineOrSkip(page, "nginx");
+  await gotoComputerOrSkip(page, "nginx");
   await page.waitForSelector('iframe[title="nginx"]', { timeout: 180_000 });
 
   await expect(webFrame(page, "nginx").locator("body")).toContainText(
@@ -420,8 +420,8 @@ test("web-stack-nginx-browser-startup: Kandelo nginx demo serves its web preview
 test("web-stack-nginx-php-browser-startup: Kandelo nginx + PHP demo serves dynamic PHP through the web preview", async ({ page }) => {
   test.setTimeout(300_000);
 
-  await gotoMachineOrSkip(page, "nginx-php");
-  const appPrefix = await machineAppPrefix(page, "nginx + PHP");
+  await gotoComputerOrSkip(page, "nginx-php");
+  const appPrefix = await computerAppPrefix(page, "nginx + PHP");
   const frame = webFrame(page, "nginx + PHP");
 
   // This demo's landing page is Adminer, auto-connected to the SQLite database
@@ -431,7 +431,7 @@ test("web-stack-nginx-php-browser-startup: Kandelo nginx + PHP demo serves dynam
     timeout: 180_000,
   });
   // The phpinfo-style status page exercises the same stack on a second
-  // request, through the app prefix this machine's bridge minted.
+  // request, through the app prefix this computer's bridge minted.
   await gotoInPreview(frame, appPrefix, "info.php");
   await expect(frame.locator("body")).toContainText("PHP-FPM on WebAssembly", {
     timeout: 180_000,
@@ -450,7 +450,7 @@ test("web-stack-nginx-php-browser-startup: Kandelo nginx + PHP demo serves dynam
 // Evidence for the browser-web-stack product's nginx + Python activity: nginx
 // reverse-proxies the static Notes API page and its live /api/* JSON
 // endpoints to a Python (wsgiref) app over SQLite, all inside the same
-// Kandelo machine. The Node counterpart is "web-stack-service-switch" in
+// Kandelo computer. The Node counterpart is "web-stack-service-switch" in
 // host/test/image-families-live.test.ts; both are registered for
 // browser-web-stack in tests/vfs-products.toml.
 test("web-stack-nginx-python-browser-startup: Kandelo nginx + Python demo serves the Notes API through the web preview", async ({ page }) => {
@@ -483,7 +483,7 @@ test("web-stack-nginx-python-browser-startup: Kandelo nginx + Python demo serves
   // ALSO FIXED alongside it: the Python service was not actually getting
   // PYTHONDONTWRITEBYTECODE / PYTHONHOME from the product's [boot.env]. They
   // now live in the IMAGE, as notes-app's own dinit env-file
-  // (/etc/dinit.d/env-python), which is where a dinit-target machine's
+  // (/etc/dinit.d/env-python), which is where a dinit-target computer's
   // per-service environment belongs: the browser host hands pid 1 only what
   // no baked artifact can know.
   //
@@ -497,7 +497,7 @@ test("web-stack-nginx-python-browser-startup: Kandelo nginx + Python demo serves
   // row (verified 2026-09-22 on this merge).
   test.setTimeout(300_000);
 
-  await gotoMachineOrSkip(page, "nginx-python");
+  await gotoComputerOrSkip(page, "nginx-python");
   await page.waitForSelector('iframe[title="nginx + Python"]', { timeout: 180_000 });
 
   const frame = webFrame(page, "nginx + Python");
@@ -556,7 +556,7 @@ test("Kandelo WordPress MariaDB demo is preinstalled and logs into wp-admin", as
 test("Kandelo fbDOOM demo renders and starts the OSS audio sink", async ({ page }) => {
   test.setTimeout(240_000);
 
-  await gotoMachineOrSkip(page, "doom");
+  await gotoComputerOrSkip(page, "doom");
   const canvas = page.locator("canvas.kframebuffer-canvas");
   await expect(canvas).toBeVisible({ timeout: 180_000 });
 

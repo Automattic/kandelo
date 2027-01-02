@@ -71,7 +71,7 @@ static int fail(const char *what, int error)
     return 1;
 }
 
-/* End a program that execs all the time. A kill arrives while the machine
+/* End a program that execs all the time. A kill arrives while the computer
  * prepares the next program, so it finds the process between two of them. */
 static int ends_during_exec(void)
 {

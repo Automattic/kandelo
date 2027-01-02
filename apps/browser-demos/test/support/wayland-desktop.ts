@@ -4,7 +4,7 @@ import { resolveBinaries } from "../../../../host/src/shared/binary-resolver";
 import { createShellDerivedImageFilesystem } from "../../../../images/vfs/scripts/package-shell-vfs-build";
 import { writeVfsFile } from "../../../../images/vfs/scripts/vfs-image-helpers";
 import type { Page } from "../../playwright-test";
-import { gotoApp } from "./kandelo-machine";
+import { gotoApp } from "./kandelo-computer";
 
 export async function bootWaylandDesktop(
   page: Page,
@@ -37,7 +37,7 @@ export async function bootWaylandDesktop(
       },
     },
   }));
-  // The service worker fetches the machine image on its own network path.
+  // The service worker fetches the computer image on its own network path.
   // Give it a real dev-server URL, as with the packaged images.
   const imagePath = outputPath("wayland-desktop.vfs");
   mkdirSync(dirname(imagePath), { recursive: true });

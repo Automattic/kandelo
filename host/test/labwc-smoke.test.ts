@@ -48,7 +48,7 @@ function latestMotion(stdout: string): { x: number; y: number } | undefined {
 // Skipped: labwc is retired by maintainer decision M4. Its source stays,
 // but the Rust GPU switch did not relink it against the SDK's Rust GL
 // driver and the world build excludes it (packages/sets/local-supported.toml),
-// so there is no current artifact to run. On a kgpu display machine its
+// so there is no current artifact to run. On a kgpu display computer its
 // ordinary pixman session's dumb buffers are refused as well.
 describe.skip("labwc — real decorated floating sessions", () => {
   it("moves and focuses a presented client, exits cleanly and releases KMS for the next session", async () => {
@@ -93,7 +93,7 @@ describe.skip("labwc — real decorated floating sessions", () => {
       const stats = new Int32Array(new SharedArrayBuffer(64));
       internals(host).kmsAttachStats(1, stats.buffer as SharedArrayBuffer);
       let previousOwner = 0;
-      // Reuse the same machine/display: a second start cannot acquire card0
+      // Reuse the same computer/display: a second start cannot acquire card0
       // if the first compositor still owns master or its native scanout.
       for (let session = 0; session < 2; session++) {
         const start = stdout.length;
@@ -152,7 +152,7 @@ describe.skip("labwc — real decorated floating sessions", () => {
       internals(host).subscribeDestroyProgress(progress => { drain.push(progress); });
       await host.destroy();
       const lastDrain = drain.findLast(progress => progress.phase === "draining");
-      expect(lastDrain, "machine cleanup reports its cooperative drain").toBeDefined();
+      expect(lastDrain, "computer cleanup reports its cooperative drain").toBeDefined();
       expect(lastDrain!.completed, "no forced teardown of a live labwc session").toBe(lastDrain!.total);
     }
   }, 240_000);

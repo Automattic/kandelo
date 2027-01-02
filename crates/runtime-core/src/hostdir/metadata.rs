@@ -3,7 +3,7 @@
 //!
 //! A host reports its own facts about a file. A guest `chmod` or `chown` does
 //! not reach the host's file, whose mode and owner belong to whoever started
-//! the machine, so the kernel keeps what the guest set and lays it over what
+//! the computer, so the kernel keeps what the guest set and lays it over what
 //! the host reports. Files are identified by what the host reports for them,
 //! so every name and every open handle of one file agrees.
 

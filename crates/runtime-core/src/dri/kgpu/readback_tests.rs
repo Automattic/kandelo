@@ -132,7 +132,7 @@ fn a_new_worker_counts_from_zero() {
 
 #[test]
 fn a_vblanks_age_grows_while_it_waits() {
-    let (_g, mut d) = machine();
+    let (_g, mut d) = computer();
     let (fb, _, _) = d.gpu_fb(640, 480);
     d.modeset(fb);
     d.ring();

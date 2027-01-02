@@ -6,8 +6,8 @@ import { NodePlatformIO } from "../src/vfs/host-directories";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
-// Which addresses of this computer reach a guest's server when the machine's
-// owner publishes its listeners.
+// Which addresses of the host system reach a guest's server when the
+// computer's owner publishes its listeners.
 let fixture: ReturnType<typeof compileSdkFixture>;
 beforeAll(() => {
   fixture = compileSdkFixture(new URL("./fixtures/published-listener.c", import.meta.url));

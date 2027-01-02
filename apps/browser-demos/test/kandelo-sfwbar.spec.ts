@@ -1,7 +1,7 @@
-import { expectMachineProgramExit, showsAfterExitPrompt } from "./support/machine-program-exit";
+import { expectComputerProgramExit, showsAfterExitPrompt } from "./support/computer-program-exit";
 import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
-import { gotoMachine, waitForMachineBootInput } from "./support/kandelo-machine";
+import { gotoComputer, waitForComputerBootInput } from "./support/kandelo-computer";
 import { setInternalsOpen } from "./support/dock";
 import { footFrame, type Rect } from "./support/labwc-frame";
 import { typePhysicalText } from "./support/physical-typing";
@@ -12,8 +12,8 @@ import { attachProcs } from "./support/procs-evidence";
 // desktop focus. Worker-scoped headless belongs at file scope.
 test.use({ headless: true, deviceScaleFactor: 1, viewport: { width: 1440, height: 1000 } });
 
-const scene = (page: Page) => page.locator(".kmachine-primary-slot:not(.is-hidden) .kmodeset-canvas").first();
-const owner = async (page: Page) => Number(await page.locator(".kmachine-primary .kmodeset-surface")
+const scene = (page: Page) => page.locator(".kcomputer-view-primary-slot:not(.is-hidden) .kmodeset-canvas").first();
+const owner = async (page: Page) => Number(await page.locator(".kcomputer-view-primary .kmodeset-surface")
   .getAttribute("data-kms-owner-pid"));
 
 /** Release browser pointer capture before using controls outside the guest.
@@ -44,7 +44,7 @@ async function releasePointer(page: Page) {
 }
 
 async function surface(page: Page, label: "Graphics" | "Internals") {
-  if (label === "Internals") await waitForMachineBootInput(page);
+  if (label === "Internals") await waitForComputerBootInput(page);
   await releasePointer(page);
   await expect(page.getByRole("button", { name: "More", exact: true }))
     .toBeEnabled({ timeout: 180_000 });
@@ -604,7 +604,7 @@ for (const compositor of ["sway", "labwc"] as const) {
     test.skip(compositor === "labwc", "Labwc desktop is explicitly retired from the supported gallery and default build; its package sources remain available");
     test.setTimeout(600_000);
     // Why: the GTK panel is an explicit preset; plain Sway owns its native bar.
-    await gotoMachine(page, compositor === "sway" ? "sway-sfwbar" : compositor);
+    await gotoComputer(page, compositor === "sway" ? "sway-sfwbar" : compositor);
     await surface(page, "Graphics");
     // J12 (slice 7 Task 3): the renderer label is kgpu, the GPU worker's presenter, where it was webgl2-gl, the kernel worker's.
     await expect.poll(async () => (await page.locator(".kdemo-surface-controls").allInnerTexts()).join(" "),
@@ -753,11 +753,11 @@ for (const compositor of ["sway", "labwc"] as const) {
       .toHaveAttribute("aria-current", "true", { timeout: 60_000 });
     await releasePointer(page);
     if (compositor === "sway") {
-      // Ruling C1 (slice 7 Task 3): on the sway-sfwbar kgpu display machine
+      // Ruling C1 (slice 7 Task 3): on the sway-sfwbar kgpu display computer
       // the terminal's login shell execs Sway, so the shell left afterwards
       // never waited for it and `$?` (COMPOSITOR_STATUS before) is not its
       // status; the boot log reports the kernel's.
-      await expectMachineProgramExit(page, "/usr/bin/sway", 0);
+      await expectComputerProgramExit(page, "/usr/bin/sway", 0);
       await setInternalsOpen(page, false);
       // Keys typed before the after-exit shell starts reach no process.
       await expect.poll(async () => showsAfterExitPrompt(

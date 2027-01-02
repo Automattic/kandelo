@@ -52,7 +52,7 @@ the last place in Phobos's `exp`, `log`, `tan`, `atan`, `pow`, `log2` and
 
 The guest ldc2 is a wasm32 program, so its `real` is the target's
 binary128 on every build machine. The recipe therefore cross-compiles the
-guest ldc2 with the build-machine LDC, boots a Kandelo machine
+guest ldc2 with the build-machine LDC, boots a Kandelo computer
 (`scripts/guest-build.sh`, with the `kernel` and `kandelo-build-image`
 dependencies) and builds the shipped DRuntime and Phobos there with that
 ldc2. `sdk/d/test/quad_precision.d` runs in the guest compiler first and
@@ -100,7 +100,7 @@ recipe:
    DRuntime and Phobos with it. Those first libraries only link the first
    guest ldc2; none of them is shipped.
 3. Cross-builds LLVM and LDC as guest programs.
-4. Boots a Kandelo machine and replays LDC's runtime build there with the
+4. Boots a Kandelo computer and replays LDC's runtime build there with the
    guest ldc2, after the compile-time binary128 check. LDC's runtime CMake
    project chooses the sources and flags on the build machine;
    `sdk/d/guest-runtime-makefile.py` turns its Ninja command list into a

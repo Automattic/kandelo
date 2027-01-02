@@ -1,6 +1,6 @@
 /**
  * The shared GL driver fixture (host/test/fixtures/shared-gl) as the files of
- * a machine: a program and a library that both call EGL and GLES.
+ * a computer: a program and a library that both call EGL and GLES.
  * WHY TypeScript: it feeds the Node host's API and Playwright.
  */
 import { execFileSync } from "node:child_process";

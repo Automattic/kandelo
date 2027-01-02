@@ -1,5 +1,5 @@
-// A ROM dropped on a shell machine plays: Kandelo exchange hands it to the
-// machine's agent (kxchgd), whose retro rule keeps it in ~/roms and asks the
+// A ROM dropped on a shell computer plays: Kandelo exchange hands it to the
+// computer's agent (kxchgd), whose retro rule keeps it in ~/roms and asks the
 // page, through kandelo-page-terminal, for a terminal with `retro-run ROM` typed at
 // its prompt (images/vfs/scripts/build-source-rootfs-shell-image.ts,
 // RETRO_LOAD_ROM_HANDLER; web-libs/kandelo-session/src/terminal-request.ts).
@@ -23,7 +23,7 @@ import { test } from "./support/persistent-page";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { findRepoRoot } from "../../../host/src/shared/binary-resolver";
-import { gotoMachineOrSkip } from "./support/kandelo-machine";
+import { gotoComputerOrSkip } from "./support/kandelo-computer";
 
 const ROM_DIR = join(
   findRepoRoot(),
@@ -116,7 +116,7 @@ function activeTerminalText(page: Page): Promise<string> {
 test("a dropped ROM runs as a command in its own terminal, which can run it again", async ({ page }) => {
   test.setTimeout(600_000);
   requireStarterRoms();
-  await gotoMachineOrSkip(page, "shell");
+  await gotoComputerOrSkip(page, "shell");
   await expect(page.locator(".xterm-rows").first()).toBeVisible({ timeout: 180_000 });
   await expect.poll(
     () => page.locator(".xterm-rows").first().evaluate((node) => node.textContent ?? ""),

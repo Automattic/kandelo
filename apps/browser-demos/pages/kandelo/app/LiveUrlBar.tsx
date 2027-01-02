@@ -11,10 +11,10 @@ import {
   buildShareUrl, encodeBootDescriptor,
 } from "../../../../../web-libs/kandelo-session/src/boot-descriptor";
 import type {
-  MachineStatus, Snapshot,
+  ComputerStatus, Snapshot,
 } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 
-const STATUS_LABEL: Record<MachineStatus, string> = {
+const STATUS_LABEL: Record<ComputerStatus, string> = {
   idle: "Idle", booting: "Booting", running: "Running", halted: "Halted", error: "Error",
 };
 
@@ -36,7 +36,7 @@ export const LiveUrlBar: React.FC<{ onOpenShare: () => void }> = ({ onOpenShare 
   });
   const [copied, setCopied] = React.useState(false);
 
-  // Re-encode whenever status changes — that's our best proxy for "machine
+  // Re-encode whenever status changes — that's our best proxy for "computer
   // state may have changed" until a real diff/subscription lands.
   React.useEffect(() => {
     let cancelled = false;

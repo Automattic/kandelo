@@ -41,7 +41,7 @@ const NEG_ERRNO_BY_EXCEPTION: Readonly<Record<string, number>> = {
  * that is no errno. A full browser storage would be `EINVAL`.
  *
  * WHY `errno` counts only without a `code`: next to one, Node puts the number
- * of the machine it runs on. macOS numbers most errors from 35 on differently,
+ * of the host system. macOS numbers most errors from 35 on differently,
  * so a program would read EILSEQ (92 there) as ENOPROTOOPT. An `errno` alone is
  * the kernel's own number, from this host's code.
  */

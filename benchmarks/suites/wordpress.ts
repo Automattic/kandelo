@@ -124,7 +124,7 @@ async function measureHttpFirstResponse(
 
   const host = new NodeComputer({
     maxWorkers: 4,
-    // The benchmark sends its requests from this computer.
+    // The benchmark sends its requests from the host system.
     publishTcpListeners: true,
     onStdout: () => {},
     onStderr: (_pid, data) => {

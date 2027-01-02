@@ -55,12 +55,12 @@ describe("negErrno", () => {
     expect(negErrno({ errno: -2 })).toBe(-2);
   });
 
-  // Beside the name, Node gives the number of the machine it runs on.
-  const machine = new Map([
+  // Beside the name, Node gives the number of the host system.
+  const native = new Map([
     ...[...getSystemErrorMap()].map(([errno, [name]]) => [name, -errno] as const),
     ...Object.entries(constants.errno),
   ]);
-  it.each([["this machine", machine], ["Linux", LINUX]])("never takes the number of a named error: %s", (_which, numbers) => {
+  it.each([["the host system", native], ["Linux", LINUX]])("never takes the number of a named error: %s", (_which, numbers) => {
     const known: Record<string, number> = {
       ...ERRNO, EWOULDBLOCK: ERRNO.EAGAIN, ENOTSUP: ERRNO.EOPNOTSUPP, EDQUOT: ERRNO.ENOSPC,
     };

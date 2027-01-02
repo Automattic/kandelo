@@ -123,7 +123,7 @@ async function waitFor(
   throw new Error(`timed out waiting for "${needle}".\n${context()}`);
 }
 
-// Skipped: every machine is a kgpu display machine, which refuses an
+// Skipped: every computer has a kgpu display, which refuses an
 // ordinary process's dumb buffer (`refuse_ordinary_dumb`), and wlcompositor
 // and its clients run as ordinary processes here. wlcompositor links the
 // SDK's Rust GL driver since the Rust GPU switch (slice 8 Task 7), but these
@@ -176,7 +176,7 @@ describe.skip("waybar — upstream status bar on wlcompositor's Hyprland IPC", (
         `printf '%s\\n' '${SESSION_CONF}' > /tmp/waybar-session.conf`,
         // Waybar is a Gtk::Application, so g_application_register needs a
         // session bus. Without one GIO tries to autolaunch and dies on the
-        // missing machine-id; the omarchy demo passes the same address.
+        // missing computer-id; the omarchy demo passes the same address.
         `${daemonBin!} --config-file=/tmp/waybar-session.conf --nofork &`,
         `b=0`,
         `while [ ! -S ${BUS_SOCKET} ] && [ $b -lt 20000 ]; do b=$((b+1)); done`,

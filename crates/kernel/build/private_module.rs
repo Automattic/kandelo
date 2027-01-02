@@ -49,7 +49,7 @@ pub struct Module {
 pub const FORK_RESUME: Module = Module {
     package: "fork-resume",
     inputs: &["crates/program-abi/src"],
-    // A machine's first fork waits for engines to compile this module as
+    // A computer's first fork waits for engines to compile this module as
     // well as for it to run. "s" resumes that fork as fast as 3 on Node,
     // Chromium, Firefox and WebKit and is 218 KB smaller; "z" is slower.
     optimize: "s",

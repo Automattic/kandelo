@@ -203,7 +203,7 @@ the reference documentation and PR limits, not behind synthesized output.
 
 ## Make validation observe real completion and policy
 
-An asynchronous operation can take more event-loop turns when the machine
+An asynchronous operation can take more event-loop turns when the computer
 is busy. Waiting a guessed number of turns tests scheduler timing rather
 than completion. A spawn fixture should await the actual channel completion
 and then assert the publication, error and cleanup behavior. A test timeout
@@ -252,7 +252,7 @@ test asserts the absence of an unnecessary refresh.
 
 A small view can keep a large shared Wasm reservation alive. A page-wide
 AudioContext can similarly keep disconnected processors alive after their
-machines exit, and removing a pending-wait map entry does not cancel the
+computers exit, and removing a pending-wait map entry does not cancel the
 engine waiter. Counting workers or observing low RSS misses those owners.
 Correct reclamation requires both an ownership boundary and explicit ends
 for processors, waits, ports, and timers.
@@ -261,7 +261,7 @@ Keep large guest address spaces inside disposable workers. Persistent
 browser/audio realms receive bounded independent device buffers or copied
 values. Test the actual messages as well as their declared types, and prove
 buffer independence rather than just checking the length of a subarray.
-Then repeat full machine switches in one page with real audio activation.
+Then repeat full computer switches in one page with real audio activation.
 Creating a fresh page or forcing GC after every cycle can make precisely
 this class of regression disappear from the test.
 
@@ -285,7 +285,7 @@ A browser launch flag can permit an interface without making that
 interface visible to a page. Chromium's local peer tests need both the
 loopback flag and a test-only microphone permission grant. Omitting the
 grant from a new context advertised only LAN/public routes on the test
-machine, so successful signalling still led to a failed connection.
+computer, so successful signalling still led to a failed connection.
 Declare the same permissions on the initial page and every invited
 computer. Inspect the exchanged connection candidates before changing
 guest sockets or adding a relay. This fixture captures no media and

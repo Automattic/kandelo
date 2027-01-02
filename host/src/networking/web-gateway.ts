@@ -13,7 +13,7 @@ import {
   NET_GATEWAY_MAX_PAGES,
 } from "../generated/abi";
 
-/** The CORS proxy of a browser machine; crates/kandelo-net/src/proxy.rs has the rules. */
+/** The CORS proxy of a browser computer; crates/kandelo-net/src/proxy.rs has the rules. */
 export interface BrowserCorsProxyConfig {
   /** The address that a request's own address is appended to. */
   readonly url: string;
@@ -77,7 +77,7 @@ function record(fields: readonly (number | string | Uint8Array)[]): Uint8Array {
 }
 
 /**
- * The internet of a browser machine. The gateway module (crates/kandelo-net)
+ * The internet of a browser computer. The gateway module (crates/kandelo-net)
  * is the far end of every guest connection: it speaks TLS and HTTP with the
  * program and decides which web requests to make. This class makes them.
  */

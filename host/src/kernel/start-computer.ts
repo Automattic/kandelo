@@ -5,7 +5,7 @@
  */
 import type { SharedToOwner } from "../owner/messages";
 import { KernelDriver } from "./driver";
-import type { MemoryGroupMachineOptions } from "../shared/memory-group-launch";
+import type { MemoryGroupComputerOptions } from "../shared/memory-group-launch";
 import type { RemoteSegmentInit } from "../networking/remote-segment-port";
 import { ServiceNetwork } from "../networking/service-network";
 import type { ForkAddressSpaceCopy } from "../program/process-memory";
@@ -69,7 +69,7 @@ export interface LazyFileAddresses extends LazyFiles {
 
 /** Settings that both hosts have. */
 export interface ComputerConfig {
-  memoryGroups?: MemoryGroupMachineOptions;
+  memoryGroups?: MemoryGroupComputerOptions;
   /** The most memory a process may have, in pages. */
   maxMemoryPages?: number;
   /**

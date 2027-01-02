@@ -10,7 +10,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("the host's side of a request to a server in the machine", () => {
+describe("the host's side of a request to a server in the computer", () => {
   /** A kernel with one request, whose server takes `room` bytes and sends `answer`. */
   function requestHarness() {
     const memory = new WebAssembly.Memory({ initial: 2, maximum: 2 });

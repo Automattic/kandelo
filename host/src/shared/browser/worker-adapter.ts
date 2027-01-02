@@ -55,7 +55,7 @@ export class BrowserWorkerAdapter implements WorkerAdapter {
  *
  * WHY: a browser Worker fetches and evaluates its entry module graph after
  * construction, and terminate() cancels whatever part of that load is still
- * in flight. A launch refills the pool, so a machine destroyed soon after
+ * in flight. A launch refills the pool, so a computer destroyed soon after
  * its last fork, exec or spawn found its new spares mid-load, and the
  * terminate aborted their module requests (dozens per spare under Vite's
  * unbundled development graph). The entry reads this message only from its

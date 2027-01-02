@@ -261,16 +261,16 @@ export default class SuiteHealthReporter implements Reporter {
       const more = wholeFileSkips.length > MAX_SKIPPED_FILES ? `, +${wholeFileSkips.length - MAX_SKIPPED_FILES} more` : "";
       lines.push(`[suite-health] info: every test skipped in ${shown}${more}`);
     }
-    // When something failed, record how busy the machine was: load at start
+    // When something failed, record how busy the computer was: load at start
     // and end, other agent jobs still running, and each failure's duration.
     // These are facts for the reader, not a verdict. A test cannot tell "slow
-    // because the machine was busy" from "slow because of a regression" (a
-    // regression can make the machine busy too), so a failure here stays a
+    // because the computer was busy" from "slow because of a regression" (a
+    // regression can make the computer busy too), so a failure here stays a
     // failure; the line only says whether a quiet rerun is worth trying.
     if (outcome === "failed") {
       const { jobs, cpuKnown } = concurrentAgentJobs();
       lines.push(
-        `[suite-health] info: machine load ${this.startLoad.toFixed(1)} at start, ` +
+        `[suite-health] info: computer load ${this.startLoad.toFixed(1)} at start, ` +
           `${loadavg()[0].toFixed(1)} at end (1-minute average, ${cpus().length} CPUs); ` +
           (cpuKnown
             ? `other agent jobs using CPU at end: ${jobs.length ? jobs.join(", ") : "none"}`

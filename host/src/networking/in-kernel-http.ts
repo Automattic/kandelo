@@ -1,5 +1,5 @@
 /**
- * HTTP requests from the host to a server in the machine or its session.
+ * HTTP requests from the host to a server in the computer or its session.
  *
  * The kernel speaks HTTP with the server
  * (`crates/runtime-core/src/host_request.rs`): here is what the host exchanges
@@ -39,7 +39,7 @@ export interface SendHttpRequestOptions {
   /** Time to wait for a complete response before bailing with status 504.
    *  Defaults to 60 seconds. */
   timeoutMs?: number;
-  /** A member of the session, by name or address. Without it, this machine. */
+  /** A member of the session, by name or address. Without it, this computer. */
   hostname?: string;
   /** The largest response to accept, with its headers. */
   maxResponseBytes?: number;

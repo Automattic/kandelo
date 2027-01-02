@@ -6,7 +6,7 @@
 //!
 //! Some VFS image packages run real software during their build. The
 //! WordPress and LAMP images run WordPress's installer (and bootstrap
-//! MariaDB) so a machine boots already installed. Everything that software
+//! MariaDB) so a computer boots already installed. Everything that software
 //! writes becomes part of the image, and an image package is cached by its
 //! content key, so two builds under one key must produce the same bytes
 //! ("Reproducible VFS image packages" in `docs/package-management.md`). The
@@ -27,8 +27,8 @@
 //! anyone with the repository can recompute every "random" byte a build
 //! produced. That is acceptable only because (a) the mode exists solely for
 //! kernels an image *builder* boots, and (b) the images that use it replace
-//! every secret the installer generated on each machine's first boot, from
-//! the machine's real entropy source (the `wordpress-secrets` first-boot service; see
+//! every secret the installer generated on each computer's first boot, from
+//! the computer's real entropy source (the `wordpress-secrets` first-boot service; see
 //! `docs/package-management.md`).
 //!
 //! Enabling it is therefore deliberately narrow:
@@ -96,7 +96,7 @@
 //!
 //! This is not faithful POSIX time: two tasks can observe different
 //! realtime values, and realtime does not track elapsed time. That is the
-//! purpose of the mode, and why it must never reach a machine a person uses.
+//! purpose of the mode, and why it must never reach a computer a person uses.
 
 use alloc::collections::BTreeMap;
 use core::cell::UnsafeCell;

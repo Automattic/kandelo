@@ -19,7 +19,7 @@ test("termchat discovers, chats, transfers a file and restores browser terminals
     await expect.poll(() => page.evaluate(() => (window as any).__termchatHarness.text(0))).toContain("hello-from-bob");
     await page.evaluate(() => (window as any).__termchatHarness.send(0, "?send /usr/share/probe.bin"));
     await expect.poll(() => page.evaluate(async () => {
-      const data = await (window as any).__termchatHarness.machines[1].readFileFromVfs("/tmp/termchat/alice/probe.bin");
+      const data = await (window as any).__termchatHarness.computers[1].readFileFromVfs("/tmp/termchat/alice/probe.bin");
       return data ? Array.from(data) : null;
     }), { timeout: 30_000 }).toEqual(Array.from(transferBytes));
     await page.evaluate(async () => { const h = (window as any).__termchatHarness; await h.resize(0); await h.resize(1); h.send(1, "after-resize"); });
@@ -32,7 +32,7 @@ test("termchat discovers, chats, transfers a file and restores browser terminals
       const h = (window as any).__termchatHarness;
       return { stderr: h.stderr, diagnostics: h.diagnostics,
         restored: h.raw.map((s: string) => s.includes("\x1b[?1049l")),
-        procs: await Promise.all(h.machines.map(async (m: any) => (await m.enumProcs()).filter((p: any) => p.pid !== 1))),
+        procs: await Promise.all(h.computers.map(async (m: any) => (await m.enumProcs()).filter((p: any) => p.pid !== 1))),
       };
     });
     expect(result).toEqual({ stderr: [], diagnostics: [], restored: [true, true], procs: [[], []] });

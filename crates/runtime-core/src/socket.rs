@@ -7,7 +7,7 @@ use crate::io_owner::IoRc;
 use wasm_posix_shared::Errno;
 
 // The numbers by which a host knows connections with an end outside of the
-// machine, and datagram sockets that it has on a guest's behalf.
+// computer, and datagram sockets that it has on a guest's behalf.
 static NEXT_HOST_NET_HANDLE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
 pub fn allocate_host_net_handle() -> Result<i32, Errno> {
     NEXT_HOST_NET_HANDLE
@@ -145,7 +145,7 @@ static SOCKET_ENDPOINT_IDS: GlobalSocketEndpointIds = GlobalSocketEndpointIds(Un
 /// Allocate the next socket endpoint identity.
 ///
 /// Never returns zero, which encodes "no association recorded". A `u64` at one
-/// identity per socket creation cannot be exhausted by a running machine.
+/// identity per socket creation cannot be exhausted by a running computer.
 fn next_socket_endpoint_id() -> u64 {
     // SAFETY: single-threaded kernel; no reference outlives this call.
     unsafe {
@@ -161,7 +161,7 @@ fn next_socket_endpoint_id() -> u64 {
 // ── Stream socket buffer space ───────────────────────────────────────────
 //
 // Each stream socket has a send and a receive buffer size, set with
-// `SO_SNDBUF`/`SO_RCVBUF`. A connection direction within the machine holds
+// `SO_SNDBUF`/`SO_RCVBUF`. A connection direction within the computer holds
 // the writer's send size plus the reader's receive size (see
 // `crate::pipe::SocketSpace`). Values are stored as given, as on macOS and
 // the BSDs; Linux instead doubles the request to cover its bookkeeping, and
@@ -229,7 +229,7 @@ pub const UNIX_DATAGRAM_DEFAULT_SPACE: crate::pipe::SocketSpace =
     crate::pipe::SocketSpace { send: 212_992, receive: 212_992 };
 
 /// `IP_TTL` and `IPV6_UNICAST_HOPS` of a socket that did not set them: 64 on
-/// macOS, Linux and the BSDs. No router is within a machine or a network
+/// macOS, Linux and the BSDs. No router is within a computer or a network
 /// session, so any limit above 0 reaches every destination there.
 pub const DEFAULT_HOP_LIMIT: u32 = 64;
 
@@ -276,7 +276,7 @@ pub struct SocketInfo {
     /// The peer's socket-table slot. The slot is a lookup hint and cannot
     /// identify a peer without its endpoint identity.
     pub peer_idx: Option<usize>,
-    /// This socket endpoint's machine-wide identity, unique for the life of
+    /// This socket endpoint's computer-wide identity, unique for the life of
     /// the kernel.
     ///
     /// WHY: neither a socket slot number nor a pid is a stable name. Slots are
@@ -296,7 +296,7 @@ pub struct SocketInfo {
     /// WHY `Option` rather than always recording the owner: `None` means
     /// "`peer_idx` is a slot in my own table", which is what `peer_idx` has
     /// always meant. A fork child inherits a same-process association as a
-    /// pointer into its own copied table, exactly as before machine-wide
+    /// pointer into its own copied table, exactly as before computer-wide
     /// datagram routing existed, while a foreign association is inherited as
     /// the foreign endpoint it is.
     pub peer_owner_pid: Option<u32>,
@@ -308,7 +308,7 @@ pub struct SocketInfo {
     pub shut_rd: bool,
     /// Whether the write half has been shut down.
     pub shut_wr: bool,
-    /// The number of a TCP connection with an end outside of the machine
+    /// The number of a TCP connection with an end outside of the computer
     /// (`crate::net_stream`), or 0. The program can shut down both pipes before
     /// it closes the socket.
     pub(crate) host_connection_id: u32,
@@ -455,7 +455,7 @@ impl SocketInfo {
     }
 
     /// The kernel pipes of a connected stream socket: every `AF_UNIX` one, a
-    /// TCP connection within this machine, and one with an end outside of it.
+    /// TCP connection within this computer, and one with an end outside of it.
     pub fn stream_pipes(&self) -> Option<StreamPipes> {
         if self.sock_type != SocketType::Stream || self.state != SocketState::Connected {
             return None;
@@ -473,7 +473,7 @@ impl SocketInfo {
         })
     }
 
-    /// The other end is outside of the machine.
+    /// The other end is outside of the computer.
     pub(crate) fn has_host_tcp_endpoint(&self) -> bool {
         self.host_connection_id != 0
     }

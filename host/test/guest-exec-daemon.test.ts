@@ -1,8 +1,8 @@
 /**
- * The CI image's guest daemon against a fake machine: what it asks the
- * machine to run, how it routes output by process ancestry, and how it
+ * The CI image's guest daemon against a fake computer: what it asks the
+ * computer to run, how it routes output by process ancestry, and how it
  * relays input, signals, terminal sizes and exit statuses to a shim.
- * guest-exec-daemon-shim.test.ts drives the real shim and a real machine.
+ * guest-exec-daemon-shim.test.ts drives the real shim and a real computer.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -40,7 +40,7 @@ class FakeProcess {
   readonly exit = new Promise<number>((resolve) => { this.finish = resolve; });
 
   constructor(
-    readonly machine: FakeMachine,
+    readonly computer: FakeComputer,
     readonly pid: number,
     readonly path: string,
     readonly argv: string[],
@@ -48,15 +48,15 @@ class FakeProcess {
   ) {}
 
   write(kind: "stdout" | "stderr" | "pty", value: string, pid = this.pid): void {
-    const callbacks = this.machine.daemon.hostCallbacks;
+    const callbacks = this.computer.daemon.hostCallbacks;
     const callback = kind === "stdout" ? callbacks.onStdout : kind === "stderr" ? callbacks.onStderr : callbacks.onPtyOutput;
     callback(pid, bytes(value));
   }
 
-  /** A child the kernel forked: the machine reports it with its parent. */
+  /** A child the kernel forked: the computer reports it with its parent. */
   fork(parent = this.pid): number {
-    const pid = this.machine.nextPid++;
-    this.machine.daemon.hostCallbacks.onProcessEvent({ kind: "spawn", pid, ppid: parent });
+    const pid = this.computer.nextPid++;
+    this.computer.daemon.hostCallbacks.onProcessEvent({ kind: "spawn", pid, ppid: parent });
     return pid;
   }
 
@@ -67,7 +67,7 @@ class FakeProcess {
 
 type Program = (process: FakeProcess) => void | Promise<void>;
 
-class FakeMachine implements GuestExecHost {
+class FakeComputer implements GuestExecHost {
   nextPid = 100;
   readonly processes = new Map<number, FakeProcess>();
   /** Output written before the process is reported started. */
@@ -133,12 +133,12 @@ async function serve(programs: Record<string, Program>) {
   writeFileSync(socketPath, "");
   const lines: string[] = [];
   const daemon = new GuestExecDaemon({ uid: 1000, gid: 1000, log: (line) => lines.push(line) });
-  const machine = new FakeMachine(daemon, programs);
-  daemon.attach(machine);
+  const computer = new FakeComputer(daemon, programs);
+  daemon.attach(computer);
   await daemon.listen(socketPath);
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   cleanups.push(() => daemon.close());
-  return { socketPath, machine, lines };
+  return { socketPath, computer, lines };
 }
 
 interface Run {
@@ -209,7 +209,7 @@ function streams(frames: GuestExecFrame[]) {
 
 describe("guest exec daemon", () => {
   it("runs the named program as the guest user and relays its output and status", async () => {
-    const { socketPath, machine } = await serve({
+    const { socketPath, computer } = await serve({
       "/usr/bin/report": (p) => {
         p.write("stdout", `${p.argv.join(" ")}\n`);
         p.write("stderr", `${p.options.env.find((e) => e.startsWith("FOO="))}\n`);
@@ -223,7 +223,7 @@ describe("guest exec daemon", () => {
     expect(result.stderr).toBe("FOO=bar=baz\n");
     expect(result.exit).toEqual({ status: 3, signal: 0 });
     expect(result.kinds[0]).toBe(FrameKind.STARTED);
-    const process = [...machine.processes.values()][0]!;
+    const process = [...computer.processes.values()][0]!;
     expect(process.path).toBe("/usr/bin/report");
     expect(process.options).toMatchObject({ uid: 1000, gid: 1000, pty: false, cwd: "/__w/x" });
   });
@@ -250,8 +250,8 @@ describe("guest exec daemon", () => {
   });
 
   it("holds output written before the program is reported started", async () => {
-    const { socketPath, machine } = await serve({ "/usr/bin/early": (p) => { p.write("stdout", "late\n"); p.end(0); } });
-    machine.earlyOutput = "early\n";
+    const { socketPath, computer } = await serve({ "/usr/bin/early": (p) => { p.write("stdout", "late\n"); p.end(0); } });
+    computer.earlyOutput = "early\n";
     expect(streams(await run(socketPath, ["early"]).done).stdout).toBe("early\nlate\n");
   });
 
@@ -275,7 +275,7 @@ describe("guest exec daemon", () => {
   });
 
   it("delivers a relayed signal and reports a death by it as a signal", async () => {
-    const { socketPath, machine } = await serve({
+    const { socketPath, computer } = await serve({
       "/usr/bin/sleep": (p) => { p.onSignal = (signal) => p.end(128 + signal); },
       "/usr/bin/trap": (p) => { p.onSignal = () => p.end(1); },
       "/usr/bin/exit130": (p) => p.end(130),
@@ -292,7 +292,7 @@ describe("guest exec daemon", () => {
 
     // A status above 128 is a signal death only for a signal that was sent.
     expect(streams(await run(socketPath, ["exit130"]).done).exit).toEqual({ status: 130, signal: 0 });
-    expect([...machine.processes.values()].map((p) => p.signals)).toEqual([[15], [2], []]);
+    expect([...computer.processes.values()].map((p) => p.signals)).toEqual([[15], [2], []]);
   });
 
   it("reports a program that cannot start", async () => {
@@ -303,26 +303,26 @@ describe("guest exec daemon", () => {
   });
 
   it("kills the program when its shim goes away", async () => {
-    const { socketPath, machine } = await serve({ "/usr/bin/sleep": (p) => { p.onSignal = (s) => p.end(128 + s); } });
+    const { socketPath, computer } = await serve({ "/usr/bin/sleep": (p) => { p.onSignal = (s) => p.end(128 + s); } });
     const job = run(socketPath, ["sleep"]);
     await job.next(FrameKind.STARTED);
     job.socket.destroy();
-    const process = [...machine.processes.values()][0]!;
+    const process = [...computer.processes.values()][0]!;
     expect(await process.exit).toBe(137);
     expect(process.signals).toEqual([9]);
   });
 
   it.each(["a signal", "the end of its shim"])("tells a program that starts late of %s", async (what) => {
-    const { socketPath, machine } = await serve({ "/usr/bin/sleep": () => {}, "/usr/bin/true": (p) => p.end(0) });
+    const { socketPath, computer } = await serve({ "/usr/bin/sleep": () => {}, "/usr/bin/true": (p) => p.end(0) });
     const start = Promise.withResolvers<void>();
-    machine.starts = start.promise;
+    computer.starts = start.promise;
     const job = run(socketPath, ["sleep"]);
-    await vi.waitFor(() => expect(machine.processes.size).toBe(1));
-    const process = [...machine.processes.values()][0]!;
+    await vi.waitFor(() => expect(computer.processes.size).toBe(1));
+    const process = [...computer.processes.values()][0]!;
     if (what === "a signal") job.send(FrameKind.SIGNAL, encodeSignal(15));
     else job.socket.destroy();
     // The daemon served a shim that came after that.
-    machine.starts = undefined;
+    computer.starts = undefined;
     await run(socketPath, ["true"]).done;
     expect(process.signals).toEqual([]);
     start.resolve();

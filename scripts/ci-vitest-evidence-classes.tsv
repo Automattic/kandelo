@@ -72,6 +72,7 @@ host/test/compiler-inputs.test.ts	prepared-product
 host/test/compiler-wrappers.test.ts	prepared-product
 host/test/composer-file.test.ts	prepared-product
 host/test/computer-loses-its-workers.test.ts	prepared-product
+host/test/computer-requests.test.ts	source-only
 host/test/computer-worker.test.ts	source-only
 host/test/concurrent-launch.test.ts	prepared-product
 host/test/connected-names-kernel.test.ts	prepared-product
@@ -105,7 +106,7 @@ host/test/direct-kernel-release.test.ts	source-only
 host/test/direct-shared-memory.test.ts	prepared-product
 host/test/direct-syscall-glue.test.ts	prepared-product
 host/test/directory-mutation.test.ts	prepared-product
-host/test/disk-machine.test.ts	source-only
+host/test/disk-computer.test.ts	source-only
 host/test/dlopen-e2e.test.ts	prepared-product
 host/test/dlopen-host-imports.test.ts	prepared-product
 host/test/dlopen-loader-v2.test.ts	prepared-product
@@ -344,7 +345,6 @@ host/test/login.test.ts	prepared-product
 host/test/long-timeout.test.ts	source-only
 host/test/love-audio.test.ts	prepared-product
 host/test/lseek-invalid-guest.test.ts	prepared-product
-host/test/machine-requests.test.ts	source-only
 host/test/main-envp.test.ts	prepared-product
 host/test/main-worker-absence.test.ts	prepared-product
 host/test/main-worker-fence-identity.test.ts	source-only
@@ -823,6 +823,8 @@ tests/package-system/wasm-artifact-guards.test.ts	prepared-product
 web-libs/kandelo-session/test/boot-descriptor.test.ts	source-only
 web-libs/kandelo-session/test/boot-inputs.test.ts	source-only
 web-libs/kandelo-session/test/browser-setup-diagnosis.test.ts	source-only
+web-libs/kandelo-session/test/computer-display.test.ts	source-only
+web-libs/kandelo-session/test/computer-progress.test.ts	source-only
 web-libs/kandelo-session/test/demo-config.test.ts	prepared-product
 web-libs/kandelo-session/test/demo-dock-action.test.ts	source-only
 web-libs/kandelo-session/test/deployment-scope.test.ts	source-only
@@ -835,8 +837,6 @@ web-libs/kandelo-session/test/init-boot-identity.test.ts	source-only
 web-libs/kandelo-session/test/kandelo-session.test.ts	source-only
 web-libs/kandelo-session/test/kms-pointer.test.ts	source-only
 web-libs/kandelo-session/test/lazy-download.test.ts	source-only
-web-libs/kandelo-session/test/machine-display.test.ts	source-only
-web-libs/kandelo-session/test/machine-progress.test.ts	source-only
 web-libs/kandelo-session/test/package-sessions.test.ts	source-only
 web-libs/kandelo-session/test/peer-connection.test.ts	source-only
 web-libs/kandelo-session/test/sized-download.test.ts	source-only

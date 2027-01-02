@@ -61,7 +61,7 @@ import { encodeComputerStart } from "./computer-start";
 import { RootFiles } from "../vfs/root-files";
 import type { SavedComputerOptions } from "../vfs/saved-computer";
 import {
-  isAbsent, MACHINE_REQUEST, MachineRequestError, readFileAnswer,
+  isAbsent, COMPUTER_REQUEST, ComputerRequestError, readFileAnswer,
 } from "../shared/request-record";
 
 import { LongTimeouts } from "./long-timeout";
@@ -617,7 +617,7 @@ export class KernelDriver {
    * deadline (`kernel_wait_next_timeout_ns`), and when it is due. */
   #kernelWaitTimer: ReturnType<typeof setTimeout> | undefined;
   #kernelWaitDueAt = 0;
-  /** The host's requests to servers in the machine, by the kernel's number. */
+  /** The host's requests to servers in the computer, by the kernel's number. */
   readonly #httpRequests = new Map<number, {
     port: number;
     hostname: string | undefined;
@@ -1039,7 +1039,7 @@ export class KernelDriver {
     memory: (resource) => getKernelInstanceRuntimeAccess(this.#kernel).groupMemory(resource),
   });
 
-  /** The requests of the machine's owner. */
+  /** The requests of the computer's owner. */
   readonly requests = new OwnerRequests(this.#entries, () => this.#kernel.hostFiles);
 
   /** What `/` is made of. */
@@ -1052,13 +1052,13 @@ export class KernelDriver {
     report: (message) => this.callbacks.onHostDiagnostic?.({ pid: 0, source: "Persistent rootfs", message }),
   });
 
-  /** Read a file of the machine for this Worker, or null if there is none. */
+  /** Read a file of the computer for this Worker, or null if there is none. */
   async #readWholeFile(path: string): Promise<Uint8Array<ArrayBuffer> | null> {
     try {
       return readFileAnswer(await this.requests.ask(
-        MACHINE_REQUEST.readFile, path, [0, MAX_REPORTABLE_TRANSFER_BYTES, 1])).data;
+        COMPUTER_REQUEST.readFile, path, [0, MAX_REPORTABLE_TRANSFER_BYTES, 1])).data;
     } catch (error) {
-      if (isAbsent(error) || (error instanceof MachineRequestError && error.errno === ERRNO.EISDIR)) return null;
+      if (isAbsent(error) || (error instanceof ComputerRequestError && error.errno === ERRNO.EISDIR)) return null;
       throw error;
     }
   }
@@ -1229,8 +1229,8 @@ export class KernelDriver {
     await this.#startComputer(savedComputer, contract);
 
     if (this.io.network) this.io.network.changed = (handle) => this.#networkChanged(handle);
-    // WHY only on request: a machine is sandboxed. A program that listens
-    // must not open a port of this computer to its network.
+    // WHY only on request: a computer is sandboxed. A program that listens
+    // must not open a port of the host system to its network.
     if (this.config.publishTcpListeners) {
       try {
         const net = await import("net");
@@ -1355,7 +1355,7 @@ export class KernelDriver {
     return coming;
   }
 
-  /** A display machine's presenter draws at the display's size (Task 8b):
+  /** A display computer's presenter draws at the display's size (Task 8b):
    * the same size the connector's mode follows, clamped as it is. */
   /** The presenter's stats slots (0-4 and 7) for a frame the GPU worker
    * drew and `KgpuHost` relayed (Task 8b): frames presented, the time of
@@ -2480,9 +2480,9 @@ export class KernelDriver {
     this.#notifyHostProcessCrashedWithinKernelEntry(channel.pid, "protocolFailure", entry);
   }
 
-  /** The machine ends: every thread is to leave its program. */
+  /** The computer ends: every thread is to leave its program. */
   beginKernelTeardown(): Promise<void> {
-    return this.#letThreadsLeave("the machine", () => [...this.processes.values()]);
+    return this.#letThreadsLeave("the computer", () => [...this.processes.values()]);
   }
 
   /**
@@ -2692,7 +2692,7 @@ export class KernelDriver {
   }
 
   /** Bind the build of `target` that can run in a memory group, if the
-   * machine has one. */
+   * computer has one. */
   async bindMemoryGroupProgram(pid: number, request: number, target: number): Promise<void> {
     const { buffer } = await copyPreparedExecTarget(this, pid, target);
     await this.#prepareMemoryGroupProgram(pid, request, target, buffer);
@@ -3136,7 +3136,7 @@ export class KernelDriver {
             });
             return undefined;
           });
-        } else if (kind === kinds.machineRequest) {
+        } else if (kind === kinds.computerRequest) {
           entry.deferProtocolEffect(() => { this.requests.progress(id); return undefined; });
         } else if (kind === kinds.session) {
           const session = this.#sessionSnapshotWithinKernelEntry(entry);
@@ -3226,7 +3226,7 @@ export class KernelDriver {
         "PCM transport",
       );
       // WHY: SharedArrayBuffer cannot lend a bounded subrange. The trusted
-      // machine-level audio driver receives the backing plus checked offsets;
+      // computer-level audio driver receives the backing plus checked offsets;
       // its protocol exposes only this validated control-and-ring window.
       const candidate = Object.freeze({
         buffer: memory.buffer as unknown as SharedArrayBuffer,
@@ -3287,7 +3287,7 @@ export class KernelDriver {
     return facts;
   }
 
-  /** Reap the processes of a job of the machine's owner, once all have ended and
+  /** Reap the processes of a job of the computer's owner, once all have ended and
    * none has a parent outside of it. */
   reapOwnedJobExitedProcesses(family: ReadonlySet<number>): void {
     const pids = new Uint8Array(Uint32Array.from(family).buffer);
@@ -3308,7 +3308,7 @@ export class KernelDriver {
   }
 
   /**
-   * Tell the kernel what the host saw of the machine's programs, as encoded
+   * Tell the kernel what the host saw of the computer's programs, as encoded
    * facts, and hand `perform` the effects it answers with
    * (`shared::program_control`; `kernel/program-driver.ts` is the only caller).
    *
@@ -3397,7 +3397,7 @@ export class KernelDriver {
   // External HTTP request bridge (host → in-kernel server, no real TCP)
   // ---------------------------------------------------------------------------
 
-  /** The machine's network session (`crates/runtime-core/src/session`). */
+  /** The computer's network session (`crates/runtime-core/src/session`). */
   readonly sessionLinks = new SessionLinks(this);
 
   /** Change the session, or only look at it, when the kernel is free. */
@@ -3480,7 +3480,7 @@ export class KernelDriver {
   }
 
   /**
-   * Send an HTTP request to a server in the machine, or on another one of its
+   * Send an HTTP request to a server in the computer, or on another one of its
    * session (`opts.hostname`), and resolve with its response. The kernel is the server's client (`kernel_host_request_*`):
    * here the request goes to it in pieces, and the response comes back so.
    */
@@ -3660,7 +3660,7 @@ export class KernelDriver {
   }
 
   /**
-   * Give the kernel a UDP datagram from outside the machine. The kernel finds
+   * Give the kernel a UDP datagram from outside the computer. The kernel finds
    * the sockets that it is for.
    */
   private injectUdpDatagram(datagram: UdpDatagram): number {

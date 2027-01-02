@@ -6,14 +6,14 @@ import {
 
 const PAGE = "https://kandelo.dev/kandelo/#k1=some-secret-boot-descriptor";
 
-/** A machine whose HTTP bridge forwards port 8080 to /kandelo/computer/muscat/. */
+/** A computer whose HTTP bridge forwards port 8080 to /kandelo/computer/muscat/. */
 const bridged: TerminalLinkContext = {
   pageUrl: PAGE,
-  machine: { url: "/kandelo/computer/muscat/", port: 8080 },
+  computer: { url: "/kandelo/computer/muscat/", port: 8080 },
 };
 
 /** The same page with no HTTP bridge running. */
-const unbridged: TerminalLinkContext = { pageUrl: PAGE, machine: null };
+const unbridged: TerminalLinkContext = { pageUrl: PAGE, computer: null };
 
 describe("classifyTerminalLink", () => {
   describe("third-party links", () => {
@@ -46,17 +46,17 @@ describe("classifyTerminalLink", () => {
   describe("the hosting site", () => {
     it("sends a referrer to a same-origin URL", () => {
       expect(classifyTerminalLink("https://kandelo.dev/gallery", bridged)).toEqual({
-        kind: "machine",
+        kind: "computer",
         href: "https://kandelo.dev/gallery",
         sendReferrer: true,
       });
     });
   });
 
-  describe("loopback URLs printed inside the machine", () => {
-    it("rewrites the bridged port onto the machine's web surface", () => {
+  describe("loopback URLs printed inside the computer", () => {
+    it("rewrites the bridged port onto the computer's web surface", () => {
       expect(classifyTerminalLink("http://localhost:8080/wp-admin/", bridged)).toEqual({
-        kind: "machine",
+        kind: "computer",
         href: "https://kandelo.dev/kandelo/computer/muscat/wp-admin/",
         sendReferrer: true,
       });
@@ -65,7 +65,7 @@ describe("classifyTerminalLink", () => {
     it("preserves query and fragment through the rewrite", () => {
       const target = classifyTerminalLink("http://127.0.0.1:8080/x?a=1&b=2#frag", bridged);
       expect(target).toEqual({
-        kind: "machine",
+        kind: "computer",
         href: "https://kandelo.dev/kandelo/computer/muscat/x?a=1&b=2#frag",
         sendReferrer: true,
       });
@@ -79,17 +79,17 @@ describe("classifyTerminalLink", () => {
       "http://[::1]:8080/",
       "http://[::]:8080/",
       "http://LOCALHOST:8080/",
-    ])("recognizes %s as the machine", (raw) => {
-      expect(classifyTerminalLink(raw, bridged)).toMatchObject({ kind: "machine" });
+    ])("recognizes %s as the computer", (raw) => {
+      expect(classifyTerminalLink(raw, bridged)).toMatchObject({ kind: "computer" });
     });
 
     it("uses the scheme default port when none is written", () => {
       const onPort80: TerminalLinkContext = {
         pageUrl: PAGE,
-        machine: { url: "/kandelo/computer/muscat/", port: 80 },
+        computer: { url: "/kandelo/computer/muscat/", port: 80 },
       };
       expect(classifyTerminalLink("http://localhost/", onPort80)).toMatchObject({
-        kind: "machine",
+        kind: "computer",
         href: "https://kandelo.dev/kandelo/computer/muscat/",
       });
     });
@@ -114,7 +114,7 @@ describe("classifyTerminalLink", () => {
       // /kandelo/computer/muscat/etc/passwd rather than escaping the app prefix.
       const target = classifyTerminalLink("http://localhost:8080/../../etc/passwd", bridged);
       expect(target).toEqual({
-        kind: "machine",
+        kind: "computer",
         href: "https://kandelo.dev/kandelo/computer/muscat/etc/passwd",
         sendReferrer: true,
       });
@@ -123,7 +123,7 @@ describe("classifyTerminalLink", () => {
     it("accepts a surface URL written without a trailing slash", () => {
       const target = classifyTerminalLink("http://localhost:8080/a", {
         pageUrl: PAGE,
-        machine: { url: "/kandelo/computer/muscat", port: 8080 },
+        computer: { url: "/kandelo/computer/muscat", port: 8080 },
       });
       expect(target).toMatchObject({ href: "https://kandelo.dev/kandelo/computer/muscat/a" });
     });
@@ -131,7 +131,7 @@ describe("classifyTerminalLink", () => {
     it("accepts an absolute surface URL", () => {
       const target = classifyTerminalLink("http://localhost:8080/a", {
         pageUrl: PAGE,
-        machine: { url: "https://kandelo.dev/kandelo/computer/muscat/", port: 8080 },
+        computer: { url: "https://kandelo.dev/kandelo/computer/muscat/", port: 8080 },
       });
       expect(target).toMatchObject({ href: "https://kandelo.dev/kandelo/computer/muscat/a" });
     });

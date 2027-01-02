@@ -11,7 +11,7 @@ import {
 } from "../../../host/test/continuation-library-fixture";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
 import { groupedProgram, groupedProgramFiles } from "../../../host/test/support/grouped-program-files";
-import { buildImage } from "../../../host/test/support/shared-library-machine";
+import { buildImage } from "../../../host/test/support/shared-library-computer";
 
 // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
 // In WebKit a Worker ends only once each of its Wasm instances was collected.
@@ -87,20 +87,20 @@ test.afterAll(() => { for (const cleanup of cleanups.reverse()) cleanup(); });
 
 type Host = typeof import("../../../host/src/owner/browser/computer");
 /** `boot` leaves these in the page. */
-type MachineWindow = Window & { machine: InstanceType<Host["BrowserComputer"]>; internals: Host["internals"]; output: string };
+type ComputerWindow = Window & { computer: InstanceType<Host["BrowserComputer"]>; internals: Host["internals"]; output: string };
 
-/** Start a machine that keeps running between the calls of a test. */
+/** Start a computer that keeps running between the calls of a test. */
 async function boot(page: Page): Promise<void> {
   await page.goto(`/@fs${directory}/index.html`);
   await page.evaluate(async ({ root, directory }) => {
     const { BrowserComputer, internals } = await import(`/@fs${root}/host/src/owner/browser/computer.ts`);
     const [kernelWasm, vfsImage] = await Promise.all(["kernel.wasm", "disk.image"]
       .map((name) => fetch(`/@fs${directory}/${name}`).then((response) => response.arrayBuffer())));
-    const page = window as unknown as MachineWindow;
+    const page = window as unknown as ComputerWindow;
     Object.assign(page, { output: "", internals });
     const append = (bytes: Uint8Array) => { page.output += new TextDecoder().decode(bytes); };
-    page.machine = new BrowserComputer({ onStdout: (_pid: number, data: Uint8Array) => append(data), onStderr: (_pid: number, data: Uint8Array) => append(data) });
-    await internals(page.machine).start({ from: vfsImage, kernel: kernelWasm, transferImage: true });
+    page.computer = new BrowserComputer({ onStdout: (_pid: number, data: Uint8Array) => append(data), onStderr: (_pid: number, data: Uint8Array) => append(data) });
+    await internals(page.computer).start({ from: vfsImage, kernel: kernelWasm, transferImage: true });
   }, { root, directory });
 }
 
@@ -117,16 +117,16 @@ for (const [kind, runs] of Object.entries(KINDS)) {
     await boot(page);
     for (const { path, argv, grouped, prints } of runs) {
       const result = await page.evaluate(async ({ path, argv, grouped }) => {
-        const page = window as unknown as MachineWindow;
+        const page = window as unknown as ComputerWindow;
         page.output = "";
-        const { exit } = await page.internals(page.machine).spawn(path, argv, grouped
+        const { exit } = await page.internals(page.computer).spawn(path, argv, grouped
           ? { memoryGroup: { create: { name: "test", memoryBytes: 4096 * 65536 }, joinExisting: true } } : {});
         return { status: await exit, output: page.output };
       }, { path, argv, grouped });
       expect(result, argv.join(" ")).toMatchObject({ status: 0, output: expect.stringContaining(prints) });
       await everyWorkerEnded(page, argv.join(" "));
     }
-    await page.evaluate(() => (window as unknown as MachineWindow).machine.destroy());
+    await page.evaluate(() => (window as unknown as ComputerWindow).computer.destroy());
   });
 }
 
@@ -134,16 +134,16 @@ test("the Workers of a program that the host ends while it sleeps end", async ({
   test.setTimeout(120_000);
   await boot(page);
   const held = await page.evaluate(async (lock) => {
-    const page = window as unknown as MachineWindow;
-    const { pid } = await page.machine.spawn("/bin/sleeper", ["sleeper", "threads"]);
+    const page = window as unknown as ComputerWindow;
+    const { pid } = await page.computer.spawn("/bin/sleeper", ["sleeper", "threads"]);
     while (!page.output.includes("asleep")) await new Promise((resolve) => setTimeout(resolve, 5));
     const held = ((await navigator.locks.query()).held ?? []).filter(({ name }) => name === lock).length;
-    await page.internals(page.machine).terminateProcess(pid);
+    await page.internals(page.computer).terminateProcess(pid);
     return held;
   }, WORKER_EXISTS_LOCK);
   // The main thread and eight others. This also shows that the wait below, and
   // the one of the other tests, waits for something.
   expect(held).toBe(9);
   await everyWorkerEnded(page, "the sleeping program");
-  await page.evaluate(() => (window as unknown as MachineWindow).machine.destroy());
+  await page.evaluate(() => (window as unknown as ComputerWindow).computer.destroy());
 });

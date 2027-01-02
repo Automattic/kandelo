@@ -1,5 +1,5 @@
 /**
- * The display end of a kgpu display machine (Rust GPU slice 5 Task 8b,
+ * The display end of a kgpu display computer (Rust GPU slice 5 Task 8b,
  * ruling G2): the embedder's canvas shows the frames the GPU worker's
  * presenter draws.
  *

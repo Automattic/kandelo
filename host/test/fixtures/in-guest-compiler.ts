@@ -76,7 +76,7 @@ int main(void) {
   },
   {
     // The linker itself runs in WebAssembly here, where a division by zero
-    // that an arm64 machine lets pass stops the program.
+    // that an arm64 computer lets pass stops the program.
     name: "shared-library",
     compiler: "cc",
     extension: "c",

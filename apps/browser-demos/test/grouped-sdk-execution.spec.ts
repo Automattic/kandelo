@@ -1,4 +1,4 @@
-// The programs of host/test/support/grouped-programs.ts on a browser machine.
+// The programs of host/test/support/grouped-programs.ts on a browser computer.
 // Node runs them in host/test/grouped-sdk-execution.test.ts.
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -25,8 +25,8 @@ test.afterAll(() => {
   if (directory) rmSync(directory, { recursive: true, force: true });
 });
 
-/** Run `program` `times` times on one machine. After each run, what is left of
- * its memory group. Or, if `endsAtOnce`, whether the machine then ended by
+/** Run `program` `times` times on one computer. After each run, what is left of
+ * its memory group. Or, if `endsAtOnce`, whether the computer then ended by
  * itself. If `alone`, the program does not run in a group. */
 async function run(
   page: Page, program: GroupedProgram, times: number, { holds = false, endsAtOnce = false, alone = false } = {},

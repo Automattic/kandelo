@@ -11,7 +11,7 @@ import { guestBuildPlan } from "./support/guest-build-plan";
 // A native build inside Kandelo, with the shape of NetHack's: make builds a
 // helper, runs it to generate a header, then compiles and links the program
 // against it, with two jobs. The helper reports sizeof(long), which is 4 on
-// the wasm32 target and 8 on every machine that cross-compiles Kandelo
+// the wasm32 target and 8 on every computer that cross-compiles Kandelo
 // packages, so the generated header proves where the helper ran.
 const here = dirname(fileURLToPath(import.meta.url));
 const fixture = join(here, "fixtures/guest-build/gen-header");
@@ -34,7 +34,7 @@ async function buildFixture(): Promise<{ dir: string; exitCode: number; log: str
     image: new Uint8Array(readFileSync(imagePath!)),
     plan: guestBuildPlan({
       workspace: dir,
-      // The program runs in the same machine session it was linked in: the
+      // The program runs in the same computer session it was linked in: the
       // execute bit wasm-ld sets lives in the guest's view of the mount, and
       // the host stores guest-created files as 0600.
       argv: ["/bin/sh", "-c", "make -j2 CC=cc && ./hello.wasm > run.txt"],

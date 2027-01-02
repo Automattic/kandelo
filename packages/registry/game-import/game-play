@@ -11,7 +11,7 @@ Find the games in a directory or ZIP, and start one with its player.
 game-play inspects a game's files without running them and finds what can
 play them: DOS programs, for dos-play(1); NES, SNES, Mega Drive, Master
 System and Game Gear ROMs, for retro-run(1); and games ScummVM detects, for
-scummvm(1). Only players installed on the machine are offered.
+scummvm(1). Only players installed on the computer are offered.
 
 A DIRECTORY is inspected in place. A FILE, such as a ZIP or a single game
 file, is copied into a new import directory under
@@ -28,9 +28,9 @@ When exactly one game is found, it is started, unless it is a DOS program
 whose kind is uncertain: a .COM or .BAT file, or an LE/LX program without a
 known DOS extender. Otherwise game-play lists what it found and starts the
 one whose number is entered at the terminal; 0 cancels. Choosing needs a
-terminal on standard input. game-play asks the page showing the machine to
+terminal on standard input. game-play asks the page showing the computer to
 open a terminal running the chosen game's command, with
-kandelo-page-terminal(1); when no page takes the request, or the machine
+kandelo-page-terminal(1); when no page takes the request, or the computer
 has no kandelo-page-terminal, it runs the game itself.
 
 The exit status is 1 when the input cannot be imported or inspected, or

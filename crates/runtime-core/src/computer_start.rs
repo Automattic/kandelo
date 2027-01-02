@@ -178,7 +178,7 @@ pub fn start(
         let groups = record.number(wire::GROUPS, "the number of memory groups")?;
         table
             .memory_groups()
-            .configure_machine(record.value(wire::GROUP_BYTES), groups, platform)
+            .configure_computer(record.value(wire::GROUP_BYTES), groups, platform)
             .named("the memory for memory groups")?;
     }
     if record.has(wire::DISPLAY) {
@@ -470,10 +470,10 @@ mod tests {
     #[test]
     fn the_exchange_takes_no_more_than_a_quarter_of_the_kernels_memory() {
         let limit = |more: &[(usize, u64)]| {
-            begin_on(&mut MockHostIO::new(), &record(more), || tmpfs::byte_usage(exchange::MOUNT_PATH)).unwrap().1
+            begin_on(&mut MockHostIO::new(), &record(more), || tmpfs::byte_usage(exchange::MOUNT_PATH).unwrap().1).unwrap().1
         };
-        assert_eq!(limit(&[]), Ok((0, Some(256 << 20))));
-        assert_eq!(limit(&[(wire::KERNEL_PAGES, 2048)]), Ok((0, Some(32 << 20))));
+        assert_eq!(limit(&[]), Some(256 << 20));
+        assert_eq!(limit(&[(wire::KERNEL_PAGES, 2048)]), Some(32 << 20));
     }
 
     #[test]

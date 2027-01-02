@@ -576,7 +576,7 @@ pub(super) fn is_closed(pid: u32, channel: u64) -> bool {
     read_u32(pid, channel, STATUS_OFFSET) == Some(ChannelStatus::Teardown as u32)
 }
 
-/// Whether the host ends `pid`, alone or with the machine, although its program
+/// Whether the host ends `pid`, alone or with the computer, although its program
 /// would go on.
 fn leaves(pid: u32) -> bool {
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };

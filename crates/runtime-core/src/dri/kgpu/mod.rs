@@ -56,7 +56,7 @@
 //!
 //! # BOs (ruling G9)
 //!
-//! On a kgpu display machine (`display_attached`) a GPU BO is device
+//! On a kgpu display computer (`display_attached`) a GPU BO is device
 //! storage the executor holds. The device keeps the live ones (`bos`), so
 //! a replacement executor is given each again (`restart_replay`); queues
 //! `BoCreate` and `BoDestroy` as the DRM ioctls and the BO registry note
@@ -66,7 +66,7 @@
 //!
 //! # Display (slice 5 Task 8a)
 //!
-//! On a kgpu display machine the KMS commit engine's effects are display
+//! On a kgpu display computer the KMS commit engine's effects are display
 //! records (`DisplayOp`) in this device's outbox, never the `host_kms_*`
 //! imports. The engine notes each (`note_display`) with the next display
 //! sequence, from 1, and the device queues it at its next entry, after
@@ -413,7 +413,7 @@ impl KgpuDevice {
     }
 
     /// A GPU worker's executor is running, with or without a renderer (a
-    /// display machine on a host with no WebGL 2 runs one for display,
+    /// display computer on a host with no WebGL 2 runs one for display,
     /// ruling G13): after a reset it first gets the device state
     /// (`restart_replay`).
     pub fn executor_ready(&mut self) {
@@ -513,7 +513,7 @@ impl KgpuDevice {
     /// counter and `WAIT_VBLANK` run only then, or while a commit is
     /// pending, which only a vblank completes. The executor's clock runs
     /// while it is told so or a record waits to be applied, so a display
-    /// machine whose CRTC is dark (a GL-only program) pays no executor
+    /// computer whose CRTC is dark (a GL-only program) pays no executor
     /// call, doorbell or kernel entry per frame.
     fn note_clock(&mut self) {
         if self.replay_pending {
@@ -773,7 +773,7 @@ impl KgpuDevice {
     ///   dropped and unpinned, and any later completion for the context is
     ///   ignored. Work retired before the loss still answers success.
     /// - `ContextReady` acknowledges a create and changes nothing (R4).
-    /// - `Vblank` (a display machine's, slice 5 Task 8a) releases what the
+    /// - `Vblank` (a display computer's, slice 5 Task 8a) releases what the
     ///   display records it reports applied replaced, and is kept for the
     ///   process table to latch the pending commit (`vblanks`). One for
     ///   another CRTC, or claiming a record never queued or not drained
@@ -969,7 +969,7 @@ impl KgpuDevice {
                     || self.queue.holds_display_through(record.seqno))
             {
                 // A vblank answers display records: only a display
-                // machine sends them, on its one CRTC, and the executor
+                // computer sends them, on its one CRTC, and the executor
                 // can report applied only records it was given.
                 return Err(Errno::EINVAL);
             }
@@ -1172,7 +1172,7 @@ impl KgpuDevice {
             return Err(Errno::EINVAL);
         }
         if !self.renderer_available {
-            // While a restart is scheduled the machine has a renderer that
+            // While a restart is scheduled the computer has a renderer that
             // is coming back: the create waits for the replacement executor
             // (EAGAIN; a signal ends it with EINTR),
             // as context creation waits out a recoverable Linux GPU reset.
@@ -1792,7 +1792,7 @@ fn take_bo_holds(entries: &[Entry]) -> Result<Vec<BoId>, Errno> {
 }
 
 /// State the device shares with code that has no process table in hand:
-/// whether this is a kgpu display machine (ruling G1), the BO changes the
+/// whether this has a kgpu display (ruling G1), the BO changes the
 /// DRM ioctls and the BO registry note for the device's next entry, and
 /// which processes have had the old-stack GL refusal or the ordinary dumb
 /// buffer refusal reported.
@@ -1851,7 +1851,7 @@ fn with_shared<R>(f: impl FnOnce(&mut Shared) -> R) -> R {
     f(unsafe { &mut *SHARED.0.get() })
 }
 
-/// Whether this is a kgpu display machine (ruling G1,
+/// Whether this has a kgpu display (ruling G1,
 /// `kernel_start`): GPU BOs are kgpu BOs; without one a GPU BO
 /// is `ENODEV`.
 pub fn display_attached() -> bool {
@@ -1956,7 +1956,7 @@ fn set_display_buffer(op: &mut abi::DisplayOp, buffer: u32) {
     }
 }
 
-/// A kgpu BO was allocated (`WPK_CREATE_GPU_BO` on a display machine); the
+/// A kgpu BO was allocated (`WPK_CREATE_GPU_BO` on a display computer); the
 /// device asks the executor for its storage at its next entry.
 pub(crate) fn note_bo_created(bo: BoId, width: u32, height: u32, fourcc: u32) -> Result<(), Errno> {
     with_shared(|shared| {
@@ -1997,11 +1997,11 @@ pub(crate) fn note_old_gl_refused(pid: u32) -> bool {
 }
 
 /// The answer to a dumb buffer asked of a process outside a memory group
-/// on a kgpu display machine (slice 7 Task 3, Gate 7 ruling): `EOPNOTSUPP`,
+/// on a kgpu display computer (slice 7 Task 3, Gate 7 ruling): `EOPNOTSUPP`,
 /// with one named diagnostic per process that says how to start the
 /// program grouped, as the driver's `eglInitialize` refusal does.
 ///
-/// WHY refuse rather than serve: on a display machine the GPU worker scans
+/// WHY refuse rather than serve: on a display computer the GPU worker scans
 /// a CPU BO out of its memory-group storage, the only storage it can reach.
 /// An ordinary process's dumb buffer has none, so every frame it drew would
 /// scan out black while its commits succeeded. `MODE_CREATE_DUMB` decides,
@@ -2046,7 +2046,7 @@ pub(crate) fn refuse_ordinary_dumb(host: &mut dyn HostIO, pid: u32) -> Errno {
             host,
             crate::kmsg::KlogSite::HostCapabilityUnavailable,
             format_args!(
-                "kandelo: a dumb buffer on a kgpu display machine needs a process in the GPU's memory group (pid {pid}); \
+                "kandelo: a dumb buffer on a kgpu display computer needs a process in the GPU's memory group (pid {pid}); \
                  start the program from the dock, with `kandelo-page-terminal --display=kms COMMAND`, \
                  or with `kandelo-memgroup` in the group that has the GPU"
             ),
@@ -2055,7 +2055,7 @@ pub(crate) fn refuse_ordinary_dumb(host: &mut dyn HostIO, pid: u32) -> Errno {
     Errno::EOPNOTSUPP
 }
 
-/// Tests: this thread is a kgpu display machine until the guard drops.
+/// Tests: this thread has a kgpu display until the guard drops.
 #[cfg(test)]
 pub(crate) struct DisplayGuard;
 
@@ -2367,7 +2367,7 @@ impl ProcessTable {
         self.kgpu_kick_for_orders(host);
     }
 
-    /// What the host can run for this display machine
+    /// What the host can run for this display computer
     /// (`KgpuDevice::attach`). The host says it once, before any process can
     /// make a GPU BO or a GL context.
     pub fn kgpu_attach(&mut self, runs: bool, renders: bool) {
@@ -2468,7 +2468,7 @@ impl ProcessTable {
     /// completes. A blocking atomic commit does not complete: it parks its
     /// caller (EAGAIN, `atomic::CommitWait`) until the vblank that
     /// completes its flip, and the host runs no drain for a parked call.
-    /// On a display machine that vblank is the GPU worker's, and the GPU
+    /// On a display computer that vblank is the GPU worker's, and the GPU
     /// worker starts on the first kick. A program whose only GPU work is
     /// its KMS commits (wlroots' pixman renderer lights the CRTC with a
     /// blocking modeset of a dumb buffer) would then wait for a vblank
@@ -2538,7 +2538,7 @@ impl ProcessTable {
         }
     }
 
-    /// Whether this is a kgpu display machine (ruling G1).
+    /// Whether this has a kgpu display (ruling G1).
     pub fn kgpu_display_attached(&self) -> bool {
         display_attached()
     }
@@ -3913,7 +3913,7 @@ mod tests {
     fn create_during_a_restart_waits_for_the_new_executor() {
         // Slice 7 Task 3 (the reset spec's black desktop): wlroots makes its
         // new renderer at once when it reads the reset, which can be inside
-        // the restart window. ENODEV there said the machine has no renderer,
+        // the restart window. ENODEV there said the computer has no renderer,
         // so Sway's re-creation failed for good ("Unable to create
         // renderer") and the desktop stayed black. A create while the
         // kernel has scheduled a restart parks (EAGAIN, retried by the host)
@@ -3995,7 +3995,7 @@ mod tests {
         }
         assert_eq!(device.reset(groups, 302 * SECOND), -1);
 
-        // A reset with no group at all (a display machine before its first
+        // A reset with no group at all (a display computer before its first
         // GPU group) waits for one too, and is not counted.
         let mut table = ProcessTable::new();
         assert_eq!(table.kgpu_reset(0), RESTART_AWAITS_BACKING);

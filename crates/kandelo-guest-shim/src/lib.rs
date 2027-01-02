@@ -2,9 +2,9 @@
 //! directly.
 //!
 //! The CI base image (images/ci-base/) presents a Linux container as a
-//! Kandelo machine: every program in `/bin`, `/sbin`, `/usr/bin` and
+//! Kandelo computer: every program in `/bin`, `/sbin`, `/usr/bin` and
 //! `/usr/sbin` is this shim, and the shim runs the guest program of the same
-//! path in a long-lived daemon that holds one Kandelo machine
+//! path in a long-lived daemon that holds one Kandelo computer
 //! (`host/src/owner/node/guest-exec-daemon.ts`). See
 //! docs/plans/2026-12-10-kandelo-ci-container-design.md.
 //!

@@ -4,7 +4,7 @@
 # config file ($HOME/.fdoom.tar/default.cfg, read at startup and saved again
 # when Doom quits; fbdoom's 0009 patch restores both) and has no system-wide
 # one. As a distribution's skeleton files would, the wrapper writes
-# this machine's defaults into a missing config on first launch:
+# this computer's defaults into a missing config on first launch:
 #
 # - screenblocks 10: the full-width view with the status bar. Doom's own
 #   default, 9, insets the view inside a tiled border; 11 hides the status
@@ -12,16 +12,16 @@
 #   is saved like any other setting.
 #
 # Keys missing from the file keep Doom's defaults, and an existing config is
-# never touched. exec keeps the process the display's owner, so the machine's
+# never touched. exec keeps the process the display's owner, so the computer's
 # dock and "Load WAD" signal Doom itself.
 case "${1:-}" in
     --help)
         cat <<'EOF'
 Usage: fbdoom [DOOM-OPTION]...
 
-Run fbDOOM, the DOOM engine, on the machine's display.
+Run fbDOOM, the DOOM engine, on the computer's display.
 
-On first launch, write this machine's default settings to a missing
+On first launch, write this computer's default settings to a missing
 $HOME/.fdoom.tar/default.cfg: screenblocks 10, the full-width view with the
 status bar. An existing config is never changed. Every argument is passed
 to the engine, /usr/libexec/fbdoom, which takes DOOM's own options, such as

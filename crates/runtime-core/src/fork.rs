@@ -62,7 +62,7 @@ const EXEC_MAGIC: u32 = 0x45584543; // "EXEC"
 // v19 retains the KMS cursor BO across exec; fork children own no cursor.
 // v21 combines the graphics state above with the image executable
 // (`Process::exe`) inherited as an OFD; both branches independently used v20.
-// v22 carries each socket's machine-wide endpoint identity and the identity
+// v22 carries each socket's computer-wide endpoint identity and the identity
 // plus owner of an AF_UNIX datagram association, so a child inherits a peer in
 // another process as that exact endpoint instead of re-reading `peer_idx` as a
 // slot in its own socket table, and an `exec` round trip does not silently
@@ -820,7 +820,7 @@ fn write_dri_state(
 /// Serialise the evdev sidecar across a fork/exec. The ring contents and
 /// dropped latch are captured as a point-in-time snapshot so a standalone
 /// deserialize (no live parent to relink from) still reconstructs a usable
-/// ring. For a same-machine fork the child's ring is immediately re-shared
+/// ring. For a same-computer fork the child's ring is immediately re-shared
 /// with the parent's live handle by
 /// [`crate::ofd::OfdTable::link_shared_states_from`] — the snapshot is
 /// then discarded, exactly as the serialized file offset is. Linux backs
@@ -1867,7 +1867,7 @@ fn deserialize_fork_state_into(buf: &[u8], child: &mut Process) -> Result<(), Er
     child.posix_timers.clear();
     child.fork_pipe_replay = IoBuffer::new();
     child.has_exec = false;
-    // Framebuffer ownership is not inherited. The same-machine ProcessTable
+    // Framebuffer ownership is not inherited. The same-computer ProcessTable
     // installs retained CPU DRI mappings from its live parent after parsing;
     // serialized bytes alone cannot mint those backing references.
     child.fb_binding = None;

@@ -7,7 +7,7 @@ import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
 // The browser's side of "requests to a server that answers many" in
 // host/test/in-kernel-http.test.ts.
-test("a page's requests to a server in the machine arrive whole", async ({ page, baseURL }) => {
+test("a page's requests to a server in the computer arrive whole", async ({ page, baseURL }) => {
   test.setTimeout(300_000);
   const compiled = compileSdkFixture(new URL("../../../host/test/fixtures/http-echo-server.c", import.meta.url));
   try {

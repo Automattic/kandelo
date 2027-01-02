@@ -70,7 +70,7 @@ const importNames = (bytes: Uint8Array) =>
 
 /** Run the linked program grouped on Node through the real kernel, GPU
  * host and executor; `webgl2` gives the GPU worker the WebGL 2 test double
- * as an embedder would, `null` leaves the machine without a renderer. */
+ * as an embedder would, `null` leaves the computer without a renderer. */
 async function run(renderer: 'webgl2' | 'null', program = '/bin/kgpu-gl-link'): Promise<any> {
   const registration = new URL('../node_modules/tsx/dist/esm/api/index.mjs', import.meta.url).href;
   const entry = new URL('./fixtures/kgpu-host-worker.ts', import.meta.url).href;
@@ -112,7 +112,7 @@ describe('kandelo-gl link', () => {
     // EGL_NOT_INITIALIZED (0x3001) with one diagnostic naming the boundary
     // (Rust GPU slice 6, ruling H2).
     const r = await run('null');
-    expect(r.stderr).toBe('kandelo-gl: eglInitialize: this machine has no GPU renderer (ENODEV)\n');
+    expect(r.stderr).toBe('kandelo-gl: eglInitialize: this computer has no GPU renderer (ENODEV)\n');
     expect(r.code, r.stdout).toBe(0);
     expect(r.stdout).toBe('egl error 0x3000\ninitialize 0 error 0x3001\n');
   }, 240_000);

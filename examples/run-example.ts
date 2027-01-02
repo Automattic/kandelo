@@ -573,10 +573,10 @@ main().catch((e) => {
 });
 
 /**
- * The machine's network, from `KANDELO_RUNNER_NETWORK`. Unset is a
- * loopback-only machine. `offline-egress` is the machine the browser host
+ * The computer's network, from `KANDELO_RUNNER_NETWORK`. Unset is a
+ * loopback-only computer. `offline-egress` is the computer the browser host
  * boots (eth0 behind the internet egress gateway) with nothing behind the
- * gateway, so the conformance runners observe the browser's machine without
+ * gateway, so the conformance runners observe the browser's computer without
  * ever reaching the host's network.
  */
 function runnerNetwork(): "loopback" | "offline-egress" {

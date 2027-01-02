@@ -6,8 +6,7 @@ This document describes the internal architecture of Kandelo. It is written for 
 lessons behind ownership boundaries, host bookkeeping, filesystem migrations
 and validation. This document remains the reference for implemented behavior.
 
-Graphics run on the Rust GPU stack. Every machine is a kgpu display
-machine: GL programs link the Rust EGL and GLES2 driver from the SDK
+Graphics run on the Rust GPU stack. Every computer has a kgpu display: GL programs link the Rust EGL and GLES2 driver from the SDK
 sysroot and submit command streams to the kernel, and a kernel-owned GPU
 worker runs them on WebGL 2 and presents the KMS display
 ([Kernel GPU execution](#kernel-gpu-execution-kgpu)). The Rust GPU switch
@@ -154,7 +153,7 @@ Some of the source files:
 | `runtime-core/src/syscalls.rs` | The system calls |
 | `runtime-core/src/guest_request.rs` | Reads a call's arguments from the program, once, and writes its results back |
 | `runtime-core/src/wait_park.rs`, `wait_queue.rs`, `wait_retry.rs` | Calls that wait: what they wait for, and how they go on |
-| `runtime-core/src/process_table.rs`, `process.rs` | Processes and threads, the machine-wide PID/TID allocator, and the `HostIO` trait |
+| `runtime-core/src/process_table.rs`, `process.rs` | Processes and threads, the computer-wide PID/TID allocator, and the `HostIO` trait |
 | `runtime-core/src/program_control/` | How programs start and end, and which memories they get |
 | `runtime-core/src/fork.rs`, `exec_request.rs`, `spawn.rs` | `fork`, `exec` and `posix_spawn` |
 | `runtime-core/src/libraries.rs` | A process's list of loaded libraries |
@@ -166,7 +165,7 @@ Some of the source files:
 | `runtime-core/src/signal.rs` | Signals: masks, handlers, queues, delivery |
 | `runtime-core/src/pipe.rs`, `socket.rs`, `net_stream.rs` | Pipes, sockets, and connections to the outside |
 | `runtime-core/src/pty.rs`, `terminal.rs` | Terminals |
-| `runtime-core/src/machine_request.rs` | Requests of the machine's owner |
+| `runtime-core/src/computer_request.rs` | Requests of the computer's owner |
 | `kernel/src/wasm_api.rs`, `wasm_api/` | The exports, and the host's imports behind `HostIO` |
 
 Key kernel exports (called by the host):
@@ -292,7 +291,7 @@ so a wasm64 process's pointer above 4 GiB reaches the kernel intact. They are
 how the kernel reads the arguments it dereferences itself (see "Opaque syscall
 records" below). The kernel imports no host primitive that blocks its own
 thread: there is no host sleep, signal-wait, or futex-wait import, because the
-single kernel thread multiplexes every process in the machine and a blocking
+single kernel thread multiplexes every process in the computer and a blocking
 import would stall all of them.
 
 ### 2. Host Runtime (TypeScript)
@@ -302,7 +301,7 @@ import would stall all of them.
 The host runtime does what only the embedding engine and platform can do. It
 compiles and instantiates modules, makes memories and Workers, waits for the
 requests of programs, and gives access to files, network, screen, sound and
-input of the machine it runs on. Rust owns guest state and portable
+input of the host system. Rust owns guest state and portable
 decisions: a host tells the kernel what it saw, and performs what the kernel
 answers. A native engine can run the same kernel; the smoke test of
 `crates/host-native` does so with Wasmtime.
@@ -310,8 +309,8 @@ answers. A native engine can run the same kernel; the smoke test of
 An application talks to a computer through one class: `NodeComputer` on
 Node.js, `BrowserComputer` in a page. Both extend `Computer`, and the
 [porting guide](porting-guide.md) lists all that they offer. Behind each is a
-machine, `NodeMachine` or `BrowserMachine`, with what only this repository uses
-([requests of the machine's owner](#requests-of-the-machines-owner)). It sends
+computer, `NodeComputerInternals` or `BrowserComputerInternals`, with what only this repository uses
+([requests of the computer's owner](#requests-of-the-computers-owner)). It sends
 requests to the kernel Worker and gets its messages. The kernel Worker must be
 a Worker of its own, never the main thread. In it,
 `KernelDriver` keeps the kernel's instance, and lets one caller at a
@@ -320,7 +319,7 @@ time in.
 | Where it runs | File | Purpose |
 |---|---|---|
 | Application | `owner/computer.ts` | What both hosts give an application |
-| | `owner/machine.ts` | The machine behind it, as far as both hosts share it |
+| | `owner/computer-internals.ts` | The computer behind it, as far as both hosts share it |
 | | `owner/node/computer.ts`, `owner/browser/computer.ts` | Start and end the kernel Worker, and what only their platform has |
 | Kernel Worker | `kernel/node/kernel-worker.ts`, `kernel/browser/kernel-worker.ts` | Its entry on each platform |
 | | `kernel/driver.ts` | `KernelDriver`: calls the kernel, and does what it asks for |
@@ -367,7 +366,7 @@ holds no process Memory, program, channel, or pid, and it is never parked in
 With the in-thread kernel, the adapter (in the supervisor) first sends a new
 spare the kernel module and memory, and the spare instantiates its kernel instance while it
 waits ([in-thread kernel](in-thread-kernel.md#attaching-a-worker)).
-Machine destroy ends the spares first and waits until each has ended. A
+Computer destroy ends the spares first and waits until each has ended. A
 browser Worker loads its entry module graph after construction, and
 `terminate()` cancels whatever part of that load is still in flight, so the
 browser adapter first posts `spare_retire`. The entry answers from its event
@@ -635,7 +634,7 @@ does. Overlapping cleanup paths therefore consume its lease once, without
 removing or reaping the replacement's persistent process ID.
 
 The kernel decides how a program ends, whether it exits, crashes, is killed,
-is replaced by exec, never started, or is left when the machine shuts down.
+is replaced by exec, never started, or is left when the computer shuts down.
 The host reports what it saw (`kernel_program_report`): that a program ended,
 that a Worker sent its last message, that a timer ran out. The kernel answers
 with what the host does next, in order: publish the exit, wake the program's
@@ -659,7 +658,7 @@ differs: it is a place in the group's memory instead of a memory of its own
 (`crates/runtime-core/src/group_place.rs`). See
 [places in a group](shared-memory-groups.md#places-in-a-group).
 
-`NodeMachine` and `BrowserMachine` have an optional
+`NodeComputerInternals` and `BrowserComputerInternals` have an optional
 `onProcessGenerationEvent` observer selected before initialization. Without an
 observer, initialization leaves generation observation disabled and emits no
 extra lifecycle messages. Subscribed observations contain copied, frozen scalar
@@ -743,7 +742,7 @@ file agrees. The host's file keeps its mode unless the mount asks for guest
 modes (`nativePermissions`), but its change time moves, so that it comes from
 the clock that stamps the file's other times. Times a guest set hold until the
 host's own times show that the file was used or changed. What guests set is
-gone when the machine stops.
+gone when the computer stops.
 
 For `sendfile`, `copy_file_range`, and `splice` into such an append
 destination, the source is staged without publishing its cursor or consuming
@@ -943,8 +942,8 @@ whether a later allocation succeeds.
 
 WebAssembly linear memory cannot shrink. Freeing a kernel allocation makes its
 chunk reusable, but the kernel's visible page count remains at its high-water
-mark. `NodeMachine.getKernelMemoryPages()` and
-`BrowserMachine.getKernelMemoryPages()` expose that page count for diagnostics
+mark. `NodeComputerInternals.getKernelMemoryPages()` and
+`BrowserComputerInternals.getKernelMemoryPages()` expose that page count for diagnostics
 and lifetime tests; it is not guest process memory. The allocator is protected
 by an internal lock even though the architecture serializes kernel dispatch in
 one dedicated worker, preserving allocator integrity if dispatch concurrency
@@ -953,7 +952,7 @@ changes later.
 ### Advisory file locks
 
 Advisory lock state and semantics live entirely in the Rust kernel. The
-machine-wide `ProcessTable` owns one `AdvisoryLockManager`; neither a process
+computer-wide `ProcessTable` owns one `AdvisoryLockManager`; neither a process
 nor the TypeScript host owns a second lock table. The manager starts empty and
 retains one high-water `Vec<LockRecord>` sorted by file identity and range.
 Binary search selects the contiguous records for a file before range scanning,
@@ -978,7 +977,7 @@ Linux-observable OFD-style lifetime in its own namespace, independent of POSIX
 and OFD byte-range records. Process locks are not inherited by `fork`; they
 survive `exec` under the same PID, except that closing a `FD_CLOEXEC`
 descriptor applies the normal close rule. A close removes all process locks
-held by that PID on the file; an OFD lock remains until the last machine-wide
+held by that PID on the file; an OFD lock remains until the last computer-wide
 reference to its open file description closes. Range
 normalization, replacement, splitting, coalescing, conflict selection, and
 capacity checks all happen in Rust. Conflicts are reported as `EAGAIN` before
@@ -1368,7 +1367,7 @@ queue or semaphore set (also when that is removed), its FIFO's other side for an
 `open`, or, for everything else that can become ready (datagrams, terminals,
 timers, signals, devices, files that are still being fetched), any such change.
 A few calls look again every 10 ms because nobody tells the kernel what they
-wait for: those on connections to a network outside the machine, and
+wait for: those on connections to a network outside the computer, and
 `getaddrinfo`. A copy waits for both of its ends. A socket timeout is the wait's
 deadline, and so is the time given to `mq_timedreceive`; a `connect` that runs
 out of time leaves the connection to go on (`EINPROGRESS`). The calls of a
@@ -1502,7 +1501,7 @@ reparented to, and the kernel reaps those children on its behalf (see
 "Orphan adoption" below).
 
 Callers never choose an ID or advance a watermark. The kernel makes the process
-of a program that the machine's owner starts, and answers with its PID
+of a program that the computer's owner starts, and answers with its PID
 (`OwnerRequests.runProgram(...)`). `registerProcess(pid, ...)`
 only attaches host memory, syscall channels, and worker metadata to an existing
 running or stopped kernel process. It rejects unknown and synthetic PID 1
@@ -1690,14 +1689,14 @@ non-forking `posix_spawn()` path avoids that copy when the caller can describe
 the requested child entirely with spawn actions and attributes.
 
 The copy has two modes, selected with the `forkCopy` option of
-`NodeMachine` and `BrowserMachine`. Both modes give the child the same bytes; they
+`NodeComputerInternals` and `BrowserComputerInternals`. Both modes give the child the same bytes; they
 trade memory for fork latency:
 
 - `"sparse"` (the default) skips each 64 KiB page that is all zero in the
   parent. The child's Memory is new, so those pages are already zero, and
   the operating system does not commit them until the child writes them.
   A large, mostly empty address space, such as each php-fpm child of a
-  WordPress machine, therefore holds much less memory. Checking every page
+  WordPress computer, therefore holds much less memory. Checking every page
   makes fork slower: one Node benchmark measured `fork_ms` and `clone_ms`
   about 5-7% slower than dense.
 - `"dense"` writes every byte, which is faster but commits every page of the
@@ -1958,9 +1957,9 @@ Anonymous host program bytes report their own readonly/nosuid storage view
 (`f_type = 0x4b505247`), not the guest root filesystem or an unimplemented
 host `fstatfs`. That stable view lets source authority be rechecked at commit.
 
-Whoever owns the machine starts a program with one request
-(`KIND_RUN_PROGRAM` in `machine_request_wire`), on Node and in browsers. It
-names a file of the machine, or a handle to bytes that the host has, and says
+Whoever owns the computer starts a program with one request
+(`KIND_RUN_PROGRAM` in `computer_request_wire`), on Node and in browsers. It
+names a file of the computer, or a handle to bytes that the host has, and says
 everything else: user and group, working directory, arguments, variables, what
 descriptors 0 to 2 are, limits and a memory group. The kernel
 (`runtime_core::owner_program`) checks all of it before it makes the process,
@@ -2175,7 +2174,7 @@ PATH search lives in libc (`posix_spawnp.c`); the kernel never sees
 PATH-relative names.
 
 The implementation is regression-guarded by a per-process counter:
-`getForkCount(pid)` of `NodeMachine` and `BrowserMachine` returns the number of
+`getForkCount(pid)` of `NodeComputerInternals` and `BrowserComputerInternals` returns the number of
 times that pid has called `fork()`. The vitest harness snapshots this monotonic
 counter after each guest child-creation event, while the parent still exists,
 and asserts every sample is 0. Any non-zero value means the path silently fell
@@ -2244,7 +2243,7 @@ implementation-defined system process as its new parent. Kandelo uses
 synthetic init, PID 1. Without this, a program that daemonizes with the
 usual double fork would leave its grandchild with a parent that no longer
 exists. Nothing could ever wait for that grandchild, so once it exited it
-would stay a zombie for the life of the machine.
+would stay a zombie for the life of the computer.
 
 Reparenting is kernel behavior that happens at the Exited transition, not
 when the host notices the exit. A process becomes Exited wherever a syscall
@@ -2349,8 +2348,8 @@ terminated. The 64-job limit therefore bounds the families a host holds at
 once, not the families it may run over a session: a host that runs thousands
 of commands releases each one when it is done reading it.
 
-Owned jobs are a host primitive, not a browser feature. `BrowserMachine` and
-`NodeMachine` both accept `spawn(..., { ownedJob })` and both expose
+Owned jobs are a host primitive, not a browser feature. `BrowserComputerInternals` and
+`NodeComputerInternals` both accept `spawn(..., { ownedJob })` and both expose
 `readOwnedJob(id, offset, limit, cancel)` and `releaseOwnedJob(id)`. The WebMCP
 `kandelo_run_command` tool is one consumer; see `docs/webmcp.md`.
 
@@ -2608,8 +2607,8 @@ and ran every function grew the process by about 140 MB on Node 24, 365 MB
 in Chromium and 820–906 MB in WebKit; when each worker compiled the same
 bytes itself, the growth was about 335 MB, 540 MB and 1,070 MB.
 
-`NodeMachine.getWasmModuleCacheStats()` and
-`BrowserMachine.getWasmModuleCacheStats()` return the cache's counters
+`NodeComputerInternals.getWasmModuleCacheStats()` and
+`BrowserComputerInternals.getWasmModuleCacheStats()` return the cache's counters
 (compilations, reuse, digest time, retained bytes, and the thread-module
 compilations and reuse counted separately) for diagnostics.
 `apps/browser-demos/test/wasm-module-cache-threads.spec.ts` uses them to check
@@ -2914,7 +2913,7 @@ and so also before the `pread` that fills a `MAP_PRIVATE` copy. `fsync`,
 `fdatasync` and `truncate` fence inside their exports because the host calls
 those exports directly too. Operations that name the file by path rather
 than descriptor (`truncate`, an `O_TRUNC` open, an exec or spawn target, and
-the host's `kernel_machine_request` and `kernel_machine_answer`) fence every
+the host's `kernel_computer_request` and `kernel_computer_answer`) fence every
 mapped file
 instead of resolving the path before dispatch; nothing is done when no
 file is mapped. A publication the file refuses fails the descriptor
@@ -3048,8 +3047,8 @@ Node and browser benchmarks.
 **A shared mapping does not notice when a program outside Kandelo changes the
 file.** This concerns files in a mounted host directory (`extraMounts` on
 Node.js, `--mount` of the Wasmtime runner; browsers have none). "Outside" is any
-program that does not run in this machine: an editor or a build tool on the
-host, and also another Kandelo machine that mounts the same directory.
+program that does not run in this computer: an editor or a build tool on the
+host, and also another Kandelo computer that mounts the same directory.
 
 After an outside program has changed such a file:
 
@@ -3065,11 +3064,11 @@ After an outside program has changed such a file:
 In the other direction, an outside program sees what a guest stored through a
 mapping only once Kandelo writes it: at `msync()`, `munmap()`, exec, exit, or
 descriptor I/O on the file by any guest program. Stopping a program or shutting
-down the machine writes it too. If the host process itself is killed or
+down the computer writes it too. If the host process itself is killed or
 crashes, stores that were not written yet are lost.
 
 A guest that must see outside changes should use `read()`, or unmap the file
-and map it again. File locks do not help, because locks of a machine are not
+and map it again. File locks do not help, because locks of a computer are not
 visible outside it. So do not let guest and outside programs use the same
 SQLite database, or another file that both map and lock, at the same time.
 
@@ -3105,7 +3104,7 @@ explicit destruction or at the end of its backing object's lifetime.
 Named semaphores register their temporary inode before publication.
 Open handles remain usable after unlink, and state ends on final inode
 release. A host-mounted file entry retains the host's session identity
-until explicit destruction or machine stop. After restart an initialized
+until explicit destruction or computer stop. After restart an initialized
 file recreates fresh state from libc's supplied initialization attributes.
 
 Semaphore posts, mutex unlocks and spin unlocks hand state directly to
@@ -3231,12 +3230,12 @@ process containment, rather than turning a resolved no-op into a join proof.
 
 The kernel decides when a program gets memory
 (`runtime_core::program_control`, `memory.rs`). A host says how much the
-machine has, asks for each memory, and reports what became of it; it makes one
+computer has, asks for each memory, and reports what became of it; it makes one
 only when told to (`host/src/kernel/process-memories.ts`, and `memories.rs` in the
 Wasmtime host). The kernel limits how many memories there are and, before each
 new one, how many bytes they have together. A request over those limits waits,
 in the order of the requests, as long as some program is ending and may free
-its memory; it fails with `ENOMEM` once none is, or at once if the machine
+its memory; it fails with `ENOMEM` once none is, or at once if the computer
 could never hold it. Uninstrumented
 `WebAssembly.Memory.grow()` does not call JavaScript, so simultaneous live
 memories can grow past the aggregate byte budget until the next allocation
@@ -3274,7 +3273,7 @@ yields. On WebKit, where another Worker makes the child's memory, that copy
 is a snapshot, and the kernel counts it too. An engine's refusal becomes
 `ENOMEM` when no ended memory awaits collection and no program is ending;
 other errors stay as they are.
-Machine shutdown closes creator admission before draining admitted work.
+Computer shutdown closes creator admission before draining admitted work.
 If Rust exits a fork child while replay readiness is pending, the exact
 process-exit owner cancels that replay with its already-published teardown.
 Both hosts join that teardown instead of rolling back the exited child.
@@ -3378,7 +3377,7 @@ placement; the kernel does not repair an image's hierarchy after boot.
 
 ### Who owns what
 
-The kernel owns the machine's filesystem namespace. Every path a guest names
+The kernel owns the computer's filesystem namespace. Every path a guest names
 is resolved by the kernel (`resolve_namespace_path_from` in
 `crates/runtime-core/src/syscalls.rs`, which follows symlinks and `..` against
 the kernel's own metadata) and then dispatched to the authority that serves
@@ -3426,7 +3425,7 @@ of a stream. Both indexes are allocated before a namespace transaction
 commits. Synthetic root mount points reserve fixed prefix positions;
 callers must treat all returned directory cookies as opaque. Cookies are
 runtime state, rebuilt with the directory tree at boot; directory file
-descriptions do not survive a machine reboot.
+descriptions do not survive a computer reboot.
 
 A mounted KIFS v3 volume stores directory entries by name, which has no number.
 Each open directory description therefore keeps the names it returned with the
@@ -3599,7 +3598,7 @@ but no more than the kernel's memory has.
 These changes and the scratch mounts share what is free of that memory, and
 `statfs` reports it for each (`crates/runtime-core/src/kernel_memory.rs`). Files
 leave an eighth of the memory to the rest of the kernel, most of whose
-allocations cannot fail: when one does, every program in the machine ends. A
+allocations cannot fail: when one does, every program in the computer ends. A
 write past that, or a new file, first makes the kernel give up the archive
 members it keeps decoded, and then fails with `ENOSPC` and changes nothing. What
 a file has already can still change. The kernel's allocator counts what is in
@@ -3702,10 +3701,10 @@ release discards the volatile data and frees the buffer/credit even if names
 or path-only references retain the inode. Logical pipe capacity remains
 64 KiB, and neither open buffers nor this memory quota count as filesystem
 blocks or OPFS storage. Anonymous pipes admit their backing before
-publication. Stream socket rings, Unix and TCP, within the machine or to and
+publication. Stream socket rings, Unix and TCP, within the computer or to and
 from outside it, start empty and admit backing as writes need it, from
 4 KiB up to the direction's logical capacity. A connection to or from
-outside the machine keeps a fixed 64 KiB. Within the machine the capacity
+outside the computer keeps a fixed 64 KiB. Within the computer the capacity
 is the writer's `SO_SNDBUF` plus the reader's `SO_RCVBUF`, kept on the pipe
 because the two sockets may belong to different processes:
 128 KiB + 128 KiB by default for TCP, 32 KiB + 32 KiB (the old 64 KiB) for
@@ -3801,7 +3800,7 @@ control replicas. A degraded pair repairs its missing or stale replica first,
 never overwriting the sole newest record first. Activation and both control
 write/truncate/flush operations run synchronously before guest dispatch. An
 unconfirmed activation stops the writer in the same kernel entry, before any
-guest can run, and the host is told to end the machine. The files stay as they
+guest can run, and the host is told to end the computer. The files stay as they
 are: the next start decides from what the disk holds.
 
 A file that cannot be closed or removed is reported and left, and the next
@@ -3967,13 +3966,13 @@ changing the source. The reserved netlink queue field uses admitted owners
 too; this is not additional netlink protocol support.
 
 INET ports belong to socket endpoints (`crates/runtime-core/src/ports.rs`),
-not to processes. A bind reserves its record in the machine's port table
+not to processes. A bind reserves its record in the computer's port table
 before it changes anything, so a refused allocation leaves no trace. Fork,
 spawn and descriptor passing share the endpoint and need no record of their
 own; its last reference releases the port. A server for IPv4 and IPv6 clients
 holds the port in both tables. UDP delivery walks the table and puts a
 datagram in the queue of each socket that takes it, whichever processes have
-the socket. A UDP port the host also binds gets one number for the machine,
+the socket. A UDP port the host also binds gets one number for the computer,
 which the kernel withdraws after the last reference goes.
 
 AF_UNIX registry names, map nodes and owner arrays spend the same ordinary
@@ -4107,7 +4106,7 @@ snapshot alone does not validate the previously frozen browser checkpoint.
 The process registry's inline records spend ordinary I/O credit. A prepared map slot owns both credit and the physical
 uninitialized node before task-ID allocation; constructing its final value
 does not allocate another node. Fork/spawn complete node preparation before
-acquiring inherited machine-wide references or publishing the child. Reaping
+acquiring inherited computer-wide references or publishing the child. Reaping
 a retained group leader reuses its original node for limbo publication.
 
 Removal transfers existing OFD, directory and socket arenas into a private
@@ -4156,7 +4155,7 @@ decoding it from the start each time took two to three times as long. The kept
 members may take twice the I/O limit, a quarter of kernel memory; past that,
 the least recently read ones are dropped and decoded again when next read. The
 limit exists because the members share kernel memory with the files a guest
-writes: without it, a machine that ran several large compilers in turn filled
+writes: without it, a computer that ran several large compilers in turn filled
 its memory with programs it no longer ran. A member moves out of that cache
 into its file when the file is materialized, so one copy of the member stays
 resident, not two. A read of a member too large to keep, or that the kernel
@@ -4441,9 +4440,9 @@ synchronous storage work, compaction retirement, process teardown and final
 sync can finish before worker-realm fallback. Expiry is not an acknowledgement:
 unconfirmed browser writer leases remain held, late acknowledgements cannot
 authorize handoff, and reported sync failures remain visible. Nonpersistent
-browser and Node machines retain their two- and five-second deadlines.
+browser and Node computers retain their two- and five-second deadlines.
 
-`NodeMachine` and `BrowserMachine` accept an optional `kernelMaxPages` to
+`NodeComputerInternals` and `BrowserComputerInternals` accept an optional `kernelMaxPages` to
 lower the kernel's memory ceiling, in 64 KiB pages. It cannot raise the selected
 runtime profile's ceiling; the Wasm loader still enforces the module's minimum.
 This is separate from guest process memory and filesystem capacity. The shared
@@ -4474,7 +4473,7 @@ and network failures into missing bytes. The UI retains unresolved errors ahead 
 transfers, including after remount, while successful transfers may fade. A
 dismissal acknowledges one observed event sequence; a later failure must be
 acknowledged again even if its URL and wall-clock timestamp are unchanged.
-A new machine boot clears its predecessor's summaries and visible failures;
+A new computer boot clears its predecessor's summaries and visible failures;
 old acknowledgements cannot suppress the replacement's errors. This
 presentation consumes authoritative download state and never changes VFS
 admission or invents a successful desktop state.
@@ -4489,7 +4488,7 @@ as a Homebrew bottle. Either way the kernel checks the bytes against the image
 as it does a download.
 
 The host reads and changes files with the
-[requests below](#requests-of-the-machines-owner) only, the browser's TLS root
+[requests below](#requests-of-the-computers-owner) only, the browser's TLS root
 certificate included. Reads reach those of foreign mounts and cross links
 between mounts. Changes reach the files that the kernel keeps itself, in the
 root filesystem and the scratch filesystems. Elsewhere they fail with `EROFS`.
@@ -4531,16 +4530,16 @@ remains supported and is separate from lazy archive activation.
 
 ### Filesystem change notifications
 
-`subscribeVfsChanges(prefix, callback)` observes what programs of the machine
+`subscribeVfsChanges(prefix, callback)` observes what programs of the computer
 change: in the rootfs, in scratch storage and in mounted host directories. It
 does not observe
-[what programs outside the machine change](#changes-that-outside-programs-make-are-not-reported)
+[what programs outside the computer change](#changes-that-outside-programs-make-are-not-reported)
 in a host directory. Rust queues a changed canonical path when a writable
 file description closes, a name is renamed or unlinked, or the host stages
 file bytes. Read-only closes produce no event. With no watchers, this path
 allocates no notification records.
 
-A watch is a [request](#requests-of-the-machines-owner) whose answer goes on
+A watch is a [request](#requests-of-the-computers-owner) whose answer goes on
 until the host ends it. The kernel keeps at most 16 of them, each with a
 canonical directory prefix and up to 256 distinct paths that the host has not
 taken. Repeated changes to one path coalesce into its latest hint. On overflow,
@@ -4583,17 +4582,17 @@ directly. The last watch releases its index. See
 
 #### Changes that outside programs make are not reported
 
-**Nobody in Kandelo is told when a program outside the machine changes a mounted
+**Nobody in Kandelo is told when a program outside the computer changes a mounted
 host directory.** This concerns `extraMounts` on Node.js and `--mount` of the
 Wasmtime runner; browsers have no host directories. "Outside" is any program that
-does not run in this machine: an editor, `git` or a build tool on the host, and
-also another Kandelo machine that mounts the same directory.
+does not run in this computer: an editor, `git` or a build tool on the host, and
+also another Kandelo computer that mounts the same directory.
 
-| Who watches a host directory | A program of this machine changes it | An outside program changes it |
+| Who watches a host directory | A program of this computer changes it | An outside program changes it |
 |---|---|---|
-| The machine's owner, with `subscribeVfsChanges` (internal; Kandelo's own page uses it) | reported | **not reported, and nothing says so** |
-| A program in the machine, with `/dev/kandelo/fs-events` | binding fails with `ENOTSUP` | binding fails with `ENOTSUP` |
-| A program in the machine, with `inotify` | `ENOSYS`, as everywhere in Kandelo | `ENOSYS` |
+| The computer's owner, with `subscribeVfsChanges` (internal; Kandelo's own page uses it) | reported | **not reported, and nothing says so** |
+| A program in the computer, with `/dev/kandelo/fs-events` | binding fails with `ENOTSUP` | binding fails with `ENOTSUP` |
+| A program in the computer, with `inotify` | `ENOSYS`, as everywhere in Kandelo | `ENOSYS` |
 
 Only the report is missing. A program that opens, lists or reads the directory
 again finds it as it is now; a shared mapping has
@@ -4605,26 +4604,26 @@ host directory has to read it again when they matter.
 **Why:** the kernel sees the changes that go through it. For the others it would
 have to ask the host to watch the native directory. No host does that today.
 
-### Requests of the machine's owner
+### Requests of the computer's owner
 
-Whoever owns a machine, a page or the program that embeds it, sends its
+Whoever owns a computer, a page or the program that embeds it, sends its
 requests to the kernel as records. The page writes one (`shared/request-record.ts`),
 the kernel Worker passes it on unread, and Rust reads it
-(`runtime_core::machine_request`; the layout is
-`wasm_posix_shared::machine_request_wire`). All kinds have the same header: the
+(`runtime_core::computer_request`; the layout is
+`wasm_posix_shared::computer_request_wire`). All kinds have the same header: the
 kind, the length of a name, and four numbers. The name follows.
 
-`kernel_machine_request` takes a request on and puts the beginning of its
-answer in the record's place. `kernel_machine_answer` gives the rest, piece by
+`kernel_computer_request` takes a request on and puts the beginning of its
+answer in the record's place. `kernel_computer_answer` gives the rest, piece by
 piece, so the kernel never holds a whole file for one. A request that has to
 wait, for a file that is fetched first or for a change of a watched directory,
-stays in the kernel: the answer is `EAGAIN`, and a `KIND_MACHINE_REQUEST`
+stays in the kernel: the answer is `EAGAIN`, and a `KIND_COMPUTER_REQUEST`
 notice says when to ask again. No host has a retry loop of its own. The bytes
-go to the page as they are, and the page reads them. `kernel_machine_request_end`
+go to the page as they are, and the page reads them. `kernel_computer_request_end`
 ends a request whose answer nobody wants any more.
 
 The bytes to write follow the name. A record that is longer than the host's
-buffer goes to the kernel in several calls of `kernel_machine_request`, each
+buffer goes to the kernel in several calls of `kernel_computer_request`, each
 after the one before was taken. For a file there is nothing in between. A copy of the filesystem for an image is one kernel call,
 so it has all or nothing of such a write. The page decides whether a saved
 computer must have a change on its disk before the answer.
@@ -4637,29 +4636,29 @@ processes, look at one and send it a signal, and for the trace and the counts of
 system calls, to give a program standard input, to type into its terminal and
 to resize that, for events at the keyboard and the pointer, for the size of the
 display, for text to and from the clipboard, and for files into and out of the
-machine ("Kandelo exchange" below). The other requests still are messages of
+computer ("Kandelo exchange" below). The other requests still are messages of
 their own (`owner/messages.ts`) with an export each.
 
 `NodeComputer` and `BrowserComputer` have only what the [package
-gives](porting-guide.md#what-the-host-package-gives). Behind each is a machine
-with the rest, `NodeMachine` or `BrowserMachine`, which code in this repository
-gets with `internals(computer)`.
+gives](porting-guide.md#what-the-host-package-gives). Behind each are its
+internals, `NodeComputerInternals` or `BrowserComputerInternals`, with the rest.
+Code in this repository gets them with `internals(computer)`.
 
-The two machines have a common base, `Machine`
-(`owner/machine.ts`). A request that both hosts serve belongs there. The two
+The two have a common base, `ComputerInternals`
+(`owner/computer-internals.ts`). A request that both hosts serve belongs there. The two
 classes themselves only make and end the Workers, and handle what one platform
 alone has, such as framebuffers and audio in a browser or native ports on
 Node.js. The kernel Worker's side is alike: `ComputerWorker`
 (`kernel/computer-worker.ts`) is that Worker on both hosts. It starts the computer
-(`startComputer`), serves its owner (`machineRequests` has a table of the
+(`startComputer`), serves its owner (`computerRequests` has a table of the
 requests) and ends it (`endComputer`), or itself if the kernel fails. Each
 Worker entry gives it only what one platform alone has (`WorkerPlatform`).
 
-### A program for the machine's owner
+### A program for the computer's owner
 
-`spawn(program, argv)` runs a file of the machine or a program's bytes, the same
+`spawn(program, argv)` runs a file of the computer or a program's bytes, the same
 way on both hosts. It resolves when the program has started, with the process ID
-and a promise of the exit status. `Machine` writes down how the program is to run, for
+and a promise of the exit status. `Computer` writes down how the program is to run, for
 the kernel (`shared/owner-program.ts`), and sends that with the program to the kernel
 Worker, which does not read it. The kernel Worker compiles bytes that it was
 given, makes the request in its own name and starts the program's Worker when
@@ -4669,7 +4668,7 @@ All input that the owner already has is in the pipe before the program runs, and
 then the pipe ends. Without any, it ends at once, unless the owner asked for it
 to stay open (`stdin: "open"`).
 
-### Input from the machine's owner
+### Input from the computer's owner
 
 Descriptor 0 of a program that the owner starts without a terminal is a pipe,
 whose write end the kernel keeps (`runtime_core::host_input`). A request with
@@ -4688,7 +4687,7 @@ such terminal.
 ### Inspection of the live filesystem
 
 A page or an embedder reads files, lists directories and describes paths with
-[requests](#requests-of-the-machines-owner). The kernel serves them with the
+[requests](#requests-of-the-computers-owner). The kernel serves them with the
 namespace walker of guest syscalls, including symlink resolution across
 rootfs, tmpfs and foreign mounts. They use the reserved init record's
 root credentials for privileged host inspection; init stays immutable
@@ -4709,7 +4708,7 @@ listing reflects descriptor close and process reaping. Exited children remain
 visible until their parent reaps them. `/dev/pts` uses live
 PTY state, and device aliases report their guest-visible symlink targets.
 Guest-owned PTY masters disappear on their final close. Host-created
-terminal masters currently stay retained until machine destruction;
+terminal masters currently stay retained until computer destruction;
 process exit closes the guest slave descriptors but not that host master.
 `/proc/self`, `/proc/thread-self` and `/dev/fd` refer to the reserved init
 inspection record, whose descriptor table stays empty. `/dev/shm` remains
@@ -4813,7 +4812,7 @@ files, sockets or symlinks. Nested kernel mounts keep their own layouts.
 See [the filesystem layout](filesystem-layout.md).
 
 On Node, `extraMounts` mounts host directories and
-`NodeMachine.sessionSeedTrees` mounts private copies of them. The worker
+`NodeComputerInternals.sessionSeedTrees` mounts private copies of them. The worker
 copies each tree, which must not change until `init()` resolves, into the
 boot's own session directory and mounts the copy at its destination. A tree
 with a symlink or a special file is refused, and guest changes are never
@@ -4912,7 +4911,7 @@ monotonic clocks are per-task logical clocks, and `getrandom` and
 `/dev/urandom` draw from a stream seeded by `seed`
 (`crates/runtime-core/src/image_build_determinism.rs`). Software an image
 builder runs then writes the same bytes every time. Seeded entropy is public,
-so an image built this way must replace every secret on each machine's first
+so an image built this way must replace every secret on each computer's first
 boot (the WordPress images do, `images/vfs/scripts/wordpress-first-boot.ts`).
 The browser host has no way to set it.
 
@@ -4950,7 +4949,7 @@ filesystem.
 Once the kernel exists and before any guest process launches, browser
 networking writes its generated per-session MITM root to
 `/etc/ssl/certs/ca-certificates.crt` with a
-[request](#requests-of-the-machines-owner) to the kernel. It does so only when the image already has
+[request](#requests-of-the-computers-owner) to the kernel. It does so only when the image already has
 `/etc/ssl/certs`, the directory a package with a TLS client installs; an image
 without it gets no certificate and no directory. The image-owned
 OpenSSL configuration and compiled-in `/etc/ssl/cert.pem` trust path remain
@@ -5026,8 +5025,8 @@ build-time opcache warm-up of the PHP images. Images stay byte-deterministic
 because the value never moves. It is a build convention, not part of the
 kernel ABI.
 
-Kernel-owned machines expose a durable export through
-`NodeMachine.exportRootfsImage()` and `BrowserMachine.exportRootfsImage()`.
+Kernel-owned computers expose a durable export through
+`NodeComputerInternals.exportRootfsImage()` and `BrowserComputerInternals.exportRootfsImage()`.
 Export is available only after a VFS-backed kernel has initialized and every
 guest process and worker teardown has completed. The owning worker closes a
 snapshot gate before its first asynchronous wait, lets programs that are being
@@ -5052,7 +5051,7 @@ Writable shared mappings contribute the changes already published to the
 filesystem. Syscalls resume as soon as the file is written: neither the kernel
 nor the host reads it again. A computer saved before KIFS v3
 exports the same format. The writer resolves
-deferred file and archive URLs through the source machine's transport mapping
+deferred file and archive URLs through the source computer's transport mapping
 without fetching their bodies, and writes those absolute addresses with their
 original integrity metadata. An export fails if a remaining lazy reference
 has no portable HTTP or HTTPS address.
@@ -5126,7 +5125,7 @@ IPv4 multicast can also cross local virtual links and remote Kandelo network
 sessions. The kernel selects the outgoing interface and owns multicast group
 membership, connected-peer/source filters, and local loopback delivery.
 Disabling `IP_MULTICAST_LOOP` suppresses the local copy without suppressing
-remote transmission. Virtual fabrics exclude the source machine and deliver
+remote transmission. Virtual fabrics exclude the source computer and deliver
 one copy per kernel receive domain; a kernel fans out to its matching sockets.
 The session's existing bounded datagram transport forwards multicast through
 its host, with the same source-ownership checks and group-traffic budget used
@@ -5135,36 +5134,36 @@ on a Node host with `enableUdpNetwork`.
 
 This remains partial IPv4 multicast support. The default interface follows
 the active backend, including `10.89.*` sessions; explicit interface-address
-validation recognizes only loopback and the machine's network address.
+validation recognizes only loopback and the computer's network address.
 No router is within a network session, so `IP_MULTICAST_TTL` matters only at
-0, which keeps a datagram on the machine. IPv6 multicast remains unsupported.
+0, which keeps a datagram on the computer. IPv6 multicast remains unsupported.
 
-The listening sockets are the only record of the ports on which a machine
+The listening sockets are the only record of the ports on which a computer
 listens. Whenever one begins or ends to listen, the kernel compares them with
 what it last told the host (`crates/runtime-core/src/listeners.rs`). A port
 stays open while any process holds the listening socket. Separate Kandelo
-machines may listen on identical ports without opening or contending for
+computers may listen on identical ports without opening or contending for
 physical host sockets.
 
-Machines are sandboxed: a server in a machine is reachable only within it,
+Computers are sandboxed: a server in a computer is reachable only within it,
 unless its owner asks for more. The Node host opens and closes ports of the
-computer for guest TCP listeners only with `publishTcpListeners`, and never for
+host system for guest TCP listeners only with `publishTcpListeners`, and never for
 a network backend that sets `keepsPorts`. A server that a guest binds to its
-loopback address gets a port on the computer's 127.0.0.1, and any other one on
-all of the computer's network interfaces.
+loopback address gets a port on the host system's 127.0.0.1, and any other one
+on all of its network interfaces.
 The option does not depend on `enableTcpNetwork`, which allows the connections
 programs make. During a network session a server that listens on every address,
-or on the session's, belongs to the session, and its port on the computer is
-closed. The service demos, nginx's own tests and the WordPress benchmark set
-the option, because they send requests from the computer. A host can also reach
+or on the session's, belongs to the session, and its port on the host system
+is closed. The service demos, nginx's own tests and the WordPress benchmark set
+the option, because they send requests from outside Kandelo. A host can also reach
 a guest's HTTP server without a port, through `NodeComputer.fetchInKernel`.
 
 User-visible networking is POSIX-first. Guest programs call normal AF_UNIX, AF_INET, and partial AF_INET6 socket syscalls (`socket`, `bind`, `connect`, `listen`, `accept`, `send`, `recv`, `sendto`, `recvfrom`, `poll`, and `select`). The Rust kernel owns the socket file descriptors, datagram queues, stream listener state, loopback routing, and errno behavior. Host transports plug in below that layer through `NetworkIO`; they are backends, not the userspace-visible abstraction.
 
-### Connections with an end outside of the machine
+### Connections with an end outside of the computer
 
 A program always holds one end of a pair of kernel pipes, whatever is at the
-other end: another program, another machine of a session, or something that
+other end: another program, another computer of a session, or something that
 only the host reaches. So `read`, `write`, `poll`, `epoll`, waiting, `fork` and
 resets follow one set of rules, and a program can use such a connection in its
 own Worker without the kernel Worker.
@@ -5174,7 +5173,7 @@ The kernel itself moves the data between those pipes and the host
 and calls `host_net_connect`, `_connect_status`, `_recv`, `_send`, `_shutdown`
 and `_close`. None of these waits: `EAGAIN` means that there is nothing to
 fetch or no room, and `kernel_net_changed(number)` tells the kernel to look
-again. For a client that reached a port of the computer, the host calls
+again. For a client that reached a port of the host system, the host calls
 `kernel_net_accept`, and the same calls follow.
 
 Neither side stores data without limit. The kernel fetches only what fits in
@@ -5218,9 +5217,9 @@ immediate error.
 
 An IPv4 broadcast, to `255.255.255.255` or to the network's own broadcast
 address, needs `SO_BROADCAST`; without it the send fails with `EACCES`. In a
-network session the session delivers it. Otherwise the machine is alone on its
-link, and the kernel delivers it to every socket of the machine on that port.
-A datagram for the machine's own network address never leaves the kernel.
+network session the session delivers it. Otherwise the computer is alone on its
+link, and the kernel delivers it to every socket of the computer on that port.
+A datagram for the computer's own network address never leaves the kernel.
 
 For AF_INET, AF_INET6, and AF_UNIX datagrams, Linux's input `MSG_TRUNC`
 extension reports the original datagram length while copying no more than the
@@ -5234,13 +5233,13 @@ prefix length or the full datagram length. `MSG_CMSG_CLOEXEC` installs every
 received descriptor with `FD_CLOEXEC`, and that reflected flag is published
 atomically with the returned control data.
 
-Loopback addresses are scoped to one Kandelo machine, but not every socket path is machine-wide yet. IPv4 and IPv6 loopback TCP and AF_UNIX streams have explicit cross-process paths. Datagrams are machine-wide too: a bound UDP port names its live socket, and an AF_UNIX address its live endpoint, so IPv4 and IPv6 loopback, IPv4 multicast and AF_UNIX datagrams go straight into the receiving socket's queue, whichever process owns it. A port, including one that the host carries, stays with its socket until the last descriptor in any process is closed. AF_INET6 represents `sockaddr_in6`, supports `::`/`::1`, and models dual-stack wildcard stream-port reservation, but it has no external or virtual-network IPv6 transport and no IPv6 multicast delivery. AF_INET6 datagrams therefore report `IPV6_V6ONLY=1`; disabling it fails until dual-stack datagram routing exists.
+Loopback addresses are scoped to one Kandelo computer, but not every socket path is computer-wide yet. IPv4 and IPv6 loopback TCP and AF_UNIX streams have explicit cross-process paths. Datagrams are computer-wide too: a bound UDP port names its live socket, and an AF_UNIX address its live endpoint, so IPv4 and IPv6 loopback, IPv4 multicast and AF_UNIX datagrams go straight into the receiving socket's queue, whichever process owns it. A port, including one that the host carries, stays with its socket until the last descriptor in any process is closed. AF_INET6 represents `sockaddr_in6`, supports `::`/`::1`, and models dual-stack wildcard stream-port reservation, but it has no external or virtual-network IPv6 transport and no IPv6 multicast delivery. AF_INET6 datagrams therefore report `IPV6_V6ONLY=1`; disabling it fails until dual-stack datagram routing exists.
 
-Routed virtual IPv4 addresses are explicit backend addresses. For example, a browser network session puts its host at `10.89.0.1` and each joining computer at another address in `10.89.0.0/24`; traffic to `127.0.0.1` stays inside one machine, while traffic to those virtual addresses can cross machines through the backend.
+Routed virtual IPv4 addresses are explicit backend addresses. For example, a browser network session puts its host at `10.89.0.1` and each joining computer at another address in `10.89.0.0/24`; traffic to `127.0.0.1` stays inside one computer, while traffic to those virtual addresses can cross computers through the backend.
 
 libc resolves `localhost` inside the guest. It returns IPv4 and IPv6 loopback
 addresses according to the requested address family, even on an offline
-machine. A null node name likewise returns loopback addresses, or wildcard
+computer. A null node name likewise returns loopback addresses, or wildcard
 addresses when the caller sets `AI_PASSIVE`. Egress hostname resolution still
 uses the host's IPv4 resolver.
 
@@ -5248,11 +5247,11 @@ uses the host's IPv4 resolver.
 
 Package-owned [session procedures](package-sessions.md) describe optional
 offer setup and participant join forms above the network layer. The browser
-discovers their bounded manifests in the machine's VFS, connects an ordinary
+discovers their bounded manifests in the computer's VFS, connects an ordinary
 network room, and dispatches the declared program as the configured guest
 account. Invitations select a locally installed, digest-matched procedure;
 they do not carry program code or replace guest socket behavior. Room
-ownership remains with the hosting machine. The unified invitation form can
+ownership remains with the hosting computer. The unified invitation form can
 create a room with or without an activity, preserve or replace an existing
 room, and leave it. Package-declared dependencies carry bounded content
 identities and can be acquired from declared sources, selected locally or
@@ -5261,24 +5260,24 @@ verified before it is written to the package-declared temporary destination
 and the application starts. This channel serves only explicitly published
 bytes and is retired with its network connection.
 
-A **network session** puts up to 32 Kandelo machines on one link, `10.89.0.0/24`. The kernel has all of it (`crates/runtime-core/src/session`): who has which address, name and port, and where each datagram and connection goes. A host only carries frames, over one link per machine. The computer that hosts the session is `10.89.0.1`; the others have a link to it alone, and it passes on what they send each other.
+A **network session** puts up to 32 Kandelo computers on one link, `10.89.0.0/24`. The kernel has all of it (`crates/runtime-core/src/session`): who has which address, name and port, and where each datagram and connection goes. A host only carries frames, over one link per computer. The computer that hosts the session is `10.89.0.1`; the others have a link to it alone, and it passes on what they send each other.
 
-Normal TCP close is distinct from that abort path. Bytes queued by the closing endpoint drain before its FIN, and the peer drains those bytes before `recv` reports EOF. For a connection within one machine, the kernel keeps the closed end's receive half as an orphan: it accepts the peer's first later send and resets the connection (`PipeTable::reset_if_peer_closed`). The reset is state of the connection's two pipes, so every descriptor of the surviving socket sees it, and it wakes that socket's blocked calls. Closing with received bytes unread resets at once. Between machines of a session, the closed end instead discards what the peer still sends, until the peer closes its own write half. The Node backend uses `net.Socket` half-open state and `destroySoon()` so the operating system determines later reset timing after queued bytes and FIN. When a socket had `SO_LINGER` enabled with no time to linger, the kernel passes `reset` to `host_net_close`, and the transport drops its queued bytes and resets the connection. The transports reset with `resetAndDestroy()` on Node, and the kernel sends a reset frame to another machine of a session. The browser's fetch and TLS links have no TCP peer to reset; closing already cancels their requests. A positive time to linger is rejected on host-backed TCP until a close can wait for a transport to drain.
+Normal TCP close is distinct from that abort path. Bytes queued by the closing endpoint drain before its FIN, and the peer drains those bytes before `recv` reports EOF. For a connection within one computer, the kernel keeps the closed end's receive half as an orphan: it accepts the peer's first later send and resets the connection (`PipeTable::reset_if_peer_closed`). The reset is state of the connection's two pipes, so every descriptor of the surviving socket sees it, and it wakes that socket's blocked calls. Closing with received bytes unread resets at once. Between computers of a session, the closed end instead discards what the peer still sends, until the peer closes its own write half. The Node backend uses `net.Socket` half-open state and `destroySoon()` so the operating system determines later reset timing after queued bytes and FIN. When a socket had `SO_LINGER` enabled with no time to linger, the kernel passes `reset` to `host_net_close`, and the transport drops its queued bytes and resets the connection. The transports reset with `resetAndDestroy()` on Node, and the kernel sends a reset frame to another computer of a session. The browser's fetch and TLS links have no TCP peer to reset; closing already cancels their requests. A positive time to linger is rejected on host-backed TCP until a close can wait for a transport to drain.
 
-In the browser, frames travel between computers over WebRTC. On Node and under Wasmtime, an embedder supplies the link: `host/test/support/session-room.ts` joins machines in one process, and `crates/host-native/src/links.rs` joins two processes over a socket.
+In the browser, frames travel between computers over WebRTC. On Node and under Wasmtime, an embedder supplies the link: `host/test/support/session-room.ts` joins computers in one process, and `crates/host-native/src/links.rs` joins two processes over a socket.
 
 ### Node.js
 
-`TcpNetworkBackend` uses Node.js `net.Socket` for external raw TCP, through `SocketStreams`, which also carries the clients that reach a listening port of the computer. DNS uses `dns.lookup`. Node can therefore provide real socket-level TCP behavior for destinations outside the Kandelo process.
+`TcpNetworkBackend` uses Node.js `net.Socket` for external raw TCP, through `SocketStreams`, which also carries the clients that reach a listening port of the host system. DNS uses `dns.lookup`. Node can therefore provide real socket-level TCP behavior for destinations outside the Kandelo process.
 
-`NodeComputer` attaches this backend only with `enableTcpNetwork`. With it, guest name resolution, including libcurl's in curl and CMake's `file(DOWNLOAD)`, reaches the computer's resolver: the lookup starts asynchronously and the syscall retries until it settles. A name the resolver does not know reaches the guest as `ENOENT` (`EAI_NONAME` from `getaddrinfo`); any other resolver failure is `EIO` (`EAI_FAIL`). Without the option the machine has no egress link and no resolver, so a lookup fails with `EAI_NONAME` and curl reports `Could not resolve host`. `runGuestBuild` machines are offline in the same way.
+`NodeComputer` attaches this backend only with `enableTcpNetwork`. With it, guest name resolution, including libcurl's in curl and CMake's `file(DOWNLOAD)`, reaches the host system's resolver: the lookup starts asynchronously and the syscall retries until it settles. A name the resolver does not know reaches the guest as `ENOENT` (`EAI_NONAME` from `getaddrinfo`); any other resolver failure is `EIO` (`EAI_FAIL`). Without the option the computer has no egress link and no resolver, so a lookup fails with `EAI_NONAME` and curl reports `Could not resolve host`. `runGuestBuild` computers are offline in the same way.
 
 The conformance runners select `OfflineEgressBackend`: it exposes the same
 guest internet interface as the browser while refusing external traffic.
 It also owns all guest TCP listener addresses, so the Node host does not
 publish them as physical host ports even with `publishTcpListeners`. Guest
-loopback stays in the kernel. Separate offline machines may therefore listen
-on the same guest port without opening it on the developer's computer.
+loopback stays in the kernel. Separate offline computers may therefore listen
+on the same guest port without opening it on the host system.
 
 ### Browser
 
@@ -5292,7 +5291,7 @@ Browsers cannot create external raw TCP or UDP sockets. Loopback sockets and the
 
    A request that fails is answered with 502 and the reason on port 443. Without TLS, reading the socket fails with `EIO`.
 
-   On port 443 the gateway is a TLS 1.2 and 1.3 server (rustls, with cryptography written in Rust). At each start the machine makes itself a certificate authority with ECDSA P-256 keys, and the kernel Worker installs its certificate where the image's TLS clients look for trusted ones. Each host name gets a certificate of its own when a program first connects to it. ChaCha20-Poly1305 is chosen before AES-128-GCM, because Wasm has no AES instructions. Sessions are not resumed: a handshake here costs no network round trip. Browser `fetch()` owns the separate TLS connection to the real server.
+   On port 443 the gateway is a TLS 1.2 and 1.3 server (rustls, with cryptography written in Rust). At each start the computer makes itself a certificate authority with ECDSA P-256 keys, and the kernel Worker installs its certificate where the image's TLS clients look for trusted ones. Each host name gets a certificate of its own when a program first connects to it. ChaCha20-Poly1305 is chosen before AES-128-GCM, because Wasm has no AES instructions. Sessions are not resumed: a handshake here costs no network round trip. Browser `fetch()` owns the separate TLS connection to the real server.
 
 2. **Service Worker HTTP Bridge**: For server demos (nginx, WordPress), a service worker intercepts browser `fetch()` requests to a configurable URL prefix (e.g., `/app/`) and forwards them to the kernel Worker over a MessagePort. The kernel connects to nginx's listening socket, sends the request, and hands the response back.
 
@@ -5315,22 +5314,21 @@ otherwise use it up. 128 more requests wait their turn, in the order they came.
 The host measures how long a request takes, answers 504 when that is too long,
 and closes it; the server then sees a reset.
 
-A request can also go to a server on another machine of the session:
+A request can also go to a server on another computer of the session:
 `fetchInKernel(port, request, { hostname })`, on Node and in the browser, takes
 a member's name or address. The kernel then makes a session connection instead
 of a local one; everything else is the same. Leaving the session ends the
-request. Without `hostname` the server is this machine's own.
-The preview service-worker bridge is retired when its destination or machine
+request. Without `hostname` the server is this computer's own.
+The preview service-worker bridge is retired when its destination or computer
 is replaced; its ports and event listeners do not retain a retired kernel.
 
-The kernel looks at a name before it asks anyone (`crates/runtime-core/src/host_names.rs`). It reads the decimal one-, two-, three- and four-part IPv4 forms itself, refuses malformed or overflowing ones, enforces ASCII host-label syntax and DNS length limits, and accepts one trailing root dot. It resolves the names of a session's machines, and asks the host for the rest. The Node TCP backend uses the host's resolver. The browser HTTP fetch/TLS bridges make up an IPv4 address for a name. None of the browser paths adds browser DNS resolution or AF_INET6 transport.
+The kernel looks at a name before it asks anyone (`crates/runtime-core/src/host_names.rs`). It reads the decimal one-, two-, three- and four-part IPv4 forms itself, refuses malformed or overflowing ones, enforces ASCII host-label syntax and DNS length limits, and accepts one trailing root dot. It resolves the names of a session's computers, and asks the host for the rest. The Node TCP backend uses the host's resolver. The browser HTTP fetch/TLS bridges make up an IPv4 address for a name. None of the browser paths adds browser DNS resolution or AF_INET6 transport.
 
-Whatever carries it, the way to the internet is a link of the machine's own behind a NAT gateway, the shape QEMU's user-mode networking gives a guest (`crates/runtime-core/src/netif.rs`). The host says only whether there is one and whether it takes datagrams. The guest owns `10.0.2.15/24` on it, and what it sends to that address stays in the machine; every off-link destination is behind the host, and `getsockname` on an internet stream reports `10.0.2.15` with the stream's port, never the host's real address. The browser bridges hand out made-up addresses from `198.18.0.0/15`, the range reserved for benchmarking networks: it is never routed on the internet and cannot overlap a session's `10.89.0.0/24`, and addresses are assigned in order, so two names never share one. On the Node host the gateway also carries UDP when the host sets `enableUdpNetwork` as well as `enableTcpNetwork` (`host/src/networking/node-udp-nat.ts`): each guest socket that sends beyond the machine gets a host socket of its own, and only addresses it has sent to may answer. Without the option it carries TCP only, like the browser's, as a page cannot open a UDP socket. There a datagram fails with `EHOSTUNREACH`, POSIX's "the destination host cannot be reached (... a remote router cannot reach it)": the route exists, and the router on it cannot deliver UDP. It is neither dropped silently nor reported as `ENETUNREACH`, which would deny the route TCP uses. No other machine is on this link, so multicast and broadcast reach only the machine's own sockets, and the send succeeds, as on a real link with nobody else on it. Where the gateway carries no UDP, a program that sends it beyond the machine sees that error; a Doom LAN server, for example, must run with `-privateserver`, because its internet master-server registration fails and fbdoom stops with a fatal error on a failed send.
+Whatever carries it, the way to the internet is a link of the computer's own behind a NAT gateway, the shape QEMU's user-mode networking gives a guest (`crates/runtime-core/src/netif.rs`). The host says only whether there is one and whether it takes datagrams. The guest owns `10.0.2.15/24` on it, and what it sends to that address stays in the computer; every off-link destination is behind the host, and `getsockname` on an internet stream reports `10.0.2.15` with the stream's port, never the host's real address. The browser bridges hand out made-up addresses from `198.18.0.0/15`, the range reserved for benchmarking networks: it is never routed on the internet and cannot overlap a session's `10.89.0.0/24`, and addresses are assigned in order, so two names never share one. On the Node host the gateway also carries UDP when the host sets `enableUdpNetwork` as well as `enableTcpNetwork` (`host/src/networking/node-udp-nat.ts`): each guest socket that sends beyond the computer gets a host socket of its own, and only addresses it has sent to may answer. Without the option it carries TCP only, like the browser's, as a page cannot open a UDP socket. There a datagram fails with `EHOSTUNREACH`, POSIX's "the destination host cannot be reached (... a remote router cannot reach it)": the route exists, and the router on it cannot deliver UDP. It is neither dropped silently nor reported as `ENETUNREACH`, which would deny the route TCP uses. No other computer is on this link, so multicast and broadcast reach only the computer's own sockets, and the send succeeds, as on a real link with nobody else on it. Where the gateway carries no UDP, a program that sends it beyond the computer sees that error; a Doom LAN server, for example, must run with `-privateserver`, because its internet master-server registration fails and fbdoom stops with a fatal error on a failed send.
 
 WebRTC or proxy-based external transports should attach as additional `NetworkIO` backends behind the same POSIX socket layer rather than adding host-specific socket APIs visible to guest programs.
 
-A session starts and ends while machines run, like a cable plugged into a
-running computer. `NodeMachine` and `BrowserMachine` have
+A session starts and ends while computers run, like plugging in a cable. `NodeComputerInternals` and `BrowserComputerInternals` have
 `hostRemoteNetwork`, `joinRemoteNetwork`, `attachRemotePeer`,
 `leaveRemoteNetwork` and `remoteNetworkSnapshot`, and transfer a MessagePort for
 each link to the kernel Worker. There `SessionLinks`
@@ -5339,9 +5337,9 @@ the frames the kernel makes. A joiner gets the next free address in the
 directory that the hosting computer sends, and the kernel gives up after 30
 seconds without one.
 
-While a machine is in a session, its `eth0` is the session's, and what programs
+While a computer is in a session, its `eth0` is the session's, and what programs
 send to `10.89.0.0/24`, to a broadcast address or to a multicast group goes
-there. Everything else still goes the machine's way to the internet. Programs
+there. Everything else still goes the computer's way to the internet. Programs
 that already listened on `0.0.0.0` are heard in the session as soon as it
 starts: the kernel announces the ports that its sockets have. Leaving resets
 the session's connections and keeps those sockets. When the hosting computer
@@ -5356,8 +5354,8 @@ renames it, so a program never reads a part of the list, and leaves
 system (root, mode 0755), or a write fails, the old file stays and the kernel
 tries again at the next change.
 
-A TCP connection to another machine is a pair of 64 KiB pipes on each side, as
-one within a machine is. A program holds one end of the pair. The kernel holds
+A TCP connection to another computer is a pair of 64 KiB pipes on each side, as
+one within a computer is. A program holds one end of the pair. The kernel holds
 the other and moves the bytes in frames of at most 16 KiB. A sender may be 64
 KiB ahead of the reader, which is what the reader's pipe holds. What a program
 wrote before it closed still arrives. A link that is full only delays: the
@@ -5365,21 +5363,21 @@ kernel compares what the other side should know with what it was told, and tells
 the rest when there is room. A connection that gets no answer fails after ten
 seconds.
 
-The frames have not changed since the first version of sessions, so machines of
+The frames have not changed since the first version of sessions, so computers of
 different ages can meet. Their format is in
-`crates/runtime-core/src/session/wire.rs`. A machine that breaks the rules, for
+`crates/runtime-core/src/session/wire.rs`. A computer that breaks the rules, for
 example by sending from another's address, loses its link.
 
 The other way round, `connectToGuest(port)` of `BrowserComputer` and
-`NodeComputer` connects the embedder to a server in the machine, as a client
+`NodeComputer` connects the embedder to a server in the computer, as a client
 on 127.0.0.1 would, and resolves with Web streams. `whenListening(port)`
 resolves once a program listens there.
 
-A **host TCP service** accepts a machine's guest TCP
+A **host TCP service** accepts a computer's guest TCP
 connections on an IPv4 address and port, like QEMU user networking's
 `guestfwd`. It is registered with
-`BrowserMachine.serveHostTcp(address, port, onConnection)` or the matching
-`NodeMachine` method. The callback receives each connection as a
+`BrowserComputerInternals.serveHostTcp(address, port, onConnection)` or the matching
+`NodeComputerInternals` method. The callback receives each connection as a
 `ReadableStream` and a `WritableStream`. Closing the writable stream
 half-closes the connection. Calling `connection.abort()` resets it.
 Each connection's `peer` reports the guest process ID and effective user
@@ -5388,8 +5386,8 @@ service's private opening message. Closing the service unregisters it and
 resets its open connections.
 
 `ServiceNetwork` (`host/src/networking/service-network.ts`) routes connects to
-registered endpoints before the machine's way to the internet. Services are
-private to the registering machine, and no session knows of them. TCP connects
+registered endpoints before the computer's way to the internet. Services are
+private to the registering computer, and no session knows of them. TCP connects
 to `192.0.2.1` (TEST-NET-1) return `ECONNREFUSED` unless a service is
 registered for the destination port. The guest end of a service connection
 uses the address that the program bound, or `192.0.2.2` if it bound none.
@@ -5416,7 +5414,7 @@ supervisor relays the compiler's requests for them over the same connection. A r
 guest. The protocol and the policy live in the Rust driver
 (`crates/kandelo-cc/src/delegate/`). The service supplies only what the
 host owns: the connection, a native copy of the guest SDK, the operator's
-configuration, and killing native processes when the machine goes away. See
+configuration, and killing native processes when the computer goes away. See
 [Running SDK tools natively](sdk-guide.md#running-sdk-tools-natively).
 
 The kernel Worker and the service share a MessagePort. Each end of a connection
@@ -5435,7 +5433,7 @@ the link is full. WebRTC may still drop a datagram it took. The hosting computer
 checks that each frame comes from the address of its link. A session has at most
 32 computers, and each announces at most 16 ports, UDP and TCP together, so that
 the directory fits in one message of 64 KiB. One more UDP `bind()` fails with
-`ENOBUFS`; one more TCP listener works, but not for other machines.
+`ENOBUFS`; one more TCP listener works, but not for other computers.
 
 A broadcast to `255.255.255.255` or to the session's `10.89.0.255` reaches
 every computer with a wildcard UDP socket on its port, the sender included; a
@@ -5459,7 +5457,7 @@ when the host provides one (always in the browser; on Node with
 
 ABI 50 adds host-selected UDP source addresses and correct next-datagram
 FIONREAD observations, and preserves host EHOSTUNREACH/ENOBUFS errors.
-A wildcard UDP connect records the machine's own address for getsockname. AF_UNSPEC disconnect
+A wildcard UDP connect records the computer's own address for getsockname. AF_UNSPEC disconnect
 restores the wildcard observation. Hosts without a routed interface return
 ENETUNREACH. Programs and images from earlier ABI epochs must be rebuilt; there
 is no stale-artifact compatibility shim.
@@ -5553,7 +5551,7 @@ key table for every host:
 ```
 
 The page keeps what a browser wants answered inside the event: whether the
-machine's screen owns it, and whether it may be the browser's own paste or copy
+computer's screen owns it, and whether it may be the browser's own paste or copy
 chord. The terminal in front is that of the program that owns `/dev/fb0`; the
 kernel finds it by that program's session. With no such program no terminal is
 in front, because the page's terminal emulator sends each terminal its own
@@ -5570,7 +5568,7 @@ feeds on cancelled gestures, lost capture, blur, or teardown.
 
 ### Who may open the devices
 
-Some devices show, or take, what a person does with the machine, or reach the
+Some devices show, or take, what a person does with the computer, or reach the
 person. They belong to root and a group, with mode `0660`:
 
 | Group | Devices | What they carry |
@@ -5662,7 +5660,7 @@ numbers, structures, and ABI version are unchanged.
 
 ## Host clipboard (`/dev/kandelo/clipboard`)
 
-Text the user pastes over a machine reaches the guest the way a VM guest agent
+Text the user pastes over a computer reaches the guest the way a VM guest agent
 (SPICE's `spice-vdagent`) gets it: the host feeds a device, and an agent in the
 guest turns it into the desktop's own clipboard. Three layers, each usable
 without the next. Copy-out, the reverse direction, runs through the same
@@ -5672,7 +5670,7 @@ device and agent (below).
  browser `paste` event          BrowserInputSource (clipboard feature)
         │  text                   the kernel holds the chord + later keys
         ▼
- offerClipboardText(text)      BrowserMachine / NodeMachine (same API)
+ offerClipboardText(text)      BrowserComputerInternals / NodeComputerInternals (same API)
         │                       CRLF → LF, ≤ 1 MiB, never truncated
         ▼
  a request to the kernel       with the text, answered when it ends
@@ -5690,17 +5688,17 @@ device and agent (below).
   UTF-8 text — and a `read()` never crosses into the next record. An empty
   device returns `EAGAIN`, which parks a blocking reader until the next
   offer's wake, as `/dev/dri/card0` does. One process may hold it open, and
-  last close or exit drops whatever it had not read. The state is machine-wide
+  last close or exit drops whatever it had not read. The state is computer-wide
   rather than per open file description, so `fork` carries nothing new. See
   `docs/posix-status.md` for the exact semantics.
 - **The host API** (`offerClipboardText`, `host/src/owner/clipboard.ts`) is the same
   on Node and in the browser. It resolves once the agent has acknowledged
   the offer, or with the reason it could not: no agent, over the cap, invalid
   text, the agent's own errno, superseded, or a 2 s timeout. The kernel
-  decides which. The [request](#requests-of-the-machines-owner) with the text
+  decides which. The [request](#requests-of-the-computers-owner) with the text
   waits meanwhile, and a *device notice* (`runtime_core::device_notice`) says
   when it can go on. `kernel_settle` announces a notice, and the host asks that after a system
-  call anyway, so nothing polls and an idle machine pays nothing. The timeout
+  call anyway, so nothing polls and an idle computer pays nothing. The timeout
   is one of the deadlines behind `kernel_wait_next_timeout_ns`. Only the paste
   gesture is browser-only: Node has no DOM `paste` event.
 - **kclipd** (`programs/kclipd.c`, started by `omarchydesktop`) speaks
@@ -5735,7 +5733,7 @@ it is never a file, so it cannot reach a persisted mount or a shared snapshot.
  startHostClipboardCopyOut      navigator.clipboard.write(ClipboardItem
         │                         whose text is a pending promise)
         ▼
- waitForGuestClipboardText()    BrowserMachine / NodeMachine (same API)
+ waitForGuestClipboardText()    BrowserComputerInternals / NodeComputerInternals (same API)
         │                         a request to the kernel, which waits
         │                         for up to 2 s
         ▼
@@ -5779,14 +5777,14 @@ it is never a file, so it cannot reach a persisted mount or a shared snapshot.
 
 ## Kandelo exchange (`/run/kandelo/exchange`)
 
-Kandelo exchange moves files into and out of a running machine: a dropped or
+Kandelo exchange moves files into and out of a running computer: a dropped or
 picked file arrives as an ordinary file a guest program reads, and a file a
 guest publishes reaches the host as an output the embedding app decides what
 to do with. It is independent of drag and drop; the design is
 `docs/superpowers/specs/2026-10-21-kandelo-exchange-design.md`.
 
 ```text
- host.exchange.offer(items)       NodeMachine / BrowserMachine (same API)
+ host.exchange.offer(items)       NodeComputerInternals / BrowserComputerInternals (same API)
         │  Blobs stay on the main thread; the kernel holds source numbers
         ▼
  one request (`KIND_OFFER_FILES`)   all of the batch or nothing
@@ -5803,7 +5801,7 @@ to do with. It is independent of drag and drop; the design is
 ```
 
 - **The filesystem** is a kernel tmpfs mount at `/run/kandelo/exchange`
-  (`crates/runtime-core/src/exchange/`), present on a machine whose kernel
+  (`crates/runtime-core/src/exchange/`), present on a computer whose kernel
   rootfs image has the agent, `/usr/libexec/kandelo/exchange-agent`: the
   kernel mounts it and creates the mount point when it loads such an image.
   An image without the agent takes no files in and publishes none, so it
@@ -5864,7 +5862,7 @@ to do with. It is independent of drag and drop; the design is
   crashed writer never looks finished. If the host's lease ends first,
   writers get EPIPE and SIGPIPE.
 - **Requests.** What the page asks of the exchange are records that Rust reads
-  ("Requests of the machine's owner" above). One of them is answered for as
+  ("Requests of the computer's owner" above). One of them is answered for as
   long as the page wants (`KIND_WATCH_EXCHANGE`): it tells what happens to
   batches, sources and outputs, and who takes files. The page has it only while
   it has an offer, an output listener or somebody who follows the consumer.
@@ -6062,7 +6060,7 @@ confirmed producer position within the current generation. Discard reads and
 configuration/generation fences remain mandatory; reset invalidates that cached
 bound. The relay never
 advances playback; the worklet remains its clock. It copies on a 2 ms timer
-only while the device is running or draining, so an idle machine goes quiet.
+only while the device is running or draining, so an idle computer goes quiet.
 The kernel reports each change of the device's state as a device notice
 (`KIND_AUDIO_STATE`), and the host then relays at once. A program that keeps the
 device running without writing, or a sound queued on a page whose audio never started,
@@ -6082,7 +6080,7 @@ still require exact detach. Module preparation has a bounded close wait,
 terminal late continuations and context quarantine. Neither the module-load
 activation nor public Promise-returning wrappers retain a descriptor across an
 unresolved await.
-After machine teardown drains the shared ring, driver close first refuses new
+After computer teardown drains the shared ring, driver close first refuses new
 audio control operations and bounds settlement of admitted context transitions.
 Resume and suspend each retain at most one in-flight operation; stale
 continuations cannot reopen a closed driver. A still-pending transition blocks
@@ -6095,7 +6093,7 @@ acknowledgement does not depend on post-suspension scheduling. A running
 browser context is then suspended to hand already-rendered blocks to the
 output device and retained for a bounded base/output-latency-plus-quantum
 settlement interval. A page-shared
-context survives machine switches for the suspected runtime defect recorded in
+context survives computer switches for the suspected runtime defect recorded in
 [`WEBKIT-AUDIOWORKLET-CLOSE-LEAK`](../tests/runtime-workarounds/WEBKIT-AUDIOWORKLET-CLOSE-LEAK/entry.md);
 an explicitly supplied private context is closed. Before disconnecting its node
 and closing the message port, the driver waits for the processor to clear both
@@ -6213,7 +6211,7 @@ throughput or performance claim.
 
 ## DRM/KMS (`/dev/dri/card0`, `/dev/dri/renderD128`)
 
-Every machine is a kgpu display machine. GL, EGL and GPU buffers are
+Every computer has a kgpu display. GL, EGL and GPU buffers are
 served by the Rust GPU driver through kgpu
 ([Kernel GPU execution](#kernel-gpu-execution-kgpu)): the SDK sysroot's
 `libEGL.a` and `libGLESv2.a` are that driver, a kernel-owned GPU worker
@@ -6241,8 +6239,7 @@ PRIME reimport returns an existing live handle on the same DRM file.
 KMS master, cursor and event inheritance still have separate gaps; see
 [graphics compatibility v1](graphics/compatibility-v1.md).
 
-Only memory-group processes map BOs. Every machine is a kgpu display
-machine, whose GPU worker scans a CPU BO out of memory-group storage, the
+Only memory-group processes map BOs. Every computer has a kgpu display, whose GPU worker scans a CPU BO out of memory-group storage, the
 only storage it can reach, so the kernel refuses an ordinary process's dumb
 buffer and BO mapping (`refuse_ordinary_dumb`). A grouped mapping aliases
 the BO's kernel-owned group object, so every process that maps a BO sees
@@ -6295,7 +6292,7 @@ This section is the implementation walk-through; [Linux-compatible graphics devi
 - **Mode objects.** One CRTC (id 1), one virtual encoder (2), one virtual connector (3) and one primary plane (4). Linux allocates every mode object and property from one id space, and libdrm clients read properties with `DRM_MODE_OBJECT_ANY`, so no two objects share an id (`crates/runtime-core/src/dri/kms.rs`). The primary plane is listed by MODE_GETPLANERESOURCES only after `DRM_CLIENT_CAP_UNIVERSAL_PLANES`, and reports the formats ADDFB2 accepts (XRGB8888, ARGB8888, RGB565, ABGR8888, XBGR8888, R8, GR88, the four 2101010 orders, ABGR16161616F and XBGR16161616F). R8 and GR88 show their channels with the channels they lack zero; 10-bit and half-float planes are reduced to 8 bits per channel (see the scanout formats below). The legacy cursor ioctl is available separately; the general plane list contains the primary plane.
 - **Capabilities.** GET_CAP answers every capability Linux defines and fails with `EINVAL` for an unknown one, as `drm_getcap` does. `CRTC_IN_VBLANK_EVENT` and `TIMESTAMP_MONOTONIC` are 1 (flip events carry the CRTC id and a `CLOCK_MONOTONIC` timestamp); `ADDFB2_MODIFIERS` and `ASYNC_PAGE_FLIP` are 0; `SYNCOBJ` and `SYNCOBJ_TIMELINE` are 1 on both nodes (see [explicit synchronization](#explicit-synchronization-fences-sync_file-and-drm-sync-objects)). SET_CLIENT_CAP accepts `STEREO_3D`, `UNIVERSAL_PLANES`, `ASPECT_RATIO` and `ATOMIC` (0, 1 or 2, as `drm_setclientcap` takes it; it sets universal planes alike), and `WRITEBACK_CONNECTORS` only after `ATOMIC` (there are no writeback connectors to list). The atomic cap is advertised as soon as atomic commits are implemented (decision D-13), so a compositor that probes it takes the atomic path by itself.
 - **Properties.** The planes carry the immutable `type` enum (Primary, Cursor). The connector carries `EDID` (an immutable blob, below), `DPMS`, `link-status` (Good) and `non-desktop` (0). The CRTC carries `GAMMA_LUT` and the immutable `GAMMA_LUT_SIZE` (256). The atomic properties are attached as Linux attaches them and, as Linux does, listed by OBJ_GETPROPERTIES and GETCONNECTOR only to a file that enabled `DRM_CLIENT_CAP_ATOMIC`: each plane's `FB_ID`, `CRTC_ID`, `SRC_X`/`Y`/`W`/`H` (16.16), `CRTC_X`/`Y` (signed), `CRTC_W`/`H`, `IN_FENCE_FD` and `FB_DAMAGE_CLIPS`; the CRTC's `ACTIVE`, `MODE_ID` and `OUT_FENCE_PTR`; the connector's `CRTC_ID` (one property shared with the planes). They carry `DRM_MODE_PROP_ATOMIC` and Linux's types (object, signed range, range, blob). There is no `IN_FORMATS`: no format modifiers are advertised (decision D-15, below). Any file can still read a property by id, and the master can set any mutable one through OBJ_SETPROPERTY, which becomes a one-property commit (below).
-- **Legacy gamma.** The CRTC has a 256-entry gamma ramp per channel, as common 8-bit legacy drivers report through MODE_GETCRTC's `gamma_size`, following `drivers/gpu/drm/drm_color_mgmt.c`. The ramp (`gamma_store`) starts as the identity `i << 8`. MODE_GETGAMMA copies it to anyone; MODE_SETGAMMA needs the master. Both fail with `ENOENT` for another CRTC and `EINVAL` for another size, and copy red, green and blue in turn, so a fault is `EFAULT` after the channels before it moved. A complete SETGAMMA then does what `drm_atomic_helper_legacy_gamma_set` does: it makes `GAMMA_LUT` a new kernel-owned blob of 256 `drm_color_lut` entries (no file may destroy it), which `kms_color`'s legacy-gamma-reset reads back. `OBJ_SETPROPERTY` sets `GAMMA_LUT` to 0 (no LUT) or to any blob of exactly 256 entries (`EINVAL` otherwise) without touching the ramp. The CRTC holds a reference on the blob it uses, so it outlives its creator's DESTROYPROPBLOB or close and is freed when replaced. On a kgpu display machine each change of the LUT is a `Gamma` display record (see [the display records](#the-presenter-and-the-display-sink)); off one, nothing presents the CRTC.
+- **Legacy gamma.** The CRTC has a 256-entry gamma ramp per channel, as common 8-bit legacy drivers report through MODE_GETCRTC's `gamma_size`, following `drivers/gpu/drm/drm_color_mgmt.c`. The ramp (`gamma_store`) starts as the identity `i << 8`. MODE_GETGAMMA copies it to anyone; MODE_SETGAMMA needs the master. Both fail with `ENOENT` for another CRTC and `EINVAL` for another size, and copy red, green and blue in turn, so a fault is `EFAULT` after the channels before it moved. A complete SETGAMMA then does what `drm_atomic_helper_legacy_gamma_set` does: it makes `GAMMA_LUT` a new kernel-owned blob of 256 `drm_color_lut` entries (no file may destroy it), which `kms_color`'s legacy-gamma-reset reads back. `OBJ_SETPROPERTY` sets `GAMMA_LUT` to 0 (no LUT) or to any blob of exactly 256 entries (`EINVAL` otherwise) without touching the ramp. The CRTC holds a reference on the blob it uses, so it outlives its creator's DESTROYPROPBLOB or close and is freed when replaced. On a kgpu display computer each change of the LUT is a `Gamma` display record (see [the display records](#the-presenter-and-the-display-sink)); off one, nothing presents the CRTC.
 - **Scanout state.** SETCRTC validates its connector list as Linux does and records the mode and framebuffer, which MODE_GETCRTC and MODE_GETPLANE report. The mode lives in a kernel-owned `MODE_ID` blob (a new one only when the mode changes), as `drm_atomic_set_mode_for_crtc` keeps it.
 - **One commit path.** Every change to the CRTC, its planes and its connector is a commit (`dri/atomic.rs`): a copy of the device state is staged, the whole result is checked once, and only then is the device state replaced and the host told. WHY: on a Linux atomic driver the legacy ioctls are helpers that build an atomic state, so one check gives SETCRTC, PAGE_FLIP, SETPLANE, CURSOR/CURSOR2, DPMS, SETGAMMA, OBJ_SETPROPERTY and MODE_ATOMIC the same rules and errnos, and a rejected request can never leave half of its change behind. Nothing after a successful check may fail: an internal failure there (a blob or BO that vanished) is a kernel fault that stops the kernel, never a partial commit. Legacy commits take effect when the ioctl returns, as before; PAGE_FLIP and atomic commits on a lit CRTC are pending until the vblank that completes them.
 - **Event storage.** Event-requesting legacy flips, atomic commits and
@@ -6324,7 +6321,7 @@ nodes report char devices 226:0 and 226:128 and are described by sysfs.
 A memory-group process maps a CPU BO's PRIME fd at offset zero. A kgpu
 BO has no CPU bytes, and an ordinary process maps no BO (`EOPNOTSUPP`). PRIME fstat reports the BO size and anonymous-inode mode.
 
-The connector's first mode is flagged PREFERRED so KMSDRM's mode-selection loop picks it up. The kernel derives it (`preferred_mode_size` in `crates/runtime-core/src/dri/modes.rs`) from the display the embedder reports with a [request](#requests-of-the-machines-owner) (`kmsSetDisplaySize`, fed by the pane's ResizeObserver): device pixels, or a reference grid with the image's maximum. The mode follows the reported dimensions, even-aligned and scaled uniformly into [640, 3840] × [480, 2160] (or the image's maximum) so it keeps the pane's aspect; an aspect the range cannot hold is clamped per axis without scaling, and the maximum always wins. So a mode-picking client (wlcompositor, SDL2 KMSDRM) fills the pane with no letterbox; without a reported size (Node hosts, headless) it stays the historical 1920×1080@60. The preferred mode is sampled per GETCONNECTOR call and clients generally cache it at startup; resizing the pane afterwards changes presentation rather than switching the guest mode. The kernel also advertises 17 standard 60 Hz modes from 640×480 through 3840×2160, deduplicating the preferred size. Only the derived first mode is preferred. Both hosts expose this same catalog through the existing DRM ioctl. A count query reports the full list length; an undersized modes buffer is left untouched so libdrm can retry. The guest can switch modes using ordinary SDL or libdrm APIs, and the browser fits the selected scanout with letterboxing. The connector-id parameter is plumbed through but v1 advertises a single connector. `libc/glue/libgbm_stub.c` implements a 2-BO scanout ring (lock_front_buffer / release_buffer / has_free_buffers / destroy) on top of the dumb-buffer surface so KMSDRM's swap chain has somewhere to hand off frames. The SDK's `libEGL.a` / `libGLESv2.a` are the Rust driver, which submits GLES work to the kgpu GPU worker ([Kernel GPU execution](#kernel-gpu-execution-kgpu)).
+The connector's first mode is flagged PREFERRED so KMSDRM's mode-selection loop picks it up. The kernel derives it (`preferred_mode_size` in `crates/runtime-core/src/dri/modes.rs`) from the display the embedder reports with a [request](#requests-of-the-computers-owner) (`kmsSetDisplaySize`, fed by the pane's ResizeObserver): device pixels, or a reference grid with the image's maximum. The mode follows the reported dimensions, even-aligned and scaled uniformly into [640, 3840] × [480, 2160] (or the image's maximum) so it keeps the pane's aspect; an aspect the range cannot hold is clamped per axis without scaling, and the maximum always wins. So a mode-picking client (wlcompositor, SDL2 KMSDRM) fills the pane with no letterbox; without a reported size (Node hosts, headless) it stays the historical 1920×1080@60. The preferred mode is sampled per GETCONNECTOR call and clients generally cache it at startup; resizing the pane afterwards changes presentation rather than switching the guest mode. The kernel also advertises 17 standard 60 Hz modes from 640×480 through 3840×2160, deduplicating the preferred size. Only the derived first mode is preferred. Both hosts expose this same catalog through the existing DRM ioctl. A count query reports the full list length; an undersized modes buffer is left untouched so libdrm can retry. The guest can switch modes using ordinary SDL or libdrm APIs, and the browser fits the selected scanout with letterboxing. The connector-id parameter is plumbed through but v1 advertises a single connector. `libc/glue/libgbm_stub.c` implements a 2-BO scanout ring (lock_front_buffer / release_buffer / has_free_buffers / destroy) on top of the dumb-buffer surface so KMSDRM's swap chain has somewhere to hand off frames. The SDK's `libEGL.a` / `libGLESv2.a` are the Rust driver, which submits GLES work to the kgpu GPU worker ([Kernel GPU execution](#kernel-gpu-execution-kgpu)).
 
 The EGL and GLES libraries are the Rust driver. Its dma-buf EGLImages,
 window surfaces on GBM and Wayland, fences and syncs are described under
@@ -6440,7 +6437,7 @@ for static menus. Cancelled progress subscriptions cannot revive the indicator
 with late terminal output. These are host/UI changes; guest imports, the
 stats buffer layout, and ABI 50 are unchanged.
 
-`MODE_PAGE_FLIP` latches the new framebuffer as the CRTC's scanout immediately (on a kgpu display machine a `Scanout` display record, as `MODE_SETCRTC` queues, carrying the CRTC's viewport: the mode's active area at its panning offset, and the plane offset ADDFB2 gave; the presenter shows exactly that region of the BO); the flip completes at the next vblank (described below), which retires a `DRM_EVENT_FLIP_COMPLETE` into the fd's event ring only when the caller passed `DRM_MODE_PAGE_FLIP_EVENT`. Until that tick the CRTC is busy (`EBUSY`) whichever file queued the flip. Two consequences: libdrm's `drmModePageFlip → poll → drmHandleEvent` loop runs at refresh rate rather than ioctl rate, and any host-side consumer of the current scanout (the vblank pump's WebGL2 scanout presenter or the legacy 2D canvas blit used by CPU-rendered demos) always reads the most recently flipped buffer, never a double-buffered client's back buffer. The immediate latch is race-free because a well-behaved client fully paints a bo before flipping to it and only reuses the old bo after the flip-complete event.
+`MODE_PAGE_FLIP` latches the new framebuffer as the CRTC's scanout immediately (on a kgpu display computer a `Scanout` display record, as `MODE_SETCRTC` queues, carrying the CRTC's viewport: the mode's active area at its panning offset, and the plane offset ADDFB2 gave; the presenter shows exactly that region of the BO); the flip completes at the next vblank (described below), which retires a `DRM_EVENT_FLIP_COMPLETE` into the fd's event ring only when the caller passed `DRM_MODE_PAGE_FLIP_EVENT`. Until that tick the CRTC is busy (`EBUSY`) whichever file queued the flip. Two consequences: libdrm's `drmModePageFlip → poll → drmHandleEvent` loop runs at refresh rate rather than ioctl rate, and any host-side consumer of the current scanout (the vblank pump's WebGL2 scanout presenter or the legacy 2D canvas blit used by CPU-rendered demos) always reads the most recently flipped buffer, never a double-buffered client's back buffer. The immediate latch is race-free because a well-behaved client fully paints a bo before flipping to it and only reuses the old bo after the flip-complete event.
 
 The same tick drives `DRM_IOCTL_WAIT_VBLANK`. The kernel keeps a 64-bit vblank counter for the one CRTC, stamped with each vblank's `CLOCK_MONOTONIC` time, and follows `drm_wait_vblank_ioctl`: `RELATIVE`, `ABSOLUTE` and `NEXTONMISS` resolve a target once; a blocking wait stays in the kernel, which keeps the resolved target per waiting task; `_DRM_VBLANK_EVENT` queues a `DRM_EVENT_VBLANK` for the target vblank within the file's 4 KiB event space. When a tick queues an event or reaches a parked waiter's target, the kernel runs the waiting calls again. The counter runs only while the CRTC is lit (a mode set and connector DPMS On); turning it off sends queued vblank events and ends parked waits successfully, as `drm_crtc_vblank_off` does. Like Linux, the parked attempt leaves the request rewritten to its absolute target (`RELATIVE` cleared). When a handler signal ends the wait, that in/out argument is what the program finds (as with every failed ioctl), so libdrm's `drmWaitVBlank` retry, or an `SA_RESTART` resubmission, waits for the same vblank; the kernel forgets the task's record, so a later identical request is a new wait.
 
@@ -6599,7 +6596,7 @@ the client's status. It reaches the platform the way a Linux compositor does:
   allocator gives wlroots kgpu BOs for its scanout and cursor buffers
   (`gbm_bo_create_with_modifiers`); wlroots binds each one as a dma-buf
   EGLImage renderbuffer, renders into it, and commits it with atomic KMS,
-  which on a kgpu display machine becomes display records queued in the
+  which on a kgpu display computer becomes display records queued in the
   kgpu ring behind the rendering they show (ruling G8). Each frame's render
   pass exports a native fence (`eglDupNativeFenceFDANDROID`) into the
   output's timeline syncobj, and the commit names that point, exported as a
@@ -6620,8 +6617,8 @@ the client's status. It reaches the platform the way a Linux compositor does:
   composites into DRM dumb buffers, which the GPU worker's presenter scans
   out from the CPU, and reads a client's `wl_shm` pool by mapping the pool
   fd, a PRIME fd or a memfd. The Node smokes run pixman on ordinary
-  machines; `host/test/kgpu-desktop.test.ts` runs the GLES2 renderer on a
-  Node display machine against the WebGL 2 test double.
+  computers; `host/test/kgpu-desktop.test.ts` runs the GLES2 renderer on a
+  Node display computer against the WebGL 2 test double.
 - **Input.** libinput's udev backend reads the evdev devices, and cage
   routes keys and buttons to the focused toplevel.
 
@@ -6629,7 +6626,7 @@ cage offers no layer shell, data-control, tiling or multi-window layout, so
 the desktops (`wldesktop`, `omarchydesktop`, `hyprdesktop`) and their shell
 clients (Waybar, mako, quickshell, kclipd, qtgallery) stay on `wlcompositor`.
 
-The browser shell image carries cage as a lazy file, and its `cage` machine
+The browser shell image carries cage as a lazy file, and its `cage` computer
 runs `cage -- foot`. Its profile asks for `kms`, `evdev-input` and the
 `memory-group` backend (slice 7 ruling J2), so Cage runs grouped, and the
 GPU worker's presenter shows every display record on the pane's sink canvas, GLES2 frames
@@ -6659,7 +6656,7 @@ storage-backed computer bootstrap. A failure to open the browser's OPFS
 root reports the native operation, error name/message and retained cause
 before any guest worker starts; it is not evidence of a compositor crash
 or of memory exhaustion. Repeated Cage checks cover keyboard repaint,
-host viewport resizing, clean client/display release and live machine
+host viewport resizing, clean client/display release and live computer
 restarts. The retained terminal fits after observed visibility and the
 following animation frame, allowing xterm's hidden renderer to resume
 before it measures the new scroll range. Each terminal cancels its own
@@ -6704,9 +6701,9 @@ starts swaynag, which reserves the top of the workspace, and a click on its
 "Exit sway" button ends the session with status 0.
 
 The browser shell image carries sway, swaybar, swaynag, swaymsg and swaybg
-as lazy files, and its `sway` and `sway-sfwbar` machines run sway on the
-GLES2 renderer. Like the `cage` machine they are kgpu display machines, so a
-sway started again from the machine's shell on the pixman renderer still
+as lazy files, and its `sway` and `sway-sfwbar` computers run sway on the
+GLES2 renderer. Like the `cage` computer they have a kgpu display, so a
+sway started again from the computer's shell on the pixman renderer still
 reaches the sink canvas, as CPU scanout. wlroots learns of a lost context
 through `glGetGraphicsResetStatusKHR` and emits its renderer-lost event, on
 which sway makes a new renderer (ruling J5); a context create made while the
@@ -6724,7 +6721,7 @@ when it maps (sway 1.12 `desktop/xdg_shell.c`), not its committed size, so
 the gate reads the picture. `apps/browser-demos/test/kandelo-sway.spec.ts`
 gates the GLES2 renderer, swaybar, workspaces, tiling, swaynag's exit button
 and that restart; `apps/browser-demos/test/kgpu-desktop.spec.ts` gates the
-display machine (the presenter, aims through the published KMS geometry,
+display computer (the presenter, aims through the published KMS geometry,
 recovery after a GPU reset, Freeciv floating in sway and taking an aimed
 click, ScummVM redrawn at a halved tile, no old-stack refusal while SFWBar
 runs, and the GPU worker's retirement at a switch), and
@@ -6739,7 +6736,7 @@ The compositor owns fd mapping, buffer offsets and texture upload; clients
 need no renderer-specific pool allocator. Node exercises the same pool
 protocol through CPU compositing, while browser specs exercise GPU drawing.
 
-On top of the DRM/KMS + evdev surfaces above sits a real Wayland stack that runs entirely in-kernel — no host-side Wayland. `programs/wlcompositor/` is a Wayland server (a desktop machine's launcher script, `wldesktop` or `omarchydesktop`, starts it in the background and waits for its socket) built against a wasm32 port of `libwayland-server`: it owns the `card0` scanout (via the same KMSDRM/`libgbm` path SDL2 uses), reads input from `/dev/input/event0` (keyboard) and `event1` (pointer) through a real `libinput` 1.28.1 port, and exports the core protocol plus `wl_shm`, `xdg_shell`, `wl_seat`, `wl_output`, `zwp_linux_dmabuf_v1`, and `wp_presentation` (clock_id `CLOCK_MONOTONIC`; `presented` feedback carries the PAGE_FLIP timestamp, refresh interval, and flip sequence — the frame-pacing signal `foot` and other upstream clients consume), plus the logical-output/scale surface GTK3, Waybar and mako query: `wl_output` at v4 (`name`/`description` — mako binds v4 unconditionally), `zxdg_output_manager_v1` (v3; the single virtual output at (0,0), logical size = the mode), `wp_fractional_scale_manager_v1` (fixed `preferred_scale` 120 = scale 1), and `wp_viewporter` (per-surface crop + scale, honored by both compositing paths — nearest-sampled in the CPU blit, a uv sub-rect on the GPU quad; gated by `host/test/wlcompositor-protocols-smoke.test.ts`). Desktop clients connect to a Unix socket under the session’s private `XDG_RUNTIME_DIR`, with `wayland-0` as the default socket name. A `wl_shm` pool is any mappable fd the client passes over `SCM_RIGHTS` — a memfd, a `/dev/shm` file, or a `gbm` dumb BO's prime-fd — and the compositor maps it `PROT_READ`/`MAP_SHARED` at `create_pool` (remapping on `resize`, refusing a shrink, as libwayland's `wl_shm` does), so each buffer is read at its offset in that mapping and the kernel's shared-mapping coherence (see `mmap()` in `docs/posix-status.md`) carries the client's later stores into it at the compositor's syscall boundaries (`host/test/wlcompositor-shm-memfd-smoke.test.ts`). A dumb BO's prime-fd can also arrive over `zwp_linux_dmabuf_v1` (advertised at version 3, `XRGB8888`/`ARGB8888`/`XBGR8888`/`ABGR8888` + `LINEAR` only, no feedback; a GL client's buffer from `libwayland-egl` is `XBGR8888`, because a WebGL RGBA texture stores `[R,G,B,A]` bytes, and the compositor samples it without the red/blue swizzle it applies to `XRGB8888` `[B,G,R,X]` buffers): `zwp_linux_buffer_params_v1.create[_immed]` first imports the plane with `gbm_bo_import` as the claimed fourcc and refuses a buffer no import can sample (`failed`, or `invalid_wl_buffer` for `create_immed`): a plane outside its dma-buf, or a GPU-tier buffer made in storage that fourcc does not name. `add`/`create[_immed]` wrap the plane fd in a synthetic single-ref `shm_pool` so the resulting `wl_buffer` reuses the exact `shm_buffer` import/composite/destroy path. Compositing is GPU-first: the compositor makes an EGL context on its GBM device and imports each client dma-buf with `eglCreateImageKHR(EGL_LINUX_DMA_BUF_EXT)` and `glEGLImageTargetTexture2DOES`, so the texture shares the client's BO and needs no rebind per commit; a `wl_shm` buffer whose pool is no dma-buf, or that starts partway into its pool, is uploaded from the pool mapping instead (`glTexImage2D`, then `glTexSubImage2D` per dirtying commit), and the wallpaper is one plain texture. It renders wallpaper, z-ordered window quads and the focus border in one submission per frame. Without GL (`WLC_NO_GPU=1`, a machine with no renderer, or a runtime failure) it CPU-blits into the scanout buffer, reading `wl_shm` buffers from the pool mapping and `linux-dmabuf` buffers through `gbm_bo_import`. The `wayland-demo` package has no grouped output yet, so `wlcompositor`, which makes dumb buffers, cannot start on a display machine; see [Known gaps](#known-gaps). Either way it keeps committing PAGE_FLIPs as the frame clock. Keymaps are compiled with a wasm32 `libxkbcommon` port and handed to clients as an mmap'd fd over `wl_keyboard.keymap`.
+On top of the DRM/KMS + evdev surfaces above sits a real Wayland stack that runs entirely in-kernel — no host-side Wayland. `programs/wlcompositor/` is a Wayland server (a desktop computer's launcher script, `wldesktop` or `omarchydesktop`, starts it in the background and waits for its socket) built against a wasm32 port of `libwayland-server`: it owns the `card0` scanout (via the same KMSDRM/`libgbm` path SDL2 uses), reads input from `/dev/input/event0` (keyboard) and `event1` (pointer) through a real `libinput` 1.28.1 port, and exports the core protocol plus `wl_shm`, `xdg_shell`, `wl_seat`, `wl_output`, `zwp_linux_dmabuf_v1`, and `wp_presentation` (clock_id `CLOCK_MONOTONIC`; `presented` feedback carries the PAGE_FLIP timestamp, refresh interval, and flip sequence — the frame-pacing signal `foot` and other upstream clients consume), plus the logical-output/scale surface GTK3, Waybar and mako query: `wl_output` at v4 (`name`/`description` — mako binds v4 unconditionally), `zxdg_output_manager_v1` (v3; the single virtual output at (0,0), logical size = the mode), `wp_fractional_scale_manager_v1` (fixed `preferred_scale` 120 = scale 1), and `wp_viewporter` (per-surface crop + scale, honored by both compositing paths — nearest-sampled in the CPU blit, a uv sub-rect on the GPU quad; gated by `host/test/wlcompositor-protocols-smoke.test.ts`). Desktop clients connect to a Unix socket under the session’s private `XDG_RUNTIME_DIR`, with `wayland-0` as the default socket name. A `wl_shm` pool is any mappable fd the client passes over `SCM_RIGHTS` — a memfd, a `/dev/shm` file, or a `gbm` dumb BO's prime-fd — and the compositor maps it `PROT_READ`/`MAP_SHARED` at `create_pool` (remapping on `resize`, refusing a shrink, as libwayland's `wl_shm` does), so each buffer is read at its offset in that mapping and the kernel's shared-mapping coherence (see `mmap()` in `docs/posix-status.md`) carries the client's later stores into it at the compositor's syscall boundaries (`host/test/wlcompositor-shm-memfd-smoke.test.ts`). A dumb BO's prime-fd can also arrive over `zwp_linux_dmabuf_v1` (advertised at version 3, `XRGB8888`/`ARGB8888`/`XBGR8888`/`ABGR8888` + `LINEAR` only, no feedback; a GL client's buffer from `libwayland-egl` is `XBGR8888`, because a WebGL RGBA texture stores `[R,G,B,A]` bytes, and the compositor samples it without the red/blue swizzle it applies to `XRGB8888` `[B,G,R,X]` buffers): `zwp_linux_buffer_params_v1.create[_immed]` first imports the plane with `gbm_bo_import` as the claimed fourcc and refuses a buffer no import can sample (`failed`, or `invalid_wl_buffer` for `create_immed`): a plane outside its dma-buf, or a GPU-tier buffer made in storage that fourcc does not name. `add`/`create[_immed]` wrap the plane fd in a synthetic single-ref `shm_pool` so the resulting `wl_buffer` reuses the exact `shm_buffer` import/composite/destroy path. Compositing is GPU-first: the compositor makes an EGL context on its GBM device and imports each client dma-buf with `eglCreateImageKHR(EGL_LINUX_DMA_BUF_EXT)` and `glEGLImageTargetTexture2DOES`, so the texture shares the client's BO and needs no rebind per commit; a `wl_shm` buffer whose pool is no dma-buf, or that starts partway into its pool, is uploaded from the pool mapping instead (`glTexImage2D`, then `glTexSubImage2D` per dirtying commit), and the wallpaper is one plain texture. It renders wallpaper, z-ordered window quads and the focus border in one submission per frame. Without GL (`WLC_NO_GPU=1`, a computer with no renderer, or a runtime failure) it CPU-blits into the scanout buffer, reading `wl_shm` buffers from the pool mapping and `linux-dmabuf` buffers through `gbm_bo_import`. The `wayland-demo` package has no grouped output yet, so `wlcompositor`, which makes dumb buffers, cannot start on a display computer; see [Known gaps](#known-gaps). Either way it keeps committing PAGE_FLIPs as the frame clock. Keymaps are compiled with a wasm32 `libxkbcommon` port and handed to clients as an mmap'd fd over `wl_keyboard.keymap`.
 
 Kandelo-authored clients build on `libkwl` (`examples/libs/libkwl/`), a small toolkit over `libwayland-client` that wraps registry bind, an `xdg` CSD toplevel, double-buffered `wl_shm` back buffers, xkb keysym/UTF-8 translation, and a `kwl_dispatch` event loop; it exposes `kwl_display_fd()` so an app can `poll` the Wayland connection alongside its own fds. Drawing goes through `libwpkdraw` (`examples/libs/wpkdraw/`), a CPU rasterizer (alpha-blended clear/pixel/rect + an `stb_truetype` font engine over a bundled Inconsolata) that renders into a caller-owned ARGB buffer. `programs/wlterm/` is the first real client: a terminal that `forkpty()`s `sh` (bash, which every Kandelo image binds to `/bin/sh`), runs an in-tree VT100 core (`vt100.c`), and multiplexes the Wayland display fd and the PTY master fd in one `poll` loop — Wayland key events become PTY writes, PTY output feeds the VT100 grid and is rendered back into the libkwl window. Because `wlterm` forks, its wasm is mandatorily processed by `wasm-fork-instrument` (see [fork-instrumentation.md](fork-instrumentation.md)).
 
@@ -6760,7 +6757,7 @@ ignored, and resizing restores full-screen margins. This is terminal behavior,
 independent of the child program or package. The existing limited terminal
 subset (including no alternate screen or VT100 line-drawing set) is unchanged.
 
-The stack is dual-host in design: the Node smoke gates (`host/test/{wlcompositor,wldesktop,wldesktop-liveness}-smoke.test.ts`) drive compositor+client harnesses (two-process for the single-client gates, compositor + wlclock + wlpaint for the desktop gates), and `apps/browser-demos/test/kandelo-wayland.spec.ts` boots the compositor plus three clients — `wlclock` (animated clock), `wlpaint` (pointer painting), and `wlterm` — on a KMS pane with DOM keyboard input injected as evdev events and the pane's pointer bridge feeding `event1`. Since the Rust GPU switch both are skipped: `wayland-demo` has no grouped output, and its compositor's dumb buffers need a memory-group process on a display machine (Known gaps). No shipped image has a `wayland` machine. `libkwl` and `wlterm` are gated under cage, grouped. See [browser-support.md](browser-support.md#wayland-desktop-demo).
+The stack is dual-host in design: the Node smoke gates (`host/test/{wlcompositor,wldesktop,wldesktop-liveness}-smoke.test.ts`) drive compositor+client harnesses (two-process for the single-client gates, compositor + wlclock + wlpaint for the desktop gates), and `apps/browser-demos/test/kandelo-wayland.spec.ts` boots the compositor plus three clients — `wlclock` (animated clock), `wlpaint` (pointer painting), and `wlterm` — on a KMS pane with DOM keyboard input injected as evdev events and the pane's pointer bridge feeding `event1`. Since the Rust GPU switch both are skipped: `wayland-demo` has no grouped output, and its compositor's dumb buffers need a memory-group process on a display computer (Known gaps). No shipped image has a `wayland` computer. `libkwl` and `wlterm` are gated under cage, grouped. See [browser-support.md](browser-support.md#wayland-desktop-demo).
 
 ### Tiling window manager (`WLC_LAYOUT`, workspaces, `kwlctl`, keybinds)
 
@@ -6776,7 +6773,7 @@ The same `wlcompositor` binary is also a Hyprland-class tiling WM (PR14); the fl
 - **Server-side decoration.** The compositor advertises `zxdg_decoration_manager_v1` and negotiates the mode by layout: `dwindle` → `SERVER_SIDE` (a tiled window has no titlebar), `floating` → `CLIENT_SIDE` (the client keeps its CSD titlebar). A libkwl client honors the negotiated mode (`decoration_configure`): under SSD it sets its titlebar height to 0 and treats all pointer events as content, so the tiled desktop looks like Hyprland.
 - **Client-side resize.** The compositor composites each surface at its **native** buffer size (`blit_surface` does not scale to the tile; the one exception is an explicit `wp_viewport` destination, which scales that surface's committed source rect), so tiling requires the *client* to resize into the size the compositor dictates. `retile()` sends `xdg_toplevel.configure(w,h)`; libkwl records it and, on the `xdg_surface.configure` ack barrier, rebuilds both `wl_shm` buffers at the new size and pushes a `KWL_RESIZE` event (new content w/h). Clients react: `wlclock` recomputes its dial geometry, `wlterm` reflows its VT100 grid (`vt100_resize` + `TIOCSWINSZ` + `SIGWINCH`), `wlpaint` reallocates its canvas (preserving the painting) so the toolbar + drawing area fill the whole tile rather than a fixed 640×420 corner. The initial `get_toplevel` `configure(0,0)` ("you decide") is ignored, so a floating client (`/?demo=wayland`) never resizes and is byte-identical to before.
 
-These are entirely in-kernel (client↔compositor over the Wayland and `kwlctl-0` sockets) — no host-runtime change — and gated by `host/test/wlcompositor-{tiling,resize,kwlctl,keybind,decoration,clipboard}-smoke.test.ts`. The browser's Hyprland machine (the shell image's `hyprland` profile, whose `/usr/bin/hyprdesktop` launcher sets `WLC_LAYOUT=dwindle` and `WLC_CONFIG=/usr/share/kandelo/hyprland/wlcompositor.conf`; gated by `apps/browser-demos/test/kandelo-hyprland.spec.ts`) boots the same compositor plus a `wlclock` and two `wlterm` terminals, which tile into gapped borderless frames and resize into their tiles — the first end-to-end Hyprland-class desktop. `wlpaint` is in the image but not started, so the `Ctrl+P` launch bind summons it on demand. See [browser-support.md](browser-support.md#hyprland-tiling-demo).
+These are entirely in-kernel (client↔compositor over the Wayland and `kwlctl-0` sockets) — no host-runtime change — and gated by `host/test/wlcompositor-{tiling,resize,kwlctl,keybind,decoration,clipboard}-smoke.test.ts`. The browser's Hyprland computer (the shell image's `hyprland` profile, whose `/usr/bin/hyprdesktop` launcher sets `WLC_LAYOUT=dwindle` and `WLC_CONFIG=/usr/share/kandelo/hyprland/wlcompositor.conf`; gated by `apps/browser-demos/test/kandelo-hyprland.spec.ts`) boots the same compositor plus a `wlclock` and two `wlterm` terminals, which tile into gapped borderless frames and resize into their tiles — the first end-to-end Hyprland-class desktop. `wlpaint` is in the image but not started, so the `Ctrl+P` launch bind summons it on demand. See [browser-support.md](browser-support.md#hyprland-tiling-demo).
 
 ### Desktop shell (`zwlr_layer_shell_v1`, `kbar`, `klauncher`, themes)
 
@@ -6789,7 +6786,7 @@ from the `wlr-protocols` package,
 `share/wlr-protocols/unstable/wlr-layer-shell-unstable-v1.xml`), and the
 in-tree clients below consume it. This is the **O1** milestone of
 [docs/plans/2026-07-14-build-hyprland-class-compositor-plan.md](plans/2026-07-14-build-hyprland-class-compositor-plan.md).
-The Omarchy machine runs Quickshell in every one of these slots instead
+The Omarchy computer runs Quickshell in every one of these slots instead
 (see [browser-support.md](browser-support.md#omarchy-desktop-demo)); the
 in-tree clients stay as the dependency-free shell the layer-shell and theme
 smokes gate on.
@@ -6862,7 +6859,7 @@ compositor beyond layer-shell, each served the way Hyprland serves it:
   opens a menu instead: a root level (Apps, Theme) that descends
   into the app list or the installed-theme list (read from `kwlctl theme`,
   switched with `dispatch theme`); ESC in a submenu returns to the root.
-  The Omarchy machine's launcher is the Quickshell shell's, reading
+  The Omarchy computer's launcher is the Quickshell shell's, reading
   `.desktop` entries.
 - **Themes.** A theme is a directory holding one `theme.conf` under
   `/usr/share/kandelo/themes` (`WLC_THEME_DIR` / `KANDELO_THEME_DIR` override
@@ -6885,7 +6882,7 @@ compositor beyond layer-shell, each served the way Hyprland serves it:
 
 Gated by `host/test/wlcompositor-{layer-shell,theme}-smoke.test.ts` and, in the
 browser, by `apps/browser-demos/test/kandelo-omarchy.spec.ts` (the Omarchy
-machine).
+computer).
 See [browser-support.md](browser-support.md#omarchy-desktop-demo).
 
 ### Stock upstream clients (`foot` + the font stack)
@@ -6927,7 +6924,7 @@ What it took, on each side of the protocol:
 Gated end-to-end by `host/test/foot-smoke.test.ts` (foot as the session
 client of cage: connect, fontconfig+fcft startup, a mapped toplevel through
 the gbm pool path, keys typed into its forked `dash`, clean exit). In the
-browser, foot is a launcher entry of the Omarchy machine — a lazy binary at
+browser, foot is a launcher entry of the Omarchy computer — a lazy binary at
 `/usr/bin/foot`, with the desktop's `fonts.conf` and Inconsolata under
 `/usr/share/kandelo/fonts` — gated by
 `apps/browser-demos/test/kandelo-omarchy.spec.ts`.
@@ -6971,14 +6968,14 @@ Every shipped GL program uses kgpu: `modeset`, the SDL2 playground
 (`sdl2-demo`), the Freeciv client, ScummVM, LÖVE, `ffplay`, Cage and Sway
 (brought up in Rust GPU slices 6 and 7). Each links the driver through the
 SDK sysroot's `-lEGL -lGLESv2` and runs as a grouped program. Since the
-Rust GPU switch every machine is a kgpu display machine: its GPU worker
+Rust GPU switch every computer has a kgpu display: its GPU worker
 presents the KMS display, and the KMS pane shows the GPU worker's frames
-and the device's state (see "Display machines in the session and app" and
+and the device's state (see "Display computers in the session and app" and
 "The device's state reaches the user" under
 [The presenter and the display sink](#the-presenter-and-the-display-sink)).
 The GPU worker starts at the first kick, and a group's backing is
 allocated at the first grouped launch
-([shared memory groups](shared-memory-groups.md)), so a machine that never
+([shared memory groups](shared-memory-groups.md)), so a computer that never
 draws pays only for its construction. The worker addresses one backing,
 that of the group created with the GPU attribute. When that group ends the
 kernel detaches the device and the host stops the worker; the next group
@@ -6988,18 +6985,18 @@ create in between waits for it
 the binary resolver on first GPU use and keeps those bytes for worker
 restarts. This lets package recipes run text commands before the build
 publishes its program projection. A deployment that does not serve
-the GPU executor boots machines without a GPU: the device goes down at
+the GPU executor boots computers without a GPU: the device goes down at
 the first kick, KMS flips complete on the kernel worker's timer vblanks,
 and GL answers `ENODEV`. The device-level contract is in
 [Linux-compatible graphics devices](#linux-compatible-graphics-devices).
 
 ### Security model
 
-> **GL programs on one machine must trust one another.** kgpu serves only
+> **GL programs on one computer must trust one another.** kgpu serves only
 > the members of one memory group, the one created with the GPU attribute,
 > and they share one physical `WebAssembly.Memory`. Any member can read and
 > write any other member's memory, whatever their guest user IDs. A group's
-> owner and mode bits decide who may join it; a machine's other groups have
+> owner and mode bits decide who may join it; a computer's other groups have
 > their own memories and get no GPU.
 > Translation enforces program semantics; it is not a security boundary
 > ([shared memory groups](shared-memory-groups.md#purpose-and-trust)).
@@ -7018,15 +7015,15 @@ Inside Kandelo, its boundaries are:
   and the GPU's page tables keep one process's buffers from another's.
   Removing the requirement (kernel copy-in for programs outside a group)
   is planned work.
-- **One WebGL 2 context per machine.** Every kgpu context shares the GPU
+- **One WebGL 2 context per computer.** Every kgpu context shares the GPU
   worker's WebGL 2 context. The executor keeps each context's objects in
   its own tables and never resolves one context's names in another's,
   but nothing beneath it enforces that, as a GPU MMU does natively. A
   context's own fault loses only that context. A lost renderer (a GPU
   hang, the browser reclaiming the context) loses every context on the
-  machine, and after three resets in 60 seconds the device stays down
+  computer, and after three resets in 60 seconds the device stays down
   and answers `ENODEV`. A browser may also refuse WebGL to the whole
-  origin after repeated GPU resets, which reaches every machine there.
+  origin after repeated GPU resets, which reaches every computer there.
 - **The executor's input.** The command stream is guest-written. The GPU
   worker copies a stream once into the executor's private memory, and
   each upload once out of guest memory, so no group member can change
@@ -7038,7 +7035,7 @@ Inside Kandelo, its boundaries are:
   says. The shell checks the extents the executor
   names only against the group's backing, so a defect in the executor
   could read any group member's memory (which members can already do)
-  but not the kernel's or another machine's. Pinned frames are not
+  but not the kernel's or another computer's. Pinned frames are not
   reused until the submission retires.
 - **Buffers.** kgpu BOs are created zeroed, including after a GPU
   restart. GEM names belong to a DRM open file description, so there is
@@ -7091,7 +7088,7 @@ answers `ENOSYS`, and a program importing that version is refused at
 admission, by name. It returns a non-negative result or a
 negative errno and never sets `errno`. A task outside the group the GPU
 serves (in no group, or in a group created without the GPU attribute) gets
-`-95` (`EOPNOTSUPP`) from every op. A machine without a renderer answers
+`-95` (`EOPNOTSUPP`) from every op. A computer without a renderer answers
 context creation with `-19` (`ENODEV`). The op table, staging bounds,
 blocking and the host adapter contract are in
 [program extensions](program-extensions.md#gpu-command-submission-version-2).
@@ -7145,7 +7142,7 @@ calling guest thread waits.
 
 ### The GPU worker
 
-`KgpuHost` starts one disposable GPU worker per machine, on the first kick.
+`KgpuHost` starts one disposable GPU worker per computer, on the first kick.
 It gives the worker the group's shared backing, the two rings, a doorbell
 port and the executor module. The executor finds whole records in the forwarded
 bytes, and the worker copies each submit's stream bytes from the backing into
@@ -7397,7 +7394,7 @@ limit behind the driver's fixed implementation values
 context). Otherwise the context answers `ContextLost` with `-95`
 (`ENOTSUP`): the driver would report a limit the renderer cannot honour.
 The values are at or below what Firefox 155, WebKit 26.6 and Chromium 153
-report on the project's test machines: textures, cube maps, renderbuffers
+report on the project's test systems: textures, cube maps, renderbuffers
 and viewports of 4096, 16 vertex attributes, 16 texture image units each
 for fragments and vertices and 32 combined, 256 vertex (the driver
 reports 254, keeping one for its depth uniform, ruling F11, and one for
@@ -7411,7 +7408,7 @@ every WebGL 2 extension in `kgpu_stream::REQUIRED_EXTENSIONS`, today
 before the first context's work (the shell's `extension` import,
 executor interface 12); a renderer without it refuses contexts the same
 way. Firefox 155, Chromium 153 and WebKit 26.6 expose it on WebGL 2 on
-the project's macOS test machines; no iOS or Android browser has been
+the project's macOS test systems; no iOS or Android browser has been
 checked (Known gaps).
 
 OpenGL ES 3.0 contexts report ES 3.0's own minimums, 256 vertex and 224
@@ -7431,7 +7428,7 @@ and 50,048 fragment, which the renderer must exceed by the driver's own
 vectors, as above), and a uniform buffer offset alignment of 256, the
 largest ES 3.0 allows, which a renderer's smaller power of two divides.
 For the uniform vectors, Chromium 159, Firefox 159 and WebKit 27.2 each
-report 1024 of both on the project's macOS test machine. Only `eglInitialize`'s probe sends the record (EGL,
+report 1024 of both on the project's macOS test system. Only `eglInitialize`'s probe sends the record (EGL,
 below).
 
 **Half floats (stream version 21, Rust GPU slice 6).** The driver
@@ -7845,7 +7842,7 @@ guest truthfully and the device recovers by itself (slice 5 ruling G6).
   tests: `restart_that_never_serves_takes_the_device_down` and
   `signal_ends_a_create_waiting_for_a_restart_with_eintr`
   (`host/test/kgpu-host.test.ts`). A device the kernel keeps down stays so
-  until `BrowserMachine.restartGpu()` or `NodeMachine.restartGpu()`. `getGpuStatus()` on both embedders
+  until `BrowserComputerInternals.restartGpu()` or `NodeComputerInternals.restartGpu()`. `getGpuStatus()` on both embedders
   reports the device's state, workers started and resets, for inspection.
 - **The device's state reaches the user (slice 6 ruling H9).** The kernel
   tells each change in a device notice (`KIND_GPU_STATE`), which `KgpuHost`
@@ -7902,8 +7899,8 @@ guest truthfully and the device recovers by itself (slice 5 ruling G6).
 ### kgpu buffer objects
 
 A GPU buffer is device storage the executor holds, not a texture of the
-kernel worker's (ruling G9). Slice 5 ruling G1 made this a per-machine
-choice; since the Rust GPU switch every machine is a display machine.
+kernel worker's (ruling G9). Slice 5 ruling G1 made this a per-computer
+choice; since the Rust GPU switch every computer is a display computer.
 
 - **The display.** The kernel worker calls `kernel_start` with what it
   can run (an executor, a renderer)
@@ -7916,7 +7913,7 @@ choice; since the Rust GPU switch every machine is a display machine.
   `ENODEV` and writes `old-stack GL request refused: the Rust GPU switch
   removed it; relink against the SDK's libEGL/libGLESv2 (pid <p>)` to the
   kernel log once per process (`dri::old_gl`). `CREATE_GPU_BO` on a
-  machine with no kgpu display answers `ENODEV` too.
+  computer with no kgpu display answers `ENODEV` too.
   `frozen_old_stack_program_fails_cleanly`
   (`host/test/old-gl-refusal.test.ts`) runs a program built before the
   switch, ordinary and grouped, and pins the answer and the log line.
@@ -7926,7 +7923,7 @@ choice; since the Rust GPU switch every machine is a display machine.
   format, a zero size, or a width or height past `KGPU_BO_MAX_DIM`
   (4096, the executor's `MAX_SURFACE_DIM`, which `REQUIRED_LIMITS`
   guarantees of the renderer), is `EINVAL`. Live kgpu storage is bounded
-  machine-wide by `KGPU_BO_BUDGET_BYTES` (256 MiB, at 4 bytes a pixel
+  computer-wide by `KGPU_BO_BUDGET_BYTES` (256 MiB, at 4 bytes a pixel
   rounded up to 4 KiB pages: four BOs of the largest size, or a 4K
   display's three scanout buffers and a compositor's clients); past it
   allocation is `ENOMEM`, as a Linux driver answers when its memory is
@@ -8000,7 +7997,7 @@ choice; since the Rust GPU switch every machine is a display machine.
   `SA_RESTART` does not change the answer: a raw caller sees `EINTR`
   either way, and the driver re-issues either way, as `drmIoctl` does on
   Linux. `SIGKILL` and other default actions apply as at any wait. What bounds the wait is
-  the fence: on a kgpu display machine the only foreign fences that can be
+  the fence: on a kgpu display computer the only foreign fences that can be
   pending are KMS out-fences, which a vblank completes, from the GPU
   worker or from the timer while the device is down (review M6); kgpu
   fences never park a kgpu submission (ring order). Any other answer ends the record. After it
@@ -8321,17 +8318,17 @@ into and samples.
   oracle (1,795 programs). Node: `faulted_run_bo_writes_zeroed` over the
   WebGL 2 double (another context's sampling and readback, and the BO's
   texture, all zero) and `egl_image_shares_a_kgpu_bo_between_processes`
-  (`programs/kgpu-egl-image.c` on a display machine). Browser:
+  (`programs/kgpu-egl-image.c` on a display computer). Browser:
   `kgpu-egl-image.spec.ts` on Firefox, WebKit and Chromium.
 
 ### KMS display records and vblanks
 
 Slice 5 Task 8a (rulings G1, G6, G8 and G13) moves a kgpu display
-machine's KMS effects into the kgpu ring. The presenter that draws them
+computer's KMS effects into the kgpu ring. The presenter that draws them
 is Task 8b ([below](#the-presenter-and-the-display-sink)); no host
 presenter ever sees a kgpu BO.
 
-- **Records, not imports.** On a display machine the commit engine's
+- **Records, not imports.** On a display computer the commit engine's
   apply step (`dri/atomic.rs`, `HostEffects::publish_display`) queues a
   `Display` record whose payload is a `kgpu::DisplayOp`: `Scanout` (a kgpu BO by its BO entry, or a CPU BO by
   its group storage's READ extents, laid out as ADDFB2 gave it),
@@ -8355,7 +8352,7 @@ presenter ever sees a kgpu BO.
   WHY the dispatch end too (slice 7 Task 2): a blocking atomic commit
   applies and then parks its caller (EAGAIN) until the vblank that
   completes it, and the host runs no settle pass for a parked call. On a
-  display machine that vblank is the GPU worker's, and the worker starts
+  display computer that vblank is the GPU worker's, and the worker starts
   at the first kick, so a program whose only GPU work is its commits
   (wlroots' pixman renderer, `kgpu-atomic-dumb`) waited forever for a
   record that sat noted. `note_display` raises a lock-free flag, and the
@@ -8371,7 +8368,7 @@ presenter ever sees a kgpu BO.
   vblank that applies it. The kernel sends `Clock` when its need changes
   (`KgpuDevice::note_clock`): it needs vblanks while the CRTC is lit,
   since Linux's counter and `WAIT_VBLANK` run only then, or while a
-  commit is pending. WHY: a display machine whose CRTC never lights (a
+  commit is pending. WHY: a display computer whose CRTC never lights (a
   GL-only program) would otherwise pay an executor call, a doorbell and a
   kernel entry 60 times a second for its whole life. The executor
   applies the records received since the last vblank to its device CRTC
@@ -8410,7 +8407,7 @@ presenter ever sees a kgpu BO.
   queues no display record while down, and the restart replay sends the
   live BOs and then the current scanout (or dark), color stage and
   cursor before any new work.
-- **No renderer (G13).** A display machine on a host with no WebGL 2
+- **No renderer (G13).** A display computer on a host with no WebGL 2
   still runs a GPU worker, over the null backend, for its records and
   vblanks. The host attached without a renderer, so context creation still
   answers `ENODEV`.
@@ -8422,7 +8419,7 @@ presenter ever sees a kgpu BO.
   `KIND_DISPLAY_STATUS` notice says that they changed.
   Slots 0 to 4 and 7 belong to the presenter (Task 8b, below).
 - **Tests.** Kernel (`dri/kgpu/display_tests.rs`):
-  `display_machine_queues_scanout_not_host_import`,
+  `display_computer_queues_scanout_not_host_import`,
   `flip_record_follows_render_submit_in_ring`,
   `flip_completes_at_vblank_applying_its_seq`,
   `vblank_behind_backlog_delays_flip`,
@@ -8438,9 +8435,9 @@ presenter ever sees a kgpu BO.
   `kms_dumb_flips_at_the_gpu_workers_vblanks` (`programs/kgpu-kms-dumb.c`),
   `flip_completes_while_device_down` and
   `vblank_scheduler_skips_raf_on_webkit`.
-- **The KMS test suites on a display machine (slice 6 ruling H10).**
+- **The KMS test suites on a display computer (slice 6 ruling H10).**
   The shared Node test helper (`host/test/centralized-test-helper.ts`)
-  always boots a display machine. A test's `grouped: true` adds a memory
+  always boots a display computer. A test's `grouped: true` adds a memory
   group and runs each wasm32 test program, and each of its exec targets,
   grouped: the SDK translator converts them as the resolver makes a
   package's `shared_memory_from` output, and the image holds every
@@ -8534,16 +8531,16 @@ and `ImageBitmap` effects only.
   without a seqlock (the 64-byte stats buffer has no free slot; Task 4
   review Minor 1). The shell tells the executor whether the last frame was
   acknowledged, and the executor draws none until it is: frames are
-  skipped, never queued, and vblanks go on (review focus 4). A machine
+  skipped, never queued, and vblanks go on (review focus 4). A computer
   with no display port acknowledges each frame at once.
 - **The sink.** `attachKgpuDisplaySink(canvas, port)`
   (`host/src/kgpu/display-sink.ts`) shows each frame newer than the last
   with a `bitmaprenderer` context and acknowledges it; a stale one is
   closed unseen.
-- **Display machines in the session and app (Rust GPU slice 6 Task 3,
-  rulings H3 to H6; the Rust GPU switch).** Every machine is a display
-  machine. `constructMachineKernel`
-  (`web-libs/kandelo-session/src/machine-display.ts`) gives every
+- **Display computers in the session and app (Rust GPU slice 6 Task 3,
+  rulings H3 to H6; the Rust GPU switch).** Every computer is a display
+  computer. `constructComputerKernel`
+  (`web-libs/kandelo-session/src/computer-display.ts`) gives every
   `BrowserComputer` a display channel, and `gpuExecutorUrl` when the
   deployment serves the executor (the app's `@kandelo-gpu-executor32-wasm`
   module, which a build without `kandelo_gpu_executor32.wasm` cannot
@@ -8564,28 +8561,28 @@ and `ImageBitmap` effects only.
   the boot waits for. Replacing, detaching or halting the kernel detaches
   the sink and closes the port.
   Every terminal is ordinary, including the one a user lands in after the
-  machine's command exits (maintainer ruling 2026-12-02, revising H6, which
+  computer's command exits (maintainer ruling 2026-12-02, revising H6, which
   grouped the terminals: a grouped terminal can exec only programs with a
   grouped output, so `find`, `less`, `tar` and most other packages failed
-  there with `ENOEXEC`). The machine's command and its dock actions start
-  grouped in their own right instead: `ActiveComputer.startMachineProgram`
-  spawns the machine terminal's ordinary login shell and has it `exec`
+  there with `ENOEXEC`). The computer's command and its dock actions start
+  grouped in their own right instead: `ActiveComputer.startComputerProgram`
+  spawns the computer terminal's ordinary login shell and has it `exec`
   the command through `kandelo-memgroup`, so the logged-in user creates
   the group, no shell stays behind the program, and when the program
-  exits the terminal's after-exit program, on a display machine the same
+  exits the terminal's after-exit program, on a display computer the same
   automatic login as a new terminal's, starts ordinary
-  (`applyMachineProgramAfterExit`). Because the program replaced the shell
+  (`applyComputerProgramAfterExit`). Because the program replaced the shell
   that would have waited for it, `$?` in that after-exit shell is not the
   program's status; the boot log reports it instead (`<command> exited
   with status N`), from the status the kernel gave at the process's exit,
-  which `startMachineProgram` resolves with under `untilExit`, without
+  which `startComputerProgram` resolves with under `untilExit`, without
   waiting for the after-exit prompt (a session longer than that wait's
   300 s still reports). The command is written as `exec kandelo-memgroup
   --name NAME --create --memory SIZE [--gpu] -- <command> || exit $?`: an
   interactive shell prints a failed exec's error and a new prompt
   instead of exiting, so the shell exits with exec's status (127, 126) and
   the kernel's report covers that failure too. A dock action on the
-  machine terminal stops the display's owner and starts its command that way, ending the
+  computer terminal stops the display's owner and starts its command that way, ending the
   shell left there if the program had already exited. Every other KMS
   launch is grouped too (`launchesInMemoryGroup`: Activities, package
   sessions and `kandelo-page-terminal --display=kms` requests). Each
@@ -8593,7 +8590,7 @@ and `ImageBitmap` effects only.
   command there as `kandelo-memgroup ... -- /bin/sh -c '<command>'`
   (`dispatchShellCommand` and `runShellCommand` with `memoryGroup`); a
   dock action on such a terminal writes its replacement the same way.
-  A machine that declares no group refuses the launch before anything is
+  A computer that declares no group refuses the launch before anything is
   written. A GL program typed in an ordinary terminal
   fails `eglInitialize` with the driver's one `EOPNOTSUPP` line, which
   names the dock, `kandelo-page-terminal --display=kms COMMAND` and
@@ -8604,10 +8601,10 @@ and `ImageBitmap` effects only.
   grouped exec of them fails with `ENOEXEC` (slice 6 review I2). The
   Doom Activity runs on the modeset computer on Firefox, Chromium and
   WebKit (`kandelo-kgpu-demos.spec.ts`, "a framebuffer Activity runs on a
-  kgpu display machine"). Every Activity can start on every machine: a
+  kgpu display computer"). Every Activity can start on every computer: a
   KMS Activity runs grouped and a framebuffer Activity ordinary
-  (`activities_have_no_machine_kind_refusal`). The Modeset pane labels
-  presenter 4 `kgpu`. Tests: `web-libs/kandelo-session/test/machine-display.test.ts`,
+  (`activities_have_no_computer_kind_refusal`). The Modeset pane labels
+  presenter 4 `kgpu`. Tests: `web-libs/kandelo-session/test/computer-display.test.ts`,
   `apps/browser-demos/pages/kandelo/panes/kms-status.test.ts`.
 - **Node and the null backend (G13).** The null backend draws nothing
   but counts a present as a frame with no bitmap, so the whole frame
@@ -10191,7 +10188,7 @@ decision D1): the test-support package
 [`graphics-cts`](../packages/registry/graphics-cts/README.md) links the
 pinned VK-GL-CTS to the driver through the sysroot's `-lEGL -lGLESv2`,
 and `scripts/run-graphics-cts.sh gles2 <engine> <selector>` (or `egl`)
-runs it grouped on a display machine with the kgpu GPU worker, in
+runs it grouped on a display computer with the kgpu GPU worker, in
 Firefox, WebKit and Chromium (Node has no WebGL 2 without an embedder).
 The results per family and engine, and what each crash is, are in
 [kgpu conformance](graphics/kgpu-conformance.md).
@@ -10205,7 +10202,7 @@ The results per family and engine, and what each crash is, are in
   Task 4.)
 - **One group at a time.** Records name backing offsets, not groups, so
   the device serves one memory group: the one created with the GPU
-  attribute. A machine's other groups get `EOPNOTSUPP`, and a second GPU
+  attribute. A computer's other groups get `EOPNOTSUPP`, and a second GPU
   group cannot be created until the first has ended.
 - **Exit waits for the GPU.** A process's exit is not published until its
   in-flight work retires or the device resets. Linux decouples the two.
@@ -10410,7 +10407,7 @@ The results per family and engine, and what each crash is, are in
   workers were not.
 - **Bounds not yet tightened.** Context ids are never reused, so 2^32
   creates exhaust them. The 16 MiB executor ceiling is
-  budgeted, but no production caller checks the machine's declared
+  budgeted, but no production caller checks the computer's declared
   reservation against it.
 - **Evidence not yet gathered.** `./run.sh test browser-memory` was
   waived for slices 1 to 3 (Ruling R20), because no shipped image opens
@@ -10426,7 +10423,7 @@ The results per family and engine, and what each crash is, are in
   Slice 6 Task 9 ran it again at `8a76e1b79c` against the canonical
   products: every vitest suite (1,440, 19, 3 and 7 tests) and 18 of 18
   Playwright tests on three engines passed, with the memory switch's
-  Freeciv display machine retiring its GPU worker in each of four cycles
+  Freeciv display computer retiring its GPU worker in each of four cycles
   per engine.
   After merging develop (`05c6ecc455`) and fixing two develop-side
   defects the run exposed, the final run at `5d0cfc4946` passed in full:
@@ -10434,10 +10431,10 @@ The results per family and engine, and what each crash is, are in
   tests on three engines. At slice 5 that suite
   (`scripts/check-browser-memory.sh`) opened no kgpu device, since no
   shipped image did, so it showed that slice 5 left the existing
-  machines' memory behavior intact; the kgpu specs check the same
+  computers' memory behavior intact; the kgpu specs check the same
   boundary with `installBrowserMemoryBoundaryProbe`. Since slice 6 the
   suite's `kandelo-memory-switch` Freeciv step boots a kgpu display
-  machine, and its GPU worker probe requires every Freeciv realm to
+  computer, and its GPU worker probe requires every Freeciv realm to
   create one GPU worker and terminate it before the realm ends. That
   passed on all three engines.
   Chromium and Firefox list the nested GPU worker going away; WebKit
@@ -10505,31 +10502,31 @@ develop merge
   in the memory group that has the GPU. A program that links it and runs
   ordinary, or in another group, finds no GPU
   (`-EOPNOTSUPP`): `eglInitialize` fails with one `kandelo-gl` line naming
-  the boundary, as it fails with `-ENODEV` on a machine with no renderer.
+  the boundary, as it fails with `-ENODEV` on a computer with no renderer.
   That covers the ordinary output of every GL package and the link-only
   programs (`wayland-demo`, `waybar`, the GTK demos) if they call GL. GTK
   makes no GL call without a GtkGLArea, so SFWBar and the GTK demos draw
   through `wl_shm` and run ordinary. The design leaves kernel copy-in for
   programs outside a group to a later iteration (1b).
 - **Ordinary terminals cannot start GL programs.** Every terminal is
-  ordinary, including the one left after the machine's command exits
+  ordinary, including the one left after the computer's command exits
   (maintainer ruling 2026-12-02). A GL program typed there by its name
   fails `eglInitialize` with the driver's `EOPNOTSUPP` line, which names
   the dock, `kandelo-page-terminal --display=kms COMMAND` and
   `kandelo-memgroup`. A plain exec does not put a GL program in a group;
   `kandelo-memgroup -n display -- PROGRAM` does, for the user who owns
   the display group. The old stack ran such a program on an ordinary
-  machine with no prefix, so this is a loss a user can see; closing it
+  computer with no prefix, so this is a loss a user can see; closing it
   is a recorded follow-up (maintainer decision M3), see
   [future improvements](future-improvements.md#start-gl-programs-from-an-ordinary-terminal).
-  A dock action on the machine terminal ends the shell left there after
+  A dock action on the computer terminal ends the shell left there after
   the program exited before it starts its command. On a shell computer,
   `/usr/bin/modeset` typed in a terminal runs the ordinary output, which
   prints the driver's one line and exits (`activity-launcher.spec.ts`).
 - **The `wlcompositor` desktops cannot start.** `wayland-demo`
   (`wlcompositor`, `wlterm`, `wlclock`, `wlpaint`, `klauncher`,
   `kclipd`) has no grouped output, and its compositor and clients make
-  dumb buffers, which a display machine gives only to memory-group
+  dumb buffers, which a display computer gives only to memory-group
   processes. So its desktops and clients, and the Node smokes that run
   them (21 `wlcompositor`-family files and `kandelo-wayland.spec.ts`), are
   skipped with that reason until they launch grouped. None of them is in
@@ -10537,16 +10534,16 @@ develop merge
 - **labwc is not built.** Its port's source stays in
   `packages/registry/labwc`, but it is excluded from the supported set
   (maintainer decision M4), and its specs are skipped with that reason.
-- **A display machine's footprint is not budgeted (Open decision 7).** A
-  display machine adds the executor's 16 MiB declared ceiling, a WebGL 2
+- **A display computer's footprint is not budgeted (Open decision 7).** A
+  display computer adds the executor's 16 MiB declared ceiling, a WebGL 2
   context in the GPU worker and at most one unacknowledged ImageBitmap in
   the sink. Slice 6 measured it (Chromium RSS about 850 MiB above a shell
   computer, Firefox about 704 MiB; no WebKit footprint)
-  and added no gate: no production code checks a machine's declared
+  and added no gate: no production code checks a computer's declared
   reservation, so a gate for kgpu alone would be uneven. Since the switch
-  every machine is a display machine, but the GPU worker starts at the
+  every computer is a display computer, but the GPU worker starts at the
   first kick and a group's backing at the first grouped launch, so a
-  machine that never draws pays only for its construction. Each process
+  computer that never draws pays only for its construction. Each process
   is a Worker of its own, about 33 MiB of engine state each on Chromium
   beyond guest pages.
 - **wasm32 only (an initial limitation, maintainer decision 2026-11-28).**
@@ -10612,13 +10609,13 @@ develop merge
   as its own 64x64 texture, where Linux would reinterpret the bytes.
   Only the importer's own view is affected; isolation holds. Closing it
   needs a dma-buf geometry query, an ABI change.
-- **Dumb buffers on a display machine are memory-group storage.** The
+- **Dumb buffers on a display computer are memory-group storage.** The
   GPU worker scans a CPU BO out of its memory-group storage, the only
   storage it can reach. A process outside the group the GPU serves
   therefore gets
   `EOPNOTSUPP` from `DRM_IOCTL_MODE_CREATE_DUMB`, and from `mmap` of a
   dumb buffer or BO it got some other way (a PRIME import), with one kernel
-  log line per process: "a dumb buffer on a kgpu display machine needs a
+  log line per process: "a dumb buffer on a kgpu display computer needs a
   process in the GPU's memory group (pid N); start the program from the
   dock, with `kandelo-page-terminal --display=kms COMMAND`, or with
   `kandelo-memgroup` in the group that has the GPU" (slice 7 Task 3, the
@@ -10737,7 +10734,7 @@ the Worker vanishes, or the host has to end the process. The host reports what
 it observed to `kernel_mark_process_failed` as a `HostProcessFailure` cause
 (`crates/shared`), and `runtime_core::host_process_failure` decides the signal
 the process dies of, so both hosts give a parent the same `waitpid` status for
-the same observation. A refused Worker start and machine teardown are
+the same observation. A refused Worker start and computer teardown are
 `SIGKILL`: declining resources to a process is what the out-of-memory killers
 of Linux, macOS and the BSDs report, and no guest instruction of that image
 ran. Engine traps take the fault a native program would take (`SIGSEGV` for
@@ -10815,11 +10812,11 @@ The remaining methods (`connectToGuest`, stdin/PTY routing, framebuffer registry
 
 **Browser kernel worker** (`host/src/kernel/browser/kernel-worker.ts`): Dedicated web worker that hosts `KernelDriver`, following the standard architecture requirement. Process workers are sub-workers created by the kernel worker. Syscall notification remains event-driven through `Atomics.waitAsync`, not channel polling. The browser config uses batch size 1 so every relisten and already-`PENDING` dispatch is deferred through the MessageChannel-backed `setImmediate` queue; this keeps syscall handling and worker messages progressing together under multi-process bridge load. Node.js retains its native/default batching unchanged.
 
-**HTTP readiness ownership:** the page reuses its host while replacing machine
+**HTTP readiness ownership:** the page reuses its host while replacing computer
 activations, so each activation owns a distinct abort controller for preview
 readiness. Preview disposal cancels the active request and retry delay before
 removing the HTTP bridge. Guarding only the final UI update would leave the
-outgoing activation issuing requests to a retired machine. The current
+outgoing activation issuing requests to a retired computer. The current
 activation retains its original readiness/request deadlines and error reporting.
 
 **dinit service supervisor** (`packages/registry/dinit/`): Service-supervised demos boot dinit v0.19.4 (cross-compiled to wasm32) as the first user process via `kernel.spawn("/sbin/dinit", ["dinit", "--container", ...])`. It receives the first kernel-allocated user PID (100); PID 1 remains the kernel's synthetic init reservation. The service tree is baked into `/etc/dinit.d/*` at image-build time via `addDinitInit()` in `dinit-image-helpers.ts`. Service types in use: `process` (long-running daemons), `scripted` (one-shot bootstraps that exit cleanly), and `internal` (dependency-only nodes used to express "boot the whole tree" or "pick this engine"). dinit reaps its directly supervised children. A service that daemonizes by double fork leaves its grandchild to synthetic init, which the kernel reaps (see "Orphan adoption"); dinit is not a subreaper here because it requests `PR_SET_CHILD_SUBREAPER` only under `__linux__`. dinit disables restarts by default and enforces inter-service `depends-on` ordering.
@@ -10838,7 +10835,7 @@ devices:
   `SET_MASTER`, `SET_CRTC`, atomic commits and `PAGE_FLIP` events.
 - `/dev/fb0` remains the simpler framebuffer path for software that writes a
   linear BGRA buffer directly. It uses no GL, and its programs run as
-  ordinary processes on every machine.
+  ordinary processes on every computer.
 
 KMS uses device-wide object IDs and framebuffer IDs. Inherited open file
 descriptions share their framebuffer table; the last reference removes its
@@ -10853,7 +10850,7 @@ come from `DRM_IOCTL_MODE_MAP_DUMB` on the same open file description. Only
 a memory-group process maps a BO, because a BO's CPU bytes live in its
 group's storage, which the GPU worker reads. The host keeps no BO record.
 
-Every machine is a kgpu display machine. GL runs in the guest: the SDK
+Every computer has a kgpu display. GL runs in the guest: the SDK
 sysroot's `libEGL.a` and `libGLESv2.a` are the Rust driver
 (`crates/kandelo-gl`), which keeps every EGL and GL state in the process
 and submits command streams through `kandelo.kgpu.v2`. The kernel pins and

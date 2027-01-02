@@ -152,7 +152,7 @@ producer returns 1.
 ## Bring files into Kandelo
 
 Drop files or folders onto the terminal or graphics surface, or use the
-dock's **Send files** button. The machine's exchange handlers decide what
+dock's **Send files** button. The computer's exchange handlers decide what
 to do with them. The fallback saves them under `~/Downloads/`, preserving
 folder structure and renaming colliding names. Some file types have specific
 handlers, such as loading game data. The status card reports the result.

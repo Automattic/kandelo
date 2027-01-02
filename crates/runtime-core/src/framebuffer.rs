@@ -87,7 +87,7 @@ pub fn release_owner(pid: u32) {
     let _ = owner.compare_exchange(pid as i32, -1, Ordering::SeqCst, Ordering::SeqCst);
 }
 
-/// The mode and `FB0_OWNER` are machine-global, so every test that reads or
+/// The mode and `FB0_OWNER` are computer-global, so every test that reads or
 /// changes either (here, in `syscalls` and in `process_table`) holds this
 /// guard. It starts the test from a fresh device: no owner, boot mode.
 #[cfg(test)]

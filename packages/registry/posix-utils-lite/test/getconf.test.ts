@@ -6,7 +6,7 @@ const getconf = tryResolveBinary("programs/posix-utils-lite/getconf.wasm");
 
 describe.skipIf(!getconf)("posix-utils-lite getconf", () => {
   it.each(["_NPROCESSORS_ONLN", "NPROCESSORS_ONLN", "_NPROCESSORS_CONF", "NPROCESSORS_CONF"])(
-    "reports the machine's processors for %s",
+    "reports the computer's processors for %s",
     async (name) => {
       const result = await runCentralizedProgram({
         programPath: getconf!,

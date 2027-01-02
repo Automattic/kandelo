@@ -1,7 +1,7 @@
 //! What a request may carry through a CORS proxy.
 //!
 //! A web page may read only answers whose server allows it, so a browser
-//! machine sends guest requests through a proxy that adds that permission.
+//! computer sends guest requests through a proxy that adds that permission.
 //! The proxy passes on only the request headers its configuration names.
 use alloc::{
     collections::BTreeSet,

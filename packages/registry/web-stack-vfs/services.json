@@ -15,7 +15,7 @@
               {
                 "id": "curl-home",
                 "label": "Fetch page",
-                "description": "Fetch the served page from inside the machine.",
+                "description": "Fetch the served page from inside the computer.",
                 "kind": "terminal.run",
                 "payload": "curl -i http://127.0.0.1:8080/ | head -40"
               },

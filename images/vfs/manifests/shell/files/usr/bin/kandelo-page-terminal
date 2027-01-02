@@ -1,17 +1,17 @@
 #!/bin/sh
 # kandelo-page-terminal [--display[=framebuffer|kms]] [--title TITLE] COMMAND-LINE
 #
-# Ask the page showing this machine to open a terminal and type COMMAND-LINE
+# Ask the page showing this computer to open a terminal and type COMMAND-LINE
 # at its prompt, as the user would, so the command is visible and can be run
 # again from that terminal's history. COMMAND-LINE is one shell command line,
 # used as written. --display: the command draws on a display, so the page
 # stops whatever holds the display and shows it. The display is the
 # framebuffer unless it is kms: a kgpu program draws on the KMS display, and
-# on a kgpu display machine the page runs it in the memory group it needs.
+# on a kgpu display computer the page runs it in the memory group it needs.
 #
 # The request is a Kandelo exchange output of type
 # application/x-kandelo-terminal-command. Publishing it fails, and so does
-# this command (exit 1), when nothing outside the machine takes outputs; a
+# this command (exit 1), when nothing outside the computer takes outputs; a
 # page that does not open terminals keeps it as an ordinary output.
 usage() {
     echo "usage: kandelo-page-terminal [--display[=framebuffer|kms]] [--title TITLE] COMMAND-LINE" >&2

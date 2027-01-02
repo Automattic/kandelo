@@ -1,9 +1,9 @@
 # Kandelo CI base image
 
 The Kandelo CI base image is a Linux container image that GitHub's runner
-can use as a job container and that presents as a Kandelo machine. A step
+can use as a job container and that presents as a Kandelo computer. A step
 that runs `bash`, `sh`, `git` or any other program on `PATH` runs that
-program in one Kandelo machine held by the container. JavaScript actions
+program in one Kandelo computer held by the container. JavaScript actions
 run natively with the runner's own Node. Homebrew is not in this image:
 `kandelo-dev/brew`'s Dockerfile installs it `FROM` this image. The design
 and its reasons are in
@@ -108,7 +108,7 @@ See "Verify Kandelo bottles' build attestations" in
 
 The first shim starts the daemon (`/opt/kandelo/bin/kandelo-guest-daemon`)
 under a lock and connects to its socket; later shims connect to the same
-daemon. The daemon boots one Kandelo machine and runs every program in it
+daemon. The daemon boots one Kandelo computer and runs every program in it
 as uid 1000 (`maker`, home `/home/maker`), whatever the native user is.
 The shim relays its arguments, environment, working directory, terminal
 size, stdin and signals, writes the program's stdout and stderr, and
@@ -122,7 +122,7 @@ there (see "Building in /tmp" in the [SDK guide](sdk-guide.md#building-in-tmp)).
 Everything else in the guest root is the guest image, read from its file
 as the guest needs it. What the guest writes there is held in memory and
 is lost when the daemon stops. That includes `/run`, which the kernel's
-own tmpfs serves in every Kandelo machine.
+own tmpfs serves in every Kandelo computer.
 
 `cc`, `clang` and the other SDK driver programs are delegated to the
 native `kandelo-cc` when every path they use is on a shared path, as they

@@ -2,7 +2,7 @@
  * `/var/log` is part of the image now.
  *
  * It used to be a tmpfs scratch mount, which the kernel synthesised on every
- * machine whether or not the image shipped the directory. It is durable now, so
+ * computer whether or not the image shipped the directory. It is durable now, so
  * it lives on the root filesystem and an image that lacks it has no `/var/log`:
  * opening `/var/log/messages` fails with ENOENT (the kernel side of that is
  * `an_image_with_no_var_log_content_still_mounts` in

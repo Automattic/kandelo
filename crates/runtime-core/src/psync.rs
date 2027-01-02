@@ -281,7 +281,7 @@ impl PsyncTable {
                 PsyncKey::Sysv { shmid, generation, offset: u64::MAX },
             PsyncKey::Private { space, .. } =>
                 PsyncKey::Private { space, address: usize::MAX },
-            PsyncKey::HostFile { .. } => unreachable!("host files have a machine lifetime"),
+            PsyncKey::HostFile { .. } => unreachable!("host files have a computer lifetime"),
         };
         // Keys are aligned words. The maximum byte address/offset cannot
         // occur in the table and is the exclusive range end.

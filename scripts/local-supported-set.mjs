@@ -1,5 +1,5 @@
 // Read packages/sets/local-supported.toml for JavaScript consumers: the
-// browser binary supply check and the Playwright machine helpers.
+// browser binary supply check and the Playwright computer helpers.
 //
 // The xtask planner (`parse_supported_set` in tools/xtask/src/local_build.rs)
 // owns and validates the file's schema; this reader extracts only what those

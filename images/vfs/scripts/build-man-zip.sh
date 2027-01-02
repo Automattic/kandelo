@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Build the mandoc command archive that the browser shell mounts at /usr.
-# The shell installs its machine configuration separately at /etc/man.conf.
+# The shell installs its computer configuration separately at /etc/man.conf.
 #
 #   build-man-zip.sh <mandoc-dependency-dir> <output.zip>
 #

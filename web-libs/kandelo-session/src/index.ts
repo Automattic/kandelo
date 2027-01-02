@@ -18,7 +18,7 @@ export * from "./dinit-boot-targets";
 export * from "./demo-guides";
 export * from "./experimental-terminal-session";
 export * from "./device-owner";
-export * from "./machine-display";
+export * from "./computer-display";
 export * from "./gpu-device-state";
 export * from "./kms-pointer";
 export * from "./deployment-scope";

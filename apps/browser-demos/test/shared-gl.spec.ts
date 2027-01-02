@@ -10,7 +10,7 @@ import { expect, test } from "../playwright-test";
 import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { assertFreshGpuExecutor } from "../../../host/test/support/kgpu-executor-fresh";
 import { buildSharedGlFixture, SHARED_GL_PROGRAM, sharedGlOutput, type SharedGlFixture } from "../../../host/test/support/shared-gl-fixture";
-import { buildImage } from "../../../host/test/support/shared-library-machine";
+import { buildImage } from "../../../host/test/support/shared-library-computer";
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from "./support/browser-memory-boundary";
 
 const root = resolve(import.meta.dirname, "../../..");

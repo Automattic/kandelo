@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { runCentralizedProgram } from "./centralized-test-helper";
-import { signalProcess } from "./support/machine-requests";
+import { signalProcess } from "./support/computer-requests";
 import { ensureWasm64ExampleFixture } from "./wasm64-example-fixture";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");

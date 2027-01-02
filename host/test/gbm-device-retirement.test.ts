@@ -14,9 +14,9 @@ it("retains GBM's retired device file through the normal wasm32 SDK", async () =
 }, 60_000);
 
 // A wasm64 program always runs ordinary: memory groups and kgpu are
-// memory32 only. On a display machine an ordinary process's dumb buffer is
+// memory32 only. On a display computer an ordinary process's dumb buffer is
 // refused with EOPNOTSUPP (docs/architecture.md, "Dumb buffers on a display
-// machine are memory-group storage"), so the fixture's first BO fails.
+// computer are memory-group storage"), so the fixture's first BO fails.
 it("refuses a wasm64 program's GBM buffer with EOPNOTSUPP through the normal wasm64 SDK", async () => {
   const fixture = compileSdkFixture(new URL("./fixtures/gbm-device-retirement.c", import.meta.url), ["-lgbm", "-ldrm"], { arch: "wasm64" });
   try {

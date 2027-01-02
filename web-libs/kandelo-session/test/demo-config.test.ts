@@ -156,7 +156,7 @@ describe("runtime block", () => {
     it("rejects a leftover executionBackend and names the replacement", () => {
       for (const executionBackend of ["memory-group", "ordinary"]) {
         expect(() => validateKandeloDemoConfig(withProfile({ runtime: { executionBackend, features: [] } })))
-          .toThrow(/profiles\.m\.runtime\.executionBackend is no longer supported; declare the machine's memory group as profiles\.m\.runtime\.memoryGroup/);
+          .toThrow(/profiles\.m\.runtime\.executionBackend is no longer supported; declare the computer's memory group as profiles\.m\.runtime\.memoryGroup/);
       }
     });
   });
@@ -219,7 +219,7 @@ describe("runtime block", () => {
 });
 
 describe("init and web blocks", () => {
-  it("accepts a service machine", () => {
+  it("accepts a service computer", () => {
     expect(() => validateKandeloDemoConfig(withProfile({
       init: { target: "nginx" },
       web: { requiredPorts: [8080], probeHttp: true, probePath: "/wp-admin/" },
@@ -238,7 +238,7 @@ describe("init and web blocks", () => {
     }))).toThrow(/profiles\.m\.init\.target must be a bare service name/);
   });
 
-  // A machine can boot a program from the image directly as pid 1 instead
+  // A computer can boot a program from the image directly as pid 1 instead
   // of naming a dinit target, with no dinit tree at all.
   it("accepts a direct-program init with no dinit tree", () => {
     expect(() => validateKandeloDemoConfig(withProfile({
@@ -322,7 +322,7 @@ describe("init and web blocks", () => {
     }))).toThrow(/profiles\.m\.init\.cwd must be absolute/);
   });
 
-  // The third "what runs" shape: a command for the machine's login shell,
+  // The third "what runs" shape: a command for the computer's login shell,
   // which used to live one block away as presentation.autoCommand.
   it("accepts a shell-command init", () => {
     expect(resolveDemoInit(withProfile({
@@ -487,7 +487,7 @@ describe("identity, display, and defaultProfile", () => {
     );
   });
 
-  // Review Focus 4: a machine must not be able to wedge the UI.
+  // Review Focus 4: a computer must not be able to wedge the UI.
   it("rejects display minimums beyond any real viewport", () => {
     expect(() => validateKandeloDemoConfig(withProfile({
       display: { minWidth: 99999, minHeight: 100 },
@@ -546,7 +546,7 @@ describe("resolvers", () => {
     },
   } as unknown as KandeloDemoConfig;
 
-  // The schema is profile-only: a machine field is read from the selected
+  // The schema is profile-only: a computer field is read from the selected
   // profile or from nowhere. There is no top-level copy to fall back to, so
   // one profile's block can never answer for another's.
   it("reads runtime from the selected profile only", () => {
@@ -580,9 +580,9 @@ describe("resolvers", () => {
 });
 
 describe("profile-only schema", () => {
-  // A machine field at the top level used to resolve for every profile.
+  // A computer field at the top level used to resolve for every profile.
   // Rejecting it is what keeps one file from having two places to look —
-  // and silently ignoring a top-level `init` would boot a different machine
+  // and silently ignoring a top-level `init` would boot a different computer
   // than the file describes.
   it.each([
     ["init", { target: "nginx" }],
@@ -606,7 +606,7 @@ describe("profile-only schema", () => {
       profiles: { m: {} },
     } as unknown as KandeloDemoConfig)).toThrow(
       new RegExp(
-        `demo config declares ${key} at the top level; every machine field`
+        `demo config declares ${key} at the top level; every computer field`
           + " belongs to a profile",
       ),
     );
@@ -721,7 +721,7 @@ describe("image-owned exchange hints", () => {
     }));
     expect(config).not.toBeNull();
     expect(() => validateKandeloDemoConfig(config!)).toThrow(
-      /profiles\.unselected\.ingest is no longer supported: files reach a machine through Kandelo exchange/,
+      /profiles\.unselected\.ingest is no longer supported: files reach a computer through Kandelo exchange/,
     );
   });
 
@@ -731,7 +731,7 @@ describe("image-owned exchange hints", () => {
       ingest: { accept: [".wad"], targetPath: "/u.wad", maxBytes: 1 },
       profiles: { m: {} },
     } as unknown as KandeloDemoConfig)).toThrow(
-      /^ingest is no longer supported: files reach a machine through Kandelo exchange/,
+      /^ingest is no longer supported: files reach a computer through Kandelo exchange/,
     );
   });
 

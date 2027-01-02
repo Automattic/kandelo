@@ -88,8 +88,8 @@ pub extern "C" fn ge_interface() -> u32 {
 }
 
 /// The shell has a WebGL 2 context for the `gl` imports: render with it. The
-/// shell of a machine with no renderer never calls this. `display` is 1 on a
-/// display machine.
+/// shell of a computer with no renderer never calls this. `display` is 1 on a
+/// display computer.
 #[unsafe(no_mangle)]
 pub extern "C" fn ge_open(display: u32) {
     unsafe { &mut *EXECUTOR.0.get() }.backend_mut().open(display != 0);

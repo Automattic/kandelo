@@ -84,6 +84,7 @@ test("the computer namespace starts fresh without reading, migrating or cleaning
     const { browserComputerDirectory, browserComputerStorageName } = await import(urls.storage);
     const root = await navigator.storage.getDirectory();
     const kandelo = await root.getDirectoryHandle("kandelo", { create: true });
+    // The name of the old storage, not of the present one.
     const oldComputers = await kandelo.getDirectoryHandle("machines", { create: true });
     const id = crypto.randomUUID();
     const oldComputer = await oldComputers.getDirectoryHandle(id, { create: true });

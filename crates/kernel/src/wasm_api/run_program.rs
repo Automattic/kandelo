@@ -1,4 +1,4 @@
-//! The programs that the owner of the machine starts
+//! The programs that the owner of the computer starts
 //! (`runtime_core::owner_program`): from the order to the launch.
 
 use super::*;

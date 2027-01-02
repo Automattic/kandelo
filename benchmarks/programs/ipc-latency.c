@@ -6,7 +6,7 @@
  *   unix_round_trip_us        — a message to another process and back, both
  *                               sides in blocking recv
  *   unix_mbps                 — 16 MiB from another process, 16 KiB a call
- * tcp_*: the same over TCP to a listener in the same machine, and
+ * tcp_*: the same over TCP to a listener in the same computer, and
  *   tcp_connection_us         — connect, wait in epoll, accept with the
  *                               peer's address, set options, close both ends
  *

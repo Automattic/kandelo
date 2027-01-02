@@ -197,7 +197,7 @@ for (const kind of ["on", "off"] as const) {
             expect(counted(counts, nr).direct, `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(least);
           }
         } else if (program === "closed peer") {
-          // A TCP peer in the machine that closed (host/test/tcp-peer-closed.test.ts).
+          // A TCP peer in the computer that closed (host/test/tcp-peer-closed.test.ts).
           for (const [nr, least] of [[ABI_SYSCALLS.Sendto, 50], [ABI_SYSCALLS.Recvfrom, 50], [ABI_SYSCALLS.Close, 50]] as const) {
             expect(counted(counts, nr).direct, `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(least);
           }
@@ -341,7 +341,7 @@ for (const probe of groupedProbes) for (const kind of ["on", "off"] as const) {
   });
 }
 
-// A server that waits for a peer outside the machine, through
+// A server that waits for a peer outside the computer, through
 // BrowserComputer.fetchInKernel, as host/test/direct-syscall-glue.test.ts does
 // on Node.
 for (const kind of ["on", "off"] as const) {

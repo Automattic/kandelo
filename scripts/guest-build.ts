@@ -1,10 +1,10 @@
 /**
  * Run the plan `xtask guest-build` writes to standard input: a package build
- * command inside a Kandelo machine. The process exits with the guest command's
+ * command inside a Kandelo computer. The process exits with the guest command's
  * status (124 on timeout). See docs/package-management.md, "Building inside
  * Kandelo".
  *
- * WHY TypeScript: it boots the machine on the Node host, which is the host
+ * WHY TypeScript: it boots the computer on the Node host, which is the host
  * that can mount build directories.
  */
 import { closeSync, openSync, readFileSync, writeSync } from "node:fs";

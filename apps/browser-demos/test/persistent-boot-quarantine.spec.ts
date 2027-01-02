@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { expect, type Page } from "../playwright-test";
 import type { ActiveComputer } from "../../../web-libs/kandelo-session/src/kernel-host";
-import { galleryProductForProfile, vfsImageUrlForProduct } from "./support/kandelo-machine";
+import { galleryProductForProfile, vfsImageUrlForProduct } from "./support/kandelo-computer";
 import { opfsTest as test } from "./support/opfs-page";
 
 interface QuarantineProbe {

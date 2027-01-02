@@ -389,7 +389,7 @@ SKIP_SLOW_TESTS=1 SKIP_ONLINE_TESTS=1 SKIP_PERF_SENSITIVE=1 \
   scripts/run-php-upstream-tests.sh --host node --timeout 60000 --json \
   ext/opcache/tests/bool_cp_in_pass1.phpt
 
-# Full Node rerun; use --jobs on a machine with enough memory.
+# Full Node rerun; use --jobs on a computer with enough memory.
 SKIP_SLOW_TESTS=1 SKIP_ONLINE_TESTS=1 SKIP_PERF_SENSITIVE=1 \
   scripts/run-php-upstream-tests.sh --host node --all --jobs 6 \
   --timeout 120000 --json

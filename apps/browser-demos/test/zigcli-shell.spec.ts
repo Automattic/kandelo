@@ -1,6 +1,6 @@
 import { expect } from "../playwright-test";
 import { test } from "./support/persistent-page";
-import { gotoMachineOrSkip } from "./support/kandelo-machine";
+import { gotoComputerOrSkip } from "./support/kandelo-computer";
 import { runTerminalCommand } from "./support/terminal-command";
 
 test("the shell runs the Zig tree, loc and hexdump commands", async ({ page }) => {
@@ -10,7 +10,7 @@ test("the shell runs the Zig tree, loc and hexdump commands", async ({ page }) =
     const image = encodeURIComponent("/@kandelo-partial/image.kandelo-disk");
     await page.goto(`/?vfs=${image}&profile=shell`);
   } else {
-    await gotoMachineOrSkip(page, "shell");
+    await gotoComputerOrSkip(page, "shell");
   }
   await expect.poll(() => page.locator(".xterm-rows").first().textContent(), {
     timeout: 120_000,

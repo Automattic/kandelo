@@ -248,7 +248,7 @@ mod tests {
     fn an_epoll_wait_never_looks_for_itself() {
         let mut parks = Parks::new();
         park(&mut parks, None, 41);
-        assert_eq!(parks.next_timeout_ns(0), None, "an idle machine sleeps");
+        assert_eq!(parks.next_timeout_ns(0), None, "an idle computer sleeps");
         assert_eq!(due(&mut parks, Some(1_000_000_000), false), []);
         parks.note_source_ready(WakeSource::Readiness);
         let id = due(&mut parks, None, false)[0];

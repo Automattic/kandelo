@@ -22,14 +22,14 @@
  * the limit is reservation accounting, not physical memory. Plain
  * (non-growable) SharedArrayBuffers are not charged this way.
  *
- * A Kandelo machine declaring 1 GiB per process, 1 GiB for the kernel, and
+ * A Kandelo computer declaring 1 GiB per process, 1 GiB for the kernel, and
  * 1 GiB for the root filesystem spends most of that pool on a single boot, so
- * the second machine in a page cannot allocate. V8 (Chrome, Node) reserves
+ * the second computer in a page cannot allocate. V8 (Chrome, Node) reserves
  * address space lazily and has no comparable pool, which is why this only
  * surfaces on Safari and Bun.
  *
  * These profiles are honest resource budgets, not per-demo special cases: a
- * machine that does not fit its host's budget must fail visibly rather than be
+ * computer that does not fit its host's budget must fail visibly rather than be
  * papered over.
  */
 
@@ -51,7 +51,7 @@ import { isJavaScriptCoreUserAgent } from "./user-agent";
  * worker. The executor's memory is private (not shared), but its maximum is
  * still a declared ceiling, so it is budgeted here like the others. 16 MiB is
  * about four times the executor's worst-case slice-1 working set; see
- * `GPU_EXECUTOR_MAX_PAGES` (kgpu/protocol.ts) for the arithmetic. A machine
+ * `GPU_EXECUTOR_MAX_PAGES` (kgpu/protocol.ts) for the arithmetic. A computer
  * runs at most one GPU worker, started only when a guest first renders.
  */
 export const GPU_EXECUTOR_RESERVATION_BYTES = GPU_EXECUTOR_MAX_PAGES * 65536;
@@ -93,7 +93,7 @@ export interface RuntimeMemoryProfile {
    */
   readonly preforkServiceProcesses: number;
   /**
-   * Bytes all of a machine's memory groups together may reserve.
+   * Bytes all of a computer's memory groups together may reserve.
    *
    * The kernel creates groups and charges each one's whole budget against
    * this total when the group is created. A group's backing is one shared
@@ -106,10 +106,10 @@ export interface RuntimeMemoryProfile {
    * The largest budget the app asks for when it creates the group an image's
    * display programs share. An image states the size its programs want; a
    * host with a small reservation pool grants less (`limitMemoryGroup`,
-   * machine-display.ts in kandelo-session).
+   * computer-display.ts in kandelo-session).
    */
   readonly memoryGroupMaximumBytes: number;
-  /** Most memory groups a machine may have at once. */
+  /** Most memory groups a computer may have at once. */
   readonly memoryGroupMaximumGroups: number;
 }
 
@@ -162,7 +162,7 @@ export const DESKTOP_MEMORY_PROFILE: RuntimeMemoryProfile = {
  * in its own shared buffer beside a 256 MiB kernel. Folding the two keeps the
  * capacity and lowers the declared total from 1 GiB to 768 MiB. Checked on
  * the iOS 27 Simulator (iPhone 16 Pro, 2026-10-08) with the kernel-owned
- * filesystem: the lamp, nginx-php, wordpress-sqlite and quake machines each
+ * filesystem: the lamp, nginx-php, wordpress-sqlite and quake computers each
  * booted in turn in one Safari session.
  */
 export const CONSTRAINED_MEMORY_PROFILE: RuntimeMemoryProfile = {
@@ -195,14 +195,14 @@ export function runtimeMemoryProfileById(
   return RUNTIME_MEMORY_PROFILES.find((p) => p.id === id);
 }
 
-/** Total address space one machine declares under `profile`, in bytes,
+/** Total address space one computer declares under `profile`, in bytes,
  * with `gpuWorkers` (0 or 1) kgpu GPU workers running, `memoryGroupBytes`
  * of memory-group budget in groups that have launched a program, and
  * `forkResumeGeneratorPages`, the ceiling of the kernel's one fork-resume
  * generator (`forkResumeGeneratorMaxPages` of the maps it holds). The
- * machine's ceiling for the memory-group term is
+ * computer's ceiling for the memory-group term is
  * `profile.memoryGroupTotalBytes`. */
-export function declaredMachineReservationBytes(
+export function declaredComputerReservationBytes(
   profile: RuntimeMemoryProfile,
   liveProcesses: number,
   gpuWorkers = 0,
@@ -246,7 +246,7 @@ export interface RuntimeMemoryEnvironment {
 export interface RuntimeMemoryProfileSignals {
   /** Engine charges declared ceilings against a shared reservation pool. */
   readonly chargesDeclaredCeilings: boolean;
-  /** That pool is small enough that a machine must budget against it. */
+  /** That pool is small enough that a computer must budget against it. */
   readonly smallReservationPool: boolean;
 }
 

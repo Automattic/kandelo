@@ -5,7 +5,7 @@ import { KernelReentrantEntryError } from "../src/kernel/entry-gate";
 import type { KernelDriver } from "../src/kernel/driver";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
-import { giveInput } from "./support/machine-requests";
+import { giveInput } from "./support/computer-requests";
 
 let program: ReturnType<typeof compileSdkFixture>;
 beforeAll(() => {

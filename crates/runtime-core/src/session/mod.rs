@@ -1,9 +1,9 @@
-//! The network of a session: a few Kandelo machines on one link.
+//! The network of a session: a few Kandelo computers on one link.
 //!
 //! The link is 10.89.0.0/24. One computer hosts the session as 10.89.0.1 and
 //! gives every joiner an address. Joiners have a link to the host alone, which
-//! passes on what they send each other. The host of each machine only carries
-//! frames ([`Machine`]); who has which address, name and port, and where a
+//! passes on what they send each other. The host of each computer only carries
+//! frames ([`SessionComputer`]); who has which address, name and port, and where a
 //! datagram or a connection goes, is decided here. The frames are in [`wire`],
 //! connections in [`tcp`], and what the kernel does for it is in [`link`].
 
@@ -11,7 +11,7 @@ mod link;
 mod tcp;
 pub mod wire;
 
-pub use link::{expire, hosts, next_deadline, settle, with, with_machine};
+pub use link::{expire, hosts, next_deadline, settle, with, with_computer};
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -45,7 +45,7 @@ pub enum FrameKind {
     Tcp = 2,
 }
 
-/// Which sockets of a machine a datagram is for.
+/// Which sockets of a computer a datagram is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cast {
     /// The first one that takes it.
@@ -56,8 +56,8 @@ pub enum Cast {
     Multicast([u8; 4]),
 }
 
-/// What a session needs of its machine.
-pub trait Machine {
+/// What a session needs of its computer.
+pub trait SessionComputer {
     /// Hand a frame to a link. `false` if the link is full; the host then
     /// reports when it has room.
     fn send(&mut self, link: u32, kind: FrameKind, frame: &[u8]) -> bool;
@@ -65,9 +65,9 @@ pub trait Machine {
     /// Queue a connection at the server on `to`'s port. Returns the pipe that
     /// carries what the client sends; the next one carries the answers.
     fn accept(&mut self, to: Endpoint, from: Endpoint) -> Result<usize, Errno>;
-    /// Give a datagram to this machine's sockets. Returns whether one is there.
+    /// Give a datagram to this computer's sockets. Returns whether one is there.
     fn deliver(&mut self, datagram: &Datagram, cast: Cast) -> bool;
-    /// Where this machine's programs receive datagrams.
+    /// Where this computer's programs receive datagrams.
     fn udp_bound(&mut self) -> Vec<Endpoint>;
     fn now_ns(&mut self) -> i64;
 }
@@ -85,7 +85,7 @@ pub enum Role {
 /// The way to one member. A joiner has one, to the host.
 #[derive(Debug)]
 struct Link {
-    /// The number the machine's host knows it by.
+    /// The number the computer's host knows it by.
     number: u32,
     max_payload: u32,
     max_tcp_data: u32,
@@ -111,7 +111,7 @@ pub struct Session {
     /// Why the last session ended by itself.
     ended: Option<String>,
 
-    /// The other members' ports, and what this machine has told of its own.
+    /// The other members' ports, and what this computer has told of its own.
     remote_udp: Vec<Binding>,
     remote_tcp: Vec<Binding>,
     announced_udp: Vec<Binding>,
@@ -197,12 +197,12 @@ impl Session {
         self.role
     }
 
-    /// This machine's address, while it is in a session.
+    /// This computer's address, while it is in a session.
     pub fn address(&self) -> Option<[u8; 4]> {
         self.me.map(wire::address)
     }
 
-    /// Whether the session, and not the machine's way to the internet, carries
+    /// Whether the session, and not the computer's way to the internet, carries
     /// what goes to `address`.
     pub fn routes(&self, address: [u8; 4]) -> bool {
         wire::member(address).is_some()
@@ -252,7 +252,7 @@ impl Session {
         serde_json::to_vec(&snapshot).expect("plain data")
     }
 
-    /// Start a session with this machine as its host.
+    /// Start a session with this computer as its host.
     pub fn host(&mut self) -> Result<(), Errno> {
         if self.role != Role::Offline {
             return Err(Errno::EISCONN);
@@ -271,16 +271,16 @@ impl Session {
         &mut self,
         link: u32,
         (max_payload, max_tcp_data): (u32, u32),
-        machine: &mut dyn Machine,
+        computer: &mut dyn SessionComputer,
     ) -> Result<(), Errno> {
         if self.role != Role::Offline {
             return Err(Errno::EISCONN);
         }
         self.begin(Role::Joining);
-        self.join_deadline = Some(machine.now_ns().saturating_add(JOIN_TIME_NS));
+        self.join_deadline = Some(computer.now_ns().saturating_add(JOIN_TIME_NS));
         self.links.insert(HOST, Link { number: link, max_payload, max_tcp_data, directory_due: false });
-        if !self.control(HOST, &Control::Hello, machine) {
-            self.drop_link(HOST, "the link takes no control message", false, machine);
+        if !self.control(HOST, &Control::Hello, computer) {
+            self.drop_link(HOST, "the link takes no control message", false, computer);
             return Err(Errno::ENETUNREACH);
         }
         Ok(())
@@ -315,10 +315,10 @@ impl Session {
     }
 
     /// Leave the session. A host that leaves ends it for everyone.
-    pub fn leave(&mut self, machine: &mut dyn Machine) {
+    pub fn leave(&mut self, computer: &mut dyn SessionComputer) {
         for member in self.links.keys().copied().collect::<Vec<_>>() {
             if let Some(link) = self.links.remove(&member) {
-                machine.close_link(link.number, "the local segment closed");
+                computer.close_link(link.number, "the local segment closed");
             }
         }
         self.end(None);
@@ -330,9 +330,9 @@ impl Session {
         self.ended = reason.map(String::from);
     }
 
-    fn drop_link(&mut self, member: u8, reason: &str, force: bool, machine: &mut dyn Machine) {
+    fn drop_link(&mut self, member: u8, reason: &str, force: bool, computer: &mut dyn SessionComputer) {
         let Some(link) = self.links.remove(&member) else { return };
-        machine.close_link(link.number, reason);
+        computer.close_link(link.number, reason);
         if self.role == Role::Hosting {
             self.cut_streams(Some(member), force);
             self.members.remove(&member);
@@ -351,9 +351,9 @@ impl Session {
     }
 
     /// The host lost a link.
-    pub fn link_closed(&mut self, number: u32, reason: &str, machine: &mut dyn Machine) {
+    pub fn link_closed(&mut self, number: u32, reason: &str, computer: &mut dyn SessionComputer) {
         if let Some(member) = self.link_member(number) {
-            self.drop_link(member, reason, false, machine);
+            self.drop_link(member, reason, false, computer);
         }
     }
 
@@ -363,7 +363,7 @@ impl Session {
         number: u32,
         kind: FrameKind,
         frame: &[u8],
-        machine: &mut dyn Machine,
+        computer: &mut dyn SessionComputer,
     ) {
         let Some(from) = self.link_member(number) else { return };
         let taken = match kind {
@@ -374,11 +374,11 @@ impl Session {
                     self.control_from_host(control)
                 }
             }),
-            FrameKind::Udp => self.udp_from(from, frame, machine),
-            FrameKind::Tcp => self.tcp_from(from, frame, machine),
+            FrameKind::Udp => self.udp_from(from, frame, computer),
+            FrameKind::Tcp => self.tcp_from(from, frame, computer),
         };
         if let Err(Broken(reason)) = taken {
-            self.drop_link(from, reason, true, machine);
+            self.drop_link(from, reason, true, computer);
         }
     }
 
@@ -417,7 +417,7 @@ impl Session {
             return Err(Broken("the host must send a directory"));
         };
         if self.me.is_some_and(|me| me != receiver) {
-            return Err(Broken("the host changed this machine's address"));
+            return Err(Broken("the host changed this computer's address"));
         }
         let link = self.links.get(&HOST).ok_or(Broken("no link"))?;
         let this = members.iter().find(|member| member.id == receiver).expect("checked");
@@ -454,10 +454,10 @@ impl Session {
         crate::outside_pipes::mark_session();
     }
 
-    fn control(&self, member: u8, control: &Control, machine: &mut dyn Machine) -> bool {
+    fn control(&self, member: u8, control: &Control, computer: &mut dyn SessionComputer) -> bool {
         self.links
             .get(&member)
-            .is_some_and(|link| machine.send(link.number, FrameKind::Control, &control.encode()))
+            .is_some_and(|link| computer.send(link.number, FrameKind::Control, &control.encode()))
     }
 
     /// The link that leads to a member.
@@ -470,11 +470,11 @@ impl Session {
         to: Endpoint,
         kind: FrameKind,
         frame: &[u8],
-        machine: &mut dyn Machine,
+        computer: &mut dyn SessionComputer,
     ) -> bool {
         wire::member(to.address)
             .and_then(|member| self.link_to(member))
-            .is_some_and(|link| machine.send(link.number, kind, frame))
+            .is_some_and(|link| computer.send(link.number, kind, frame))
     }
 
     /// The most data that a TCP frame to a member may have.
@@ -488,7 +488,7 @@ impl Session {
         self.link_to(member).map_or(0, |link| link.max_payload).min(limit) as usize
     }
 
-    fn tcp_from(&mut self, from: u8, frame: &[u8], machine: &mut dyn Machine) -> Result<(), Broken> {
+    fn tcp_from(&mut self, from: u8, frame: &[u8], computer: &mut dyn SessionComputer) -> Result<(), Broken> {
         let decoded = wire::TcpFrame::decode(frame)?;
         let known = |address| wire::member(address).filter(|id| self.members.contains_key(id));
         let (Some(me), Some(source), Some(target)) =
@@ -503,18 +503,18 @@ impl Session {
             return Err(Broken("a TCP frame from another member's address"));
         }
         if target == me {
-            return self.receive_tcp(&decoded, machine);
+            return self.receive_tcp(&decoded, computer);
         }
         // The host keeps nothing for the members, so what it cannot pass on
         // would be lost inside a connection.
-        if self.transmit(decoded.to, FrameKind::Tcp, frame, machine) {
+        if self.transmit(decoded.to, FrameKind::Tcp, frame, computer) {
             Ok(())
         } else {
             Err(Broken("a TCP frame that could not be passed on"))
         }
     }
 
-    fn udp_from(&mut self, from: u8, frame: &[u8], machine: &mut dyn Machine) -> Result<(), Broken> {
+    fn udp_from(&mut self, from: u8, frame: &[u8], computer: &mut dyn SessionComputer) -> Result<(), Broken> {
         let limit = self.links.get(&from).map_or(0, |link| link.max_payload) as usize;
         let datagram = Datagram::decode(frame, limit)?;
         let (Some(me), Some(source)) = (
@@ -531,18 +531,18 @@ impl Session {
             return Err(Broken("a datagram from another member's address"));
         }
         if !to_all {
-            let _ = self.send_to_one(&datagram, machine);
-        } else if self.role == Role::Joined || self.admit_broadcast(source, machine) {
-            self.send_to_all(&datagram, Some(source), machine);
+            let _ = self.send_to_one(&datagram, computer);
+        } else if self.role == Role::Joined || self.admit_broadcast(source, computer) {
+            self.send_to_all(&datagram, Some(source), computer);
         }
         Ok(())
     }
 
-    /// Send a datagram of one of this machine's programs.
+    /// Send a datagram of one of this computer's programs.
     pub fn send_datagram(
         &mut self,
         datagram: &Datagram,
-        machine: &mut dyn Machine,
+        computer: &mut dyn SessionComputer,
     ) -> Result<(), Errno> {
         let me = self.me.ok_or(Errno::ENETUNREACH)?;
         if !wire::owns(me, datagram.from.address) {
@@ -550,20 +550,20 @@ impl Session {
         }
         if !self.announced_udp.iter().any(|binding| binding.port == datagram.from.port) {
             // An answer may come before the kernel next settles.
-            self.announce_udp(machine);
-            self.publish_directory(machine);
+            self.announce_udp(computer);
+            self.publish_directory(computer);
         }
         let from = Endpoint { address: wire::address(me), ..datagram.from };
         let datagram = Datagram { from, ..*datagram };
         let to = datagram.to.address;
         if !is_broadcast(to) && !is_multicast(to) {
-            return self.send_to_one(&datagram, machine);
+            return self.send_to_one(&datagram, computer);
         }
         if self.role == Role::Hosting {
-            if self.admit_broadcast(me, machine) {
+            if self.admit_broadcast(me, computer) {
                 // The sender's own copy of a multicast is the kernel's to make
                 // (`IP_MULTICAST_LOOP`).
-                self.send_to_all(&datagram, is_multicast(to).then_some(me), machine);
+                self.send_to_all(&datagram, is_multicast(to).then_some(me), computer);
             }
             return Ok(());
         }
@@ -572,48 +572,48 @@ impl Session {
             return Err(Errno::EMSGSIZE);
         }
         if is_broadcast(to) {
-            machine.deliver(&datagram, Cast::Broadcast);
+            computer.deliver(&datagram, Cast::Broadcast);
         }
-        self.forward(HOST, &datagram, machine)
+        self.forward(HOST, &datagram, computer)
     }
 
-    fn send_to_one(&self, datagram: &Datagram, machine: &mut dyn Machine) -> Result<(), Errno> {
+    fn send_to_one(&self, datagram: &Datagram, computer: &mut dyn SessionComputer) -> Result<(), Errno> {
         let member = wire::member(datagram.to.address)
             .filter(|id| self.members.contains_key(id))
             .ok_or(Errno::EHOSTUNREACH)?;
         if Some(member) == self.me {
-            let taken = machine.deliver(datagram, Cast::One);
+            let taken = computer.deliver(datagram, Cast::One);
             return if taken { Ok(()) } else { Err(Errno::ECONNREFUSED) };
         }
         if !self.remote_udp.iter().any(|port| port.owner == member && port.port == datagram.to.port) {
             return Err(Errno::ECONNREFUSED);
         }
-        self.forward(member, datagram, machine)
+        self.forward(member, datagram, computer)
     }
 
     fn forward(
         &self,
         member: u8,
         datagram: &Datagram,
-        machine: &mut dyn Machine,
+        computer: &mut dyn SessionComputer,
     ) -> Result<(), Errno> {
         if datagram.data.len() > self.max_payload(member) {
             return Err(Errno::EMSGSIZE);
         }
         let link = self.link_to(member).ok_or(Errno::ENETUNREACH)?;
-        let taken = machine.send(link.number, FrameKind::Udp, &datagram.encode());
+        let taken = computer.send(link.number, FrameKind::Udp, &datagram.encode());
         if taken { Ok(()) } else { Err(Errno::EAGAIN) }
     }
 
     /// Deliver a broadcast or a multicast here and, on the host, to every
     /// member that listens on its port, except to `without`.
-    fn send_to_all(&self, datagram: &Datagram, without: Option<u8>, machine: &mut dyn Machine) {
+    fn send_to_all(&self, datagram: &Datagram, without: Option<u8>, computer: &mut dyn SessionComputer) {
         let to = datagram.to.address;
         let multicast = is_multicast(to);
         let me = self.me.expect("in a session");
         if without != Some(me) {
             let here = Cast::Multicast(wire::address(me));
-            machine.deliver(datagram, if multicast { here } else { Cast::Broadcast });
+            computer.deliver(datagram, if multicast { here } else { Cast::Broadcast });
         }
         if self.role != Role::Hosting {
             return;
@@ -623,13 +623,13 @@ impl Session {
                 port.owner == member && port.port == datagram.to.port && port.addr == [0; 4]
             });
             if listens {
-                let _ = self.forward(member, datagram, machine);
+                let _ = self.forward(member, datagram, computer);
             }
         }
     }
 
-    fn admit_broadcast(&mut self, member: u8, machine: &mut dyn Machine) -> bool {
-        let now = machine.now_ns();
+    fn admit_broadcast(&mut self, member: u8, computer: &mut dyn SessionComputer) -> bool {
+        let now = computer.now_ns();
         let full = BROADCASTS * SECOND_NS;
         let budget = self.budgets.entry(member).or_insert(Budget { left: full, at: now });
         let since = now.saturating_sub(budget.at).clamp(0, SECOND_NS);
@@ -647,20 +647,20 @@ impl Session {
         self.announced_tcp.iter().any(|binding| binding.port == port)
     }
 
-    /// Whether one more port of this machine fits in the directory.
+    /// Whether one more port of this computer fits in the directory.
     pub fn has_room_for(&self, tcp: bool, port: u16) -> bool {
         let known = if tcp { &self.announced_tcp } else { &self.announced_udp };
         known.iter().any(|binding| binding.port == port)
             || self.announced_udp.len() + self.announced_tcp.len() < MAX_BINDINGS
     }
 
-    fn announce_udp(&mut self, machine: &mut dyn Machine) {
-        let bound = machine.udp_bound();
-        self.announce(false, &bound, machine);
+    fn announce_udp(&mut self, computer: &mut dyn SessionComputer) {
+        let bound = computer.udp_bound();
+        self.announce(false, &bound, computer);
     }
 
-    /// Tell the members which ports this machine's programs have now.
-    fn announce(&mut self, tcp: bool, bound: &[Endpoint], machine: &mut dyn Machine) {
+    /// Tell the members which ports this computer's programs have now.
+    fn announce(&mut self, tcp: bool, bound: &[Endpoint], computer: &mut dyn SessionComputer) {
         let me = self.me.expect("in a session");
         let mut wanted: Vec<Binding> = Vec::new();
         for endpoint in bound.iter().filter(|endpoint| wire::owns(me, endpoint.address)) {
@@ -686,7 +686,7 @@ impl Session {
             // A binding that only moved is replaced below.
             let gone = !kept && !moved && self.tell_host(
                 if tcp { Control::Unlisten { id } } else { Control::Unbind { id } },
-                machine,
+                computer,
             );
             changed |= gone;
             if !gone {
@@ -702,7 +702,7 @@ impl Session {
             let (id, addr, port) = (binding.id.clone(), binding.addr, binding.port);
             if self.tell_host(
                 if tcp { Control::Listen { id, addr, port } } else { Control::Bind { id, addr, port } },
-                machine,
+                computer,
             ) {
                 changed = true;
                 match at {
@@ -718,23 +718,23 @@ impl Session {
     }
 
     /// The host of a session has nobody to tell.
-    fn tell_host(&self, control: Control, machine: &mut dyn Machine) -> bool {
-        self.role == Role::Hosting || self.control(HOST, &control, machine)
+    fn tell_host(&self, control: Control, computer: &mut dyn SessionComputer) -> bool {
+        self.role == Role::Hosting || self.control(HOST, &control, computer)
     }
 
     /// Do what is due: announce ports, answer the links and move the data of
-    /// connections. `tcp` is where this machine's programs listen.
-    pub fn settle(&mut self, tcp: &[Endpoint], machine: &mut dyn Machine) {
+    /// connections. `tcp` is where this computer's programs listen.
+    pub fn settle(&mut self, tcp: &[Endpoint], computer: &mut dyn SessionComputer) {
         if self.me.is_none() {
             return;
         }
-        self.announce_udp(machine);
-        self.announce(true, tcp, machine);
-        self.publish_directory(machine);
-        self.pump_streams(machine);
+        self.announce_udp(computer);
+        self.announce(true, tcp, computer);
+        self.publish_directory(computer);
+        self.pump_streams(computer);
     }
 
-    fn publish_directory(&mut self, machine: &mut dyn Machine) {
+    fn publish_directory(&mut self, computer: &mut dyn SessionComputer) {
         let all = |own: &[Binding], others: &[Binding]| own.iter().chain(others).cloned().collect();
         for (&receiver, link) in self.links.iter_mut().filter(|(_, link)| link.directory_due) {
             let directory = Control::Directory {
@@ -744,7 +744,7 @@ impl Session {
                 tcp_bindings: all(&self.announced_tcp, &self.remote_tcp),
             };
             // A full link gets the then current one when it has room.
-            link.directory_due = !machine.send(link.number, FrameKind::Control, &directory.encode());
+            link.directory_due = !computer.send(link.number, FrameKind::Control, &directory.encode());
         }
     }
 
@@ -753,10 +753,10 @@ impl Session {
         [self.join_deadline, self.next_connect_deadline()].into_iter().flatten().min()
     }
 
-    pub fn expire(&mut self, now: i64, machine: &mut dyn Machine) {
+    pub fn expire(&mut self, now: i64, computer: &mut dyn SessionComputer) {
         if self.join_deadline.is_some_and(|deadline| deadline <= now) {
             let reason = "the hosting computer did not assign an address within 30 seconds";
-            self.drop_link(HOST, reason, false, machine);
+            self.drop_link(HOST, reason, false, computer);
         }
         self.expire_connects(now);
     }

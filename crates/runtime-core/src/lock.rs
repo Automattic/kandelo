@@ -1,4 +1,4 @@
-//! Machine-wide POSIX advisory file-lock state.
+//! Computer-wide POSIX advisory file-lock state.
 //!
 //! Keeping every normalized record in one geometrically-grown, high-water
 //! `Vec` avoids allocator churn and bounds retained capacity. A file-first
@@ -12,7 +12,7 @@ use core::cmp::Ordering;
 
 use wasm_posix_shared::Errno;
 
-/// Maximum number of normalized records retained by one machine.
+/// Maximum number of normalized records retained by one computer.
 pub const MAX_ADVISORY_LOCK_RECORDS: usize = 4096;
 
 /// Stable identity of an open file description.
@@ -184,7 +184,7 @@ pub struct LockMutation {
     pub may_unblock: bool,
 }
 
-/// The sole advisory-lock authority for a Kandelo machine.
+/// The sole advisory-lock authority for a Kandelo computer.
 pub struct AdvisoryLockManager {
     records: Vec<LockRecord>,
 }
@@ -494,7 +494,7 @@ impl AdvisoryLockManager {
         self.remove_owner(LockOwner::Process(pid))
     }
 
-    /// Remove OFD/flock locks after the last machine-wide OFD reference closes.
+    /// Remove OFD/flock locks after the last computer-wide OFD reference closes.
     pub fn remove_ofd(&mut self, ofd_id: OfdId) -> LockMutation {
         let before = self.records.len();
         self.records.retain(|record| {

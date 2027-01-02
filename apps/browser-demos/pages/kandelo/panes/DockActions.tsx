@@ -1,5 +1,5 @@
 // Image-declared dock buttons (`dockActions` in /etc/kandelo/demo.json) for
-// the display panes. Each one replaces the machine's foreground program with
+// the display panes. Each one replaces the computer's foreground program with
 // the image's `restart` command; runDemoDockAction owns how. A menu action
 // opens a list instead, and the chosen entry's command runs the same way.
 
@@ -38,7 +38,7 @@ interface Following {
 
 /**
  * The buttons for the dock and the toasts for the stage. `controls` is null
- * when the machine is not running or its image declares no actions.
+ * when the computer is not running or its image declares no actions.
  *
  * `frameCount` is the display's presented-frame counter. With one, the
  * command's output is followed until the display is presenting again. An
@@ -96,12 +96,12 @@ export function useDockActions(
     if (running !== null) return;
     stopFollowing();
     const generation = followingGenerationRef.current;
-    // A queued restart belongs to the machine it was asked of: not to one
+    // A queued restart belongs to the computer it was asked of: not to one
     // that stopped, nor to one booted in its place. Watch the host itself,
     // since this pane may unmount before the command is written.
-    let machineLeftRunning = host.getStatus() !== "running";
+    let computerLeftRunning = host.getStatus() !== "running";
     const unsubscribeStatus = host.subscribeStatus((value) => {
-      if (value !== "running") machineLeftRunning = true;
+      if (value !== "running") computerLeftRunning = true;
     });
     setError(null);
     setRunning({ id: buttonId, phase: "stopping" });
@@ -116,7 +116,7 @@ export function useDockActions(
         terminalPath,
         onPhase: async (phase) => {
           // Dispatch may still be waiting on the old prompt during teardown.
-          if (machineLeftRunning) throw new Error("Dock action cancelled");
+          if (computerLeftRunning) throw new Error("Dock action cancelled");
           // The pane can unmount mid-action. On /dev/fb0 it does exactly
           // that when this action ends the display's owner, so unmounting
           // ends progress following, not the restart the user asked for.
@@ -261,7 +261,7 @@ export function useDockActions(
 /**
  * A dock button that opens its action's entries above the dock. Entries an
  * image declares `unavailable` stay listed, disabled, with the reason: the
- * gap is part of what the machine can and cannot do.
+ * gap is part of what the computer can and cannot do.
  *
  * The list renders into document.body, fixed above the button: the dock's
  * control row clips what overflows it, and the stage above the dock (whose

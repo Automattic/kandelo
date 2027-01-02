@@ -99,7 +99,7 @@ pub fn set_pointer_range(width: u32, height: u32) {
 /// (0 = keyboard, 1 = pointer) and sized to `KEY_CNT` bits so every code
 /// Kandelo emits fits (keys `1..=KEY_MICMUTE`, `BTN_*` up to `BTN_EXTRA`).
 ///
-/// This mirrors Linux's per-device `dev->key`: it is machine-wide device
+/// This mirrors Linux's per-device `dev->key`: it is computer-wide device
 /// state shared by every open fd and every process. It therefore
 /// "survives fork" the same way the axis range does — it lives in the one
 /// kernel instance, not in per-process state serialized by `fork.rs` —

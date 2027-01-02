@@ -1,9 +1,9 @@
 # syntax=docker/dockerfile:1
 #
 # The Kandelo CI base image: a Linux container that GitHub's runner can use
-# as a job container and that presents as a Kandelo machine. Every program
+# as a job container and that presents as a Kandelo computer. Every program
 # in /bin, /sbin, /usr/bin and /usr/sbin is a shim that runs the guest
-# program of the same path in one Kandelo machine, which a daemon started
+# program of the same path in one Kandelo computer, which a daemon started
 # by the first shim holds. Homebrew is not here: kandelo-dev/brew's
 # Dockerfile installs it FROM this image. See
 # docs/plans/2026-12-10-kandelo-ci-container-design.md.

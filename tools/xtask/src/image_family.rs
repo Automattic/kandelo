@@ -1,7 +1,7 @@
 //! `xtask image-family stage`: render the generated files a service-family
 //! image composes.
 //!
-//! A family image (`web-stack-vfs`, `wordpress-family-vfs`) is one machine
+//! A family image (`web-stack-vfs`, `wordpress-family-vfs`) is one computer
 //! that runs several web activities, one at a time, on the same port.
 //! `images/vfs/scripts/build-image-family.sh` composes it. `web-stack` is
 //! built from packages on the shell, and its per-activity services are
@@ -11,7 +11,7 @@
 //! images' own files with a few exact rewrites, so this command reads them
 //! out of the component disks and rewrites them. For both families it adds
 //! a syslog wait to each activity service, and renders the service-activity
-//! control files (`/etc/kandelo/services.json`, `/etc/dinit.d/machine`,
+//! control files (`/etc/kandelo/services.json`, `/etc/dinit.d/computer`,
 //! `/usr/libexec/kandelo-service`, `/sbin/kandelo-init`) and the syslogd
 //! service. Each output is written to `<stage-dir>/<key>`, where
 //! `vfs-image build` takes it as `--artifact <key>=<file>` for the family's
@@ -207,7 +207,7 @@ fn family_artifacts(
     let mut artifacts = files;
     artifacts.extend([
         ("services".into(), activity_files.services),
-        ("machine".into(), activity_files.machine),
+        ("computer".into(), activity_files.computer),
         ("helper".into(), activity_files.helper),
         ("init".into(), activity_files.init),
         ("syslog-service".into(), SYSLOGD_SERVICE.into()),
@@ -274,8 +274,8 @@ fn repo_text(path: &str) -> Result<String, String> {
 
 /// Add a soft dependency on syslogd unless the service already has one.
 ///
-/// `waits-for`, not `depends-on`: a machine whose logging failed should still
-/// serve its pages. kandelo-init starts `machine` and the enabled activity in
+/// `waits-for`, not `depends-on`: a computer whose logging failed should still
+/// serve its pages. kandelo-init starts `computer` and the enabled activity in
 /// parallel, so each activity waits for the logger itself, or it could log
 /// before syslogd binds `/dev/log` and lose the messages that explain a
 /// failed start.
@@ -512,16 +512,16 @@ fn valid_target(target: &str) -> bool {
 
 struct ActivityFiles {
     services: String,
-    machine: String,
+    computer: String,
     helper: String,
     init: String,
 }
 
 /// The files that let a user switch between activities: the catalog the
-/// browser reads, the `machine` supervisor target, the `kandelo-service`
+/// browser reads, the `computer` supervisor target, the `kandelo-service`
 /// helper and `kandelo-init`.
 ///
-/// `machine` is what kandelo-init always starts, so waiting for syslogd there
+/// `computer` is what kandelo-init always starts, so waiting for syslogd there
 /// runs the logger on every boot whichever activity is enabled; it waits
 /// rather than depends, so a failed logger still lets the services start.
 fn render_service_activity_files(
@@ -568,7 +568,7 @@ fn render_service_activity_files(
     ];
     Ok(ActivityFiles {
         services: serde_json::to_string(&catalog).map_err(|error| error.to_string())?,
-        machine: format!("type = internal\nrestart = false\nwaits-for = {SYSLOGD}\n"),
+        computer: format!("type = internal\nrestart = false\nwaits-for = {SYSLOGD}\n"),
         helper: fill(HELPER_TEMPLATE, &values),
         init: fill(INIT_TEMPLATE, &values),
     })
@@ -612,13 +612,13 @@ esac
 if [ "$(id -u)" != 0 ]; then echo 'Service helper requires its delegated credentials' >&2; exit 1; fi
 control() { /sbin/dinitctl -p /run/kandelo-services/dinitctl "$@"; }
 if [ "$action" = list ] || [ "$action" = inspect ]; then
-  machine=0
-  if [ "$action" = inspect ]; then machine=1; fi
+  computer=0
+  if [ "$action" = inspect ]; then computer=1; fi
   enabled=-
   if [ -f /etc/kandelo/enabled-service ]; then enabled=$(cat /etc/kandelo/enabled-service); fi
   case "$enabled" in @@ALTERNATIVES@@|-) ;; *) echo 'Invalid enabled service configuration' >&2; exit 1 ;; esac
   snapshot=$(control list)
-  printf '%s\n' "$snapshot" | awk -v targets='@@TARGETS@@' -v machine="$machine" -v enabled="$enabled" '
+  printf '%s\n' "$snapshot" | awk -v targets='@@TARGETS@@' -v computer="$computer" -v enabled="$enabled" '
     {
       split(substr($0, 12), fields, " ")
       state = "unknown"
@@ -631,12 +631,12 @@ if [ "$action" = list ] || [ "$action" = inspect ]; then
       states[fields[1]] = state
     }
     END {
-      if (machine) printf "KANDELO_SERVICES\t1\n"
+      if (computer) printf "KANDELO_SERVICES\t1\n"
       else printf "%-24s %-12s %s\n", "ACTIVITY", "STATE", "NEXT BOOT"
       count = split(targets, activities, " ")
       for (activityIndex = 1; activityIndex <= count; activityIndex++) {
         activity = activities[activityIndex]
-        if (machine) printf "%s\t%s\t%s\n", activity, (activity in states ? states[activity] : "not-loaded"), (activity == enabled ? "enabled" : "disabled")
+        if (computer) printf "%s\t%s\t%s\n", activity, (activity in states ? states[activity] : "not-loaded"), (activity == enabled ? "enabled" : "disabled")
         else printf "%-24s %-12s %s\n", activity, (activity in states ? states[activity] : "not-loaded"), (activity == enabled ? "enabled" : "disabled")
       }
     }'
@@ -693,7 +693,7 @@ esac
 "#;
 
 /// `/sbin/kandelo-init`: enable the initial activity on first boot (or when
-/// the boot asks for a different one), then run dinit on `machine` and the
+/// the boot asks for a different one), then run dinit on `computer` and the
 /// enabled activity.
 const INIT_TEMPLATE: &str = r#"#!/bin/sh
 set -eu
@@ -713,12 +713,12 @@ fi
 enabled=$(cat /etc/kandelo/enabled-service)
 case "$enabled" in
 @@PORTS@@
-  -) exec /sbin/dinit --container -p /run/kandelo-services/dinitctl machine ;;
+  -) exec /sbin/dinit --container -p /run/kandelo-services/dinitctl computer ;;
   *) echo 'Invalid enabled service configuration' >&2; exit 2 ;;
 esac
 target=$enabled
 @@PREFLIGHT@@
-exec /sbin/dinit --container -p /run/kandelo-services/dinitctl machine "$enabled"
+exec /sbin/dinit --container -p /run/kandelo-services/dinitctl computer "$enabled"
 "#;
 
 #[cfg(test)]

@@ -58,7 +58,7 @@ export async function runImageActivityCommand(
   await retryImageActivityCleanup();
   assertCurrent();
   if (retained.size + activeCommands >= MAX_COMMANDS) throw new Error("Activity command cleanup is still pending; no command slot is available");
-  // Bind cleanup to this kernel before starting. A later machine switch must
+  // Bind cleanup to this kernel before starting. A later computer switch must
   // never redirect cancellation or release to its replacement kernel.
   const owner = host.captureOwnedJobs?.();
   if (!owner) throw new Error("The host cannot bind activity commands to their kernel owner");

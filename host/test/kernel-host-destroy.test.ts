@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { readMachineRequest } from "./support/machine-requests";
+import { readComputerRequest } from "./support/computer-requests";
 import { NodeComputer, internals } from "../src/owner/node/computer";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -84,7 +84,7 @@ describe("kernel host destroy containment boundary", () => {
       let allHeld!: () => void;
       const repliesHeld = new Promise<void>(resolve => { allHeld = resolve; });
       worker.postMessage = ((message: { type?: string; record?: Uint8Array; requestId?: number; request?: { url?: string } }, ...parameters: unknown[]) => {
-        if ((message.type === "machine_request" && readMachineRequest({ record: message.record! }).name === "/pending") ||
+        if ((message.type === "computer_request" && readComputerRequest({ record: message.record! }).name === "/pending") ||
           (message.type === "http_request" && message.request?.url === "/pending")) {
           if (typeof message.requestId !== "number" || blocked.size === 2) throw new Error("Invalid shutdown transport fixture request");
           blocked.add(message.requestId);
@@ -93,7 +93,7 @@ describe("kernel host destroy containment boundary", () => {
       }) as typeof worker.postMessage;
       worker.emit = ((event: string | symbol, ...parameters: unknown[]) => {
         const message = parameters[0] as { type?: string; requestId?: number; pieces?: Uint8Array[] } | undefined;
-        if (event === "message" && (message?.type === "response" || message?.type === "machine_answer") && blocked.has(message.requestId!)) {
+        if (event === "message" && (message?.type === "response" || message?.type === "computer_answer") && blocked.has(message.requestId!)) {
           held.add(message.requestId!);
           if (message.pieces !== undefined) heldRead = message.pieces.at(-1)!.slice(-3);
           if (held.size === 2) allHeld();

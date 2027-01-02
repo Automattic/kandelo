@@ -1,4 +1,4 @@
-// KMS on a kgpu display machine (Rust GPU slice 5 Task 8a, rulings G1, G6,
+// KMS on a kgpu display computer (Rust GPU slice 5 Task 8a, rulings G1, G6,
 // G8 and G13), on Node with the null backend: every KMS effect is a display
 // record in the kgpu ring, flips latch at the GPU worker's vblanks, and
 // while the device is down the kernel worker's timer completes them.
@@ -46,7 +46,7 @@ function groupedBuilt(name: string): Uint8Array {
 beforeAll(async () => {
   assertFreshGpuExecutor(root);
   mkdirSync(join(root, '.scratch'), { recursive: true });
-  directory = mkdtempSync(join(root, '.scratch/kgpu-machine-'));
+  directory = mkdtempSync(join(root, '.scratch/kgpu-computer-'));
   image = join(directory, 'rootfs.vfs');
   const fs = KandeloImageFs.create();
   try {
@@ -66,7 +66,7 @@ beforeAll(async () => {
 }, 300_000);
 afterAll(() => { if (directory) rmSync(directory, { recursive: true, force: true }); });
 
-/** One scenario of `fixtures/kgpu-host-worker.ts` on a display machine
+/** One scenario of `fixtures/kgpu-host-worker.ts` on a display computer
  * with no renderer (ruling G13). */
 async function scenario(name: string, extra: Record<string, unknown> = {}, renderer: 'webgl2' | 'null' = 'null'): Promise<any> {
   const registration = new URL('../node_modules/tsx/dist/esm/api/index.mjs', import.meta.url).href;
@@ -98,8 +98,8 @@ async function scenario(name: string, extra: Record<string, unknown> = {}, rende
 const lines = (stdout: string, prefix: string) =>
   stdout.split('\n').filter(line => line.startsWith(prefix + ' ')).map(line => line.split(' ').slice(1).map(Number));
 
-/** Pacing judged as a clock, not frame by frame (defect D3): on a loaded
- * machine a worker can miss a timer by a frame or so, which is no pacing
+/** Pacing judged as a clock, not frame by frame (defect D3): on a busy
+ * host system a worker can miss a timer by a frame or so, which is no pacing
  * defect, while a slow or fast clock moves the median and a stall shows as
  * one long interval. `gaps` are the times per vblank between flips (a
  * flip the program issued late spans more than one vblank). The median is
@@ -115,7 +115,7 @@ function expectVblankPacing(gaps: number[]): void {
   expect(Math.max(...gaps), `a stall, ${detail}`).toBeLessThanOrEqual(100);
 }
 
-describe('kgpu display machine', () => {
+describe('kgpu display computer', () => {
   it('kms_dumb_flips_at_the_gpu_workers_vblanks', async () => {
     // A mode on a dumb buffer, a gamma ramp and a cursor, then 30 flips
     // with events and a WAIT_VBLANK, all through display records: the
@@ -126,8 +126,8 @@ describe('kgpu display machine', () => {
     const flips = lines(r.stdout, 'flip');
     expect(flips).toHaveLength(30);
     // Each flip completes at a later vblank than the last: the next one
-    // when the program keeps up, a later one when it missed a frame (a
-    // loaded machine), and the vblanks keep the mode's period.
+    // when the program keeps up, a later one when it missed a frame (on a
+    // busy host system), and the vblanks keep the mode's period.
     const steps = flips.slice(1).map(([seq], i) => seq! - flips[i]![0]!);
     expect(steps.every(step => step >= 1), r.stdout).toBe(true);
     expect(steps.filter(step => step === 1).length, r.stdout).toBeGreaterThanOrEqual(steps.length / 2);
@@ -143,7 +143,7 @@ describe('kgpu display machine', () => {
     // Rust GPU slice 7 Task 2 (B1): wlroots' pixman renderer lights the
     // CRTC with a blocking atomic modeset of a dumb buffer, and no other
     // call of it touches the GPU. The commit parks its caller (EAGAIN)
-    // until the vblank that completes it, which on a display machine is
+    // until the vblank that completes it, which on a display computer is
     // the GPU worker's; its display records are what start that worker.
     // So they reach the outbox, and kick the host, in the kernel entry
     // that applied the commit, though the parked call gets no wake-event
@@ -298,7 +298,7 @@ describe('the presenter and the display sink (Task 8b)', () => {
   it('display_owner_is_released_with_its_master (Task 8, I1)', async () => {
     // The pane's stats slot 8 is the DRM master's pid, which the app waits
     // to see cleared before it hands the display to another program
-    // (App.tsx launchActivity). On a display machine it was written only
+    // (App.tsx launchActivity). On a display computer it was written only
     // after a vblank, and the GPU worker's clock stops when no flip is
     // pending, so once the master exited the slot kept its pid and every
     // later display launch waited out its deadline. It must read 0 as soon

@@ -7,7 +7,7 @@ import {
 
 /**
  * A bounded window for the persistent AudioWorklet realm. A subarray of kernel
- * Memory would retain its entire address-space reservation after machine exit.
+ * Memory would retain its entire address-space reservation after computer exit.
  * Rust owns configuration/production; the worklet alone advances consumption.
  * This relay copies bytes and cursor publications, never advances the clock or
  * adds queue capacity. Its timer runs in the kernel Worker, not browser main,

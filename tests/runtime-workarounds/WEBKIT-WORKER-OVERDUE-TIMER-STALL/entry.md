@@ -46,7 +46,7 @@ Worker supervisor"):
 3. the spare reads its init from that port, a second message.
 
 The spare has allocated memory: it prepares a kernel instance while it waits.
-So on a machine idle for a second or more, `fork`, `exec`, `posix_spawn` and
+So on a computer idle for a second or more, `fork`, `exec`, `posix_spawn` and
 `pthread_create` each took one second longer, and sometimes two when the
 supervisor stalled as well. With `directSyscalls: false` the kernel Worker
 posts the init straight to the spare, one message, so a launch rarely meets
@@ -74,16 +74,16 @@ an allocation the engine's timer falls due varies (see Evidence).
 Costs and limits:
 
 - Battery life is why the turns end; a repeating 250 ms timer also prevents
-  the stall. An idle machine has five Workers that take turns: the
+  the stall. An idle computer has five Workers that take turns: the
   supervisor, the kernel Worker, the retirement checks Worker and two spares.
   Together they wake at most 55 times after an activity, against 72,000 times
   an hour with the repeating timer. Counted in Kandelo on Playwright WebKit
-  27.2 before the retirement checks Worker existed, a machine whose one
+  27.2 before the retirement checks Worker existed, a computer whose one
   process forked and then slept for 150 s took nine turns in each of the four
   Workers, the last 128 s after the fork, and no message restarted them. The
   tenth and eleventh were not reached.
 - A Worker that stays active takes at most four turns a second.
-- The kernel Worker has other timers that run on an idle machine and wake it
+- The kernel Worker has other timers that run on an idle computer and wake it
   far more often than these turns.
 - Syscalls are not messages. While guests make requests, the timer for
   `WEBKIT-WORKER-WAITASYNC-LOST-WAKE` keeps the kernel Worker turning, and

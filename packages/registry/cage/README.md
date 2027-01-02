@@ -38,5 +38,5 @@ fails unless `cage.wasm` reaches the GPU only through the driver's
 `kandelo.kgpu.v2` import (`scripts/check-kgpu-gl-imports.py`), so a link
 that picked up the old stack, which has no such import, fails too. The
 driver answers only memory-group programs, so cage draws with GLES2 only
-when it runs grouped on a kgpu display machine; `WLR_RENDERER=pixman`
+when it runs grouped on a kgpu display computer; `WLR_RENDERER=pixman`
 needs no GPU.

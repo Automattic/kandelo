@@ -3940,7 +3940,7 @@ pub struct SharedMappingTable {
 impl SharedMappingTable {
     /// Build an empty table.
     ///
-    /// `const` so the machine-wide singleton below needs no lazy
+    /// `const` so the computer-wide singleton below needs no lazy
     /// initialization: the kernel is single-threaded Wasm and a `static`
     /// initializer that can run at compile time keeps the table out of any
     /// first-use branch on the syscall path.
@@ -6338,7 +6338,7 @@ impl SharedMappingTable {
     }
 }
 
-// ── Machine-wide singleton ──
+// ── Computer-wide singleton ──
 
 struct SharedMappingTableCell(core::cell::UnsafeCell<SharedMappingTable>);
 // SAFETY: the kernel Wasm module is single-threaded; every access is made from
@@ -6348,7 +6348,7 @@ unsafe impl Sync for SharedMappingTableCell {}
 static SHARED_MAPPING_TABLE: SharedMappingTableCell =
     SharedMappingTableCell(core::cell::UnsafeCell::new(SharedMappingTable::new()));
 
-/// Machine-wide authority for every kernel-owned shared mapping, the backings
+/// Computer-wide authority for every kernel-owned shared mapping, the backings
 /// behind them, and the SysV attachment mirror.
 ///
 /// This is a peer of [`crate::ipc::global_ipc_table`] rather than a
@@ -6382,7 +6382,7 @@ pub fn note_kernel_process_write(pid: u32, addr: u64, len: u64) {
     unsafe { (*KERNEL_PROCESS_WRITES.0.get()).record(pid, addr, len) }
 }
 
-/// Run `f` with the machine-wide kernel write log.
+/// Run `f` with the computer-wide kernel write log.
 pub fn with_kernel_process_write_log<R>(f: impl FnOnce(&KernelProcessWriteLog) -> R) -> R {
     // SAFETY: single-threaded kernel. `f` receives a shared borrow only, and
     // the table code it runs never records a write (its own refresh writes
@@ -7583,7 +7583,7 @@ mod shared_mapping_tests {
     // onto the same file. The backing adopts it and drops the old one. Every
     // assertion below is about host-handle ownership across that swap: the
     // path performs a `retain` of the new handle and a `release` of the old
-    // against the machine-wide mapping-held table, and it is the only place in
+    // against the computer-wide mapping-held table, and it is the only place in
     // the subsystem where a backing's handle changes under live mappings.
 
     /// Two handles onto one file object: `10` opened read-only, `11` opened

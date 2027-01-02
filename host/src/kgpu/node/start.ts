@@ -25,7 +25,7 @@ export function nodeKgpuConfig(webgl2Factory: string | undefined, displayPort?: 
   const shown = displayPort ? { displayPort } : {};
   // A package recipe can boot a text-only guest before the build publishes
   // its binary projection. Pin the selected bytes when the GPU needs them
-  // and reuse them if this machine restarts its GPU worker.
+  // and reuse them if this computer restarts its GPU worker.
   let executorBytes: ArrayBuffer | undefined;
   const executor = () => {
     executorBytes ??= Uint8Array.from(readFileSync(resolveBinary("kandelo_gpu_executor32.wasm"))).buffer;

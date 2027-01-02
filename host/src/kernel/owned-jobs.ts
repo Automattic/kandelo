@@ -79,7 +79,7 @@ export class OwnedJobs {
         return;
       }
       // A failed reap is not successful cleanup. Retain the failure and let
-      // the worker halt this machine rather than advertise a completed job.
+      // the worker halt this computer rather than advertise a completed job.
       job.failure = error instanceof Error ? error : new Error(String(error));
       this.fail(job.failure);
       return;

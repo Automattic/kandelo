@@ -114,7 +114,7 @@ const OutputRow: React.FC<{ output: ExchangeOutputView }> = ({ output }) => {
     output.size !== undefined ? humanBytes(output.size) : output.kind === "stream" ? "stream" : null,
     output.mimeType ?? null,
     output.derivedFrom.length ? `from ${output.derivedFrom.join(", ")}` : null,
-    output.withdrawn ? "removed by the machine" : null,
+    output.withdrawn ? "removed by the computer" : null,
   ].filter(Boolean).join(" · ");
   const save = async () => {
     setSaving(true);
@@ -156,7 +156,7 @@ export const ExchangeToasts: React.FC = () => {
   const dismiss = React.useCallback((key: string) => host.getExchange().dismissBatch(key), [host]);
   if (batches.length === 0 && outputs.length === 0) return null;
   return (
-    <aside className="kdownload-toasts kexchange-toasts" aria-label="Files sent to and from this machine" aria-live="polite">
+    <aside className="kdownload-toasts kexchange-toasts" aria-label="Files sent to and from this computer" aria-live="polite">
       {batches.slice(-3).map((batch) => <BatchToast key={batch.key} batch={batch} onDismiss={dismiss} />)}
       {outputs.map((output) => <OutputRow key={output.id} output={output} />)}
     </aside>
@@ -192,7 +192,7 @@ export function useExchangePicker(): { open: () => void; input: React.ReactNode 
 export const ExchangeDropOverlay: React.FC<{ active: boolean; refused: boolean; testId: string }> = ({ active, refused, testId }) =>
   active ? (
     <div className="kexchange-dropzone" data-refused={refused ? "true" : "false"} data-testid={testId}>
-      {refused ? "This machine doesn't accept files" : "Drop to send to this machine"}
+      {refused ? "This computer doesn't accept files" : "Drop to send to this computer"}
     </div>
   ) : null;
 

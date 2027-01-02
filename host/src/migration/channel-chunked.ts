@@ -9,7 +9,7 @@
  * rather than assume it.
  *
  * A message is deflated before it is cut. What crosses this wire is mostly
- * guest memory — a machine checkpoint is kernel memory, a filesystem image
+ * guest memory — a computer checkpoint is kernel memory, a filesystem image
  * and whole process images, and a mirrored frame is one palette-derived
  * screen — and all of it is sparse enough that deflate turns a link that
  * cannot carry the traffic into one that can. Small messages skip it: the
@@ -182,7 +182,7 @@ export class ChunkedMessageChannel {
 
   postMessage(message: unknown): void {
     // Encoded here rather than on the queue: the caller can retire the state
-    // the message describes as soon as this returns, and a machine handover
+    // the message describes as soon as this returns, and a computer handover
     // does exactly that.
     const encoded = encodeMessage(message);
     const messageId = this.#nextMessageId++;

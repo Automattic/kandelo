@@ -57,7 +57,7 @@ with absolute compiler paths or direct sysroot reads.
 | Fork-using programs | `docs/fork-instrumentation.md` |
 | Choosing fork optimization order | Use `xtask audit-fork-optimization` when comparing build orders for an executable. See [optimization around instrumentation](../../../docs/fork-instrumentation.md#optimization-around-instrumentation). |
 | Measuring a guest command | Use `xtask perf-program`. For a reusable package benchmark, see [program workloads](../../../docs/profiling.md#program-workloads). |
-| The build compiles helpers and runs them to generate headers or data the program reads (type sizes, struct layouts, OS names must be the target's) | Build inside a Kandelo machine with `scripts/guest-build.sh`: `docs/package-management.md` "Building inside Kandelo". `host/test/fixtures/guest-build/gen-header` is the smallest working example. Do not patch layouts to agree with a host-built helper |
+| The build compiles helpers and runs them to generate headers or data the program reads (type sizes, struct layouts, OS names must be the target's) | Build inside a Kandelo computer with `scripts/guest-build.sh`: `docs/package-management.md` "Building inside Kandelo". `host/test/fixtures/guest-build/gen-header` is the smallest working example. Do not patch layouts to agree with a host-built helper |
 | Large compiler builds or engine resource failures | `docs/porting-guide.md` "Large compiler builds and runtime limits"; `docs/browser-support.md` "Firefox executable-code limit" |
 | Include it in `./run.sh setup` / `local-build` | Add a `[[packages]]` entry to `packages/sets/local-supported.toml` (the local-build set; an unlisted package is never built there) |
 | Shared build changes affect dormant or unlisted image recipes | `docs/agent-guidance/packages-and-builds.md` "Image recipes outside the default build"; validate affected recipes without changing product exposure |
@@ -106,7 +106,7 @@ with "package registry changed while generating program-packages.json;
 retry from one stable registry snapshot", even when every node built.
 Stop the build, make the edit, and start it again.
 
-### Try it in a machine: a partial image, by default
+### Try it in a computer: a partial image, by default
 
 Unless the user asked for the full build (or a canonical image by name),
 port and test against a partial image, not the whole shell. **Tell the user
@@ -124,7 +124,7 @@ shell carrying the rootfs base and your package.
 
 ```bash
 ./run.sh partial shell <pkg> [<pkg>...]   # --with-tests runs packages/registry/<pkg>/test/
-./run.sh browser --partial                # its own gallery machine; no full local-build
+./run.sh browser --partial                # its own gallery computer; no full local-build
 ```
 
 The image lands in `local-binaries/partial/`; its output names the

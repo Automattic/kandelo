@@ -4,7 +4,7 @@ import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
 // A system call runs on what its program left of the engine's stack, and a
 // stack overflow cannot be caught. Inside the kernel lock it would stop the
-// machine, so the kernel makes sure of its room before it takes the lock
+// computer, so the kernel makes sure of its room before it takes the lock
 // (docs/in-thread-kernel.md, "The engine's stack").
 // apps/browser-demos/test/stack-exhaustion-in-syscall.spec.ts runs the same
 // program in browsers.

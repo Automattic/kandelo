@@ -1,4 +1,4 @@
-/* Close one TCP connection to a peer outside the machine with SO_LINGER set
+/* Close one TCP connection to a peer outside the computer with SO_LINGER set
  * to `seconds`: `connect ADDRESS PORT SECONDS`, or `listen PORT SECONDS`,
  * where the accepted socket takes the option from its listener. `peer PORT`
  * is the other end: it sends one byte and reads until the connection ends. */

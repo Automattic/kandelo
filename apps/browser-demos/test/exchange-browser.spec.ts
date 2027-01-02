@@ -67,7 +67,7 @@ test("offers files and streams to the agent and receives outputs in the browser"
       });
       const consumerBefore = await internals(kernel).exchange.consumerState();
 
-      // Into the machine: a file and a stream, saved by the vendor catch-all.
+      // Into the computer: a file and a stream, saved by the vendor catch-all.
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
           controller.enqueue(new TextEncoder().encode("streamed "));
@@ -83,7 +83,7 @@ test("offers files and streams to the agent and receives outputs in the browser"
       const saved = text(await kernel.readFileFromVfs("/home/maker/Downloads/notes.txt"));
       const streamed = text(await kernel.readFileFromVfs("/home/maker/Downloads/feed.log"));
 
-      // Out of the machine: a stored and a streamed output.
+      // Out of the computer: a stored and a streamed output.
       const outputs: Record<string, { kind: string; text: string }> = {};
       const listening = new AbortController();
       internals(kernel).exchange.onOutput(async (output: { name: string; kind: string; read(): ReadableStream<Uint8Array> }) => {

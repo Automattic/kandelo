@@ -25,7 +25,7 @@ does not run `gem_prelude.rb`, so RubyGems does not load unless a script
 requires it.
 
 `build-ruby.sh` builds the wasm32 `miniruby` and runs upstream's generator
-with it inside a Kandelo machine (`scripts/guest-build.sh`), so the
+with it inside a Kandelo computer (`scripts/guest-build.sh`), so the
 instruction sequences are the target's own and `ruby` starts as it does
 natively, with RubyGems loaded.
 
@@ -53,7 +53,7 @@ pins. Homebrew loads bootsnap at startup when `HOMEBREW_BOOTSNAP_GEM_PATH`
 names its library, `/usr/lib/ruby/4.0.0/bootsnap` in a direct package image,
 and then reuses compiled instruction sequences and load path listings
 instead of compiling and searching again. Homebrew sets that variable only
-for Portable Ruby, so a Kandelo machine sets it in `/etc/homebrew/brew.env`.
+for Portable Ruby, so a Kandelo computer sets it in `/etc/homebrew/brew.env`.
 
 bootsnap enables its caches only on platforms it names; a patch
 (`patches/bootsnap-kandelo-platform.patch`) adds Kandelo, whose libc has

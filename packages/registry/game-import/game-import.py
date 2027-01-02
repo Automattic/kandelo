@@ -16,7 +16,7 @@ import zlib
 # ScummVM links the kgpu driver, so it draws on the KMS display in a
 # memory group; naming kms in the terminal request is what makes the page
 # start it grouped (Rust GPU slice 6 ruling H6, slice 7 Task 9). Every
-# computer is a kgpu display machine (the Rust GPU switch), so a SCUMM game
+# computer has a kgpu display (the Rust GPU switch), so a SCUMM game
 # starts wherever it is dropped.
 SCUMMVM = 'scummvm'
 SCUMMVM_DISPLAY = 'kms'

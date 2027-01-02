@@ -256,7 +256,7 @@ describe.skipIf(!available)(
         ["1 swaybar", /swaybar\s+will\s+be\s+automatically\s+started/],
         // Kandelo's own commands, from the --help Kandelo writes for them.
         ["1 fbdoom", /Run\s+fbDOOM,\s+the\s+DOOM\s+engine/],
-        ["1 quake", /Run\s+Quake\s+with\s+the\s+machine's\s+game\s+data/],
+        ["1 quake", /Run\s+Quake\s+with\s+the\s+computer's\s+game\s+data/],
         ["1 wlterm", /terminal\s+emulator\s+window\s+on\s+Wayland/],
         ["1 login", /Authenticate\s+a\s+user/],
         ["8 sudo-lite", /checking\s+the\s+caller's\s+password/],

@@ -16,7 +16,7 @@
  * for eglInitialize on the surfaceless display, and `version <major>.<minor>`
  * when that succeeded. It exits 0 when every call answered consistently:
  * no error before the first call, a display, and an error code that agrees
- * with eglInitialize's result. A machine without a renderer answers
+ * with eglInitialize's result. A computer without a renderer answers
  * EGL_FALSE with EGL_NOT_INITIALIZED, which is a consistent answer.
  */
 #include <EGL/egl.h>

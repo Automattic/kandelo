@@ -127,7 +127,7 @@ const SCRATCH_MOUNTS: &[ScratchMount] = &[
     ScratchMount { prefix: b"/tmp", mode: 0o1777, uid: 0, gid: 0, st_dev: TMPFS_DEV_BASE, magic: TMPFS_MAGIC, fs_type: "tmpfs", layout: NO_LAYOUT, byte_limit: None, host_may_replace: true },
     // /var/log and /var/tmp belong to the persistent root filesystem. /run
     // starts with directory metadata supplied by the image, never its files.
-    // The rootfs journal also bounds /var/log, so a machine cannot be filled
+    // The rootfs journal also bounds /var/log, so a computer cannot be filled
     // by its own logs; see `rootfs::VAR_LOG_BYTE_LIMIT`.
     ScratchMount { prefix: b"/run", mode: 0o755, uid: 0, gid: 0, st_dev: TMPFS_DEV_BASE + 3, magic: TMPFS_MAGIC, fs_type: "tmpfs", layout: RUN_LAYOUT, byte_limit: None, host_may_replace: false },
     // POSIX shared memory. Sticky and world-writable like `/tmp`, and served
@@ -139,7 +139,7 @@ const SCRATCH_MOUNTS: &[ScratchMount] = &[
     // watches its content generation (`content_generation`).
     ScratchMount { prefix: b"/dev/shm", mode: 0o1777, uid: 0, gid: 0, st_dev: TMPFS_DEV_BASE + 4, magic: TMPFS_MAGIC, fs_type: "tmpfs", layout: NO_LAYOUT, byte_limit: None, host_may_replace: false },
     // Kandelo exchange (`crate::exchange`): files moving into and out of the
-    // machine. Kernel-owned; the host mounts nothing here.
+    // computer. Kernel-owned; the host mounts nothing here.
     ScratchMount {
         prefix: crate::exchange::MOUNT_PATH,
         mode: 0o755,
@@ -2686,7 +2686,7 @@ mod tests {
 
     #[test]
     fn host_whole_file_access_reaches_scratch_files() {
-        // The owner of the machine reaches a scratch file the same way as one
+        // The owner of the computer reaches a scratch file the same way as one
         // of the rootfs: by path.
         let p = b"/tmp/host_whole_file";
         assert_eq!(write_file_at(p, 0, b"hello", 0o640, true).unwrap(), 5);

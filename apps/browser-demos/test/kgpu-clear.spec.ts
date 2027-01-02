@@ -56,14 +56,14 @@ test.beforeAll(async () => {
 test.afterAll(() => { if (out) rmSync(out, { recursive: true, force: true }); });
 
 type Run = { arm: string; code: number; stdout: string; stderr: string };
-type Machine = { runs: Run[]; diagnostics: unknown[] };
+type Computer = { runs: Run[]; diagnostics: unknown[] };
 /** Where an arm's program starts: in the group the GPU serves, in a group
  * without the GPU, or in no group. */
 type Group = 'gpu' | 'plain' | 'none';
 
 /** Boot one BrowserComputer in the page and run each arm's program once, in
  * order, returning each run's output once its memory group has ended. */
-async function machine(page: import('@playwright/test').Page, arms: Array<{ path: string; group: Group }>): Promise<Machine> {
+async function computer(page: import('@playwright/test').Page, arms: Array<{ path: string; group: Group }>): Promise<Computer> {
     return await page.evaluate(async ({ root, out, arms }) => {
         const { BrowserComputer, internals } = await import(`/@fs${root}/host/src/owner/browser/computer.ts`);
         const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
@@ -112,7 +112,7 @@ async function open(page: import('@playwright/test').Page): Promise<string[]> {
 test('clears and reads back through the GPU worker', async ({ page }, info) => {
     test.setTimeout(120000);
     const pageErrors = await open(page);
-    const result = await machine(page, [{ path: '/bin/kgpu-clear', group: 'gpu' }]);
+    const result = await computer(page, [{ path: '/bin/kgpu-clear', group: 'gpu' }]);
     writeFileSync(info.outputPath('result.json'), JSON.stringify({ engine: info.project.name, result, pageErrors }, null, 2) + '\n');
     const [run] = result.runs;
     expect(run.code, run.stdout).toBe(0);
@@ -130,7 +130,7 @@ test('clears and reads back through the GPU worker', async ({ page }, info) => {
 test('refuses kgpu outside the GPU\'s memory group with EOPNOTSUPP', async ({ page }, info) => {
     test.setTimeout(120000);
     const pageErrors = await open(page);
-    const result = await machine(page, [
+    const result = await computer(page, [
         { path: '/bin/kgpu-clear-ordinary', group: 'none' },
         { path: '/bin/kgpu-clear', group: 'plain' },
     ]);
@@ -155,7 +155,7 @@ test('refuses kgpu outside the GPU\'s memory group with EOPNOTSUPP', async ({ pa
 test('leaves no device-pinned frames after each of 20 runs exits', async ({ page }, info) => {
     test.setTimeout(240000);
     const pageErrors = await open(page);
-    const result = await machine(page, Array.from({ length: 20 }, () => ({ path: '/bin/kgpu-clear', group: 'gpu' as const })));
+    const result = await computer(page, Array.from({ length: 20 }, () => ({ path: '/bin/kgpu-clear', group: 'gpu' as const })));
     writeFileSync(info.outputPath('result.json'), JSON.stringify({ engine: info.project.name, result, pageErrors }, null, 2) + '\n');
     expect(result.runs).toHaveLength(20);
     for (const [i, run] of result.runs.entries()) {

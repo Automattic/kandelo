@@ -1,4 +1,4 @@
-//! The files of a saved computer, in a directory of this machine.
+//! The files of a saved computer, in a directory of the host system.
 //!
 //! The kernel decides which file is the disk and in what order files change
 //! (`runtime_core::saved_computer`).

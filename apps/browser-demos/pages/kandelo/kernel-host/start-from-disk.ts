@@ -1,13 +1,13 @@
-import type { BrowserComputer, BrowserMachineStartOptions } from "../../../../../host/src/owner/browser/computer";
+import type { BrowserComputer, InternalBrowserStartOptions } from "../../../../../host/src/owner/browser/computer";
 import { internals } from "../../../../../host/src/owner/internals";
 import type { StagedSourceImage } from "./opfs-source-image";
 import { moveImageIntoDisk } from "./saved-disk";
 
-export interface DiskStart extends Pick<BrowserMachineStartOptions, "kernel" | "lazyFiles" | "limits"> {
+export interface DiskStart extends Pick<InternalBrowserStartOptions, "kernel" | "lazyFiles" | "limits"> {
   /** The computer's name in browser storage. */
   name: string;
   /** What keeps other pages from the computer, if this page has it already. */
-  lease?: Exclude<NonNullable<BrowserMachineStartOptions["savedComputer"]>["lock"], string>;
+  lease?: Exclude<NonNullable<InternalBrowserStartOptions["savedComputer"]>["lock"], string>;
   /** The downloaded image to make the disk from. Without it, the disk is opened. */
   image?: StagedSourceImage;
 }

@@ -1,7 +1,7 @@
-//! `/dev/console`: where a program's bytes go when it addresses the machine
+//! `/dev/console`: where a program's bytes go when it addresses the computer
 //! rather than a file.
 //!
-//! Kandelo has no console of its own. The one place a machine's output
+//! Kandelo has no console of its own. The one place a computer's output
 //! reaches the host is `host_write` on handle 1 (stdout) or 2 (stderr), the
 //! streams fd 1 and fd 2 of a process started with host stdio are bound to.
 //! The Node and browser hosts deliver both through the same `Kernel` path
@@ -52,7 +52,7 @@
 //! as `docs/architecture.md`'s separation of host diagnostics from guest
 //! file descriptor 2 applies; that passage concerns host diagnostics, not
 //! ring records, so it is an analogy and not a rule that covers this. Echoing
-//! needs a channel that is the machine's rather than a process's, which is a
+//! needs a channel that is the computer's rather than a process's, which is a
 //! host-contract change and is a separate decision.
 
 use wasm_posix_shared::Errno;

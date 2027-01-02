@@ -1,22 +1,22 @@
 import { expect, type Page } from "../playwright-test";
-// Why: machine setup opens the OPFS computer library before starting Cage;
+// Why: computer setup opens the OPFS computer library before starting Cage;
 // WebKit's ephemeral context cannot exercise that storage-backed boot path.
 import { test } from "./support/persistent-page";
 
-import { gotoMachine, waitForMachineBootInput } from "./support/kandelo-machine";
+import { gotoComputer, waitForComputerBootInput } from "./support/kandelo-computer";
 import { cageShellTextColumns } from "./support/cage-shell-frame";
 import { screenshotPixelDelta } from "./support/screenshot-pixels";
 import { setInternalsOpen } from "./support/dock";
 import { configureNewComputer } from "./support/computer-library";
 import { typePhysicalText } from "./support/physical-typing";
-import { expectMachineProgramExit } from "./support/machine-program-exit";
+import { expectComputerProgramExit } from "./support/computer-program-exit";
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures, memoryBoundaryRealmId } from "./support/browser-memory-boundary";
 
-/** Show the Internals syslog, Graphics, or the machine's terminal.
+/** Show the Internals syslog, Graphics, or the computer's terminal.
  *  Internals opens through More in the dock; showing another view means
  *  closing it and selecting that view. */
 async function openSurface(page: Page, label: "Internals" | "Graphics" | "Terminal") {
-  if (label === "Internals") await waitForMachineBootInput(page);
+  if (label === "Internals") await waitForComputerBootInput(page);
   await page.getByRole("button", { name: "More", exact: true })
     .waitFor({ state: "visible", timeout: 30_000 });
   await setInternalsOpen(page, label === "Internals");
@@ -34,7 +34,7 @@ async function syslogText(page: Page): Promise<string> {
 }
 
 const canvasLocator = (page: Page) =>
-  page.locator(".kmachine-primary-slot:not(.is-hidden) .kmodeset-canvas").first();
+  page.locator(".kcomputer-view-primary-slot:not(.is-hidden) .kmodeset-canvas").first();
 
 test.use({ headless: true });
 
@@ -48,7 +48,7 @@ test("Cage reports computer storage bootstrap failure before launching a guest",
       throw new DOMException("original storage failure", "UnknownError");
     };
   });
-  await gotoMachine(page, "cage");
+  await gotoComputer(page, "cage");
   await expect(page.getByRole("alert")).toHaveText(
     "Opening browser computer storage (navigator.storage.getDirectory) failed: UnknownError: original storage failure",
     { timeout: 30_000 },
@@ -92,17 +92,17 @@ async function waitForFoot(page: Page): Promise<number[]> {
 }
 
 async function expectCleanCageExit(page: Page, children: number[]) {
-  const surface = page.locator(".kmachine-primary .kmodeset-surface");
+  const surface = page.locator(".kcomputer-view-primary .kmodeset-surface");
   await expect(surface).toHaveAttribute("data-kms-owner-pid", "0", { timeout: 60_000 });
   await expect(page.getByLabel("Computer views").getByRole("button", { name: "Terminal", exact: true }))
     .toHaveAttribute("aria-current", "true", { timeout: 60_000 });
-  // Ruling C1 (slice 7 Task 3): a kgpu display machine's login shell execs
+  // Ruling C1 (slice 7 Task 3): a kgpu display computer's login shell execs
   // Cage, so the shell the user lands in afterwards never waited for Cage
   // and its `$?` (which this check typed before) is not Cage's status. The
   // boot log reports the status the kernel gave at Cage's exit. Cage
   // returns Foot's status, which is its shell's (`exit $?` above).
-  await waitForMachineBootInput(page);
-  await expectMachineProgramExit(page, "/usr/bin/cage", 0);
+  await waitForComputerBootInput(page);
+  await expectComputerProgramExit(page, "/usr/bin/cage", 0);
   await page.getByRole("tab", { name: "Procs", exact: true }).click();
   // Loading/empty tables cannot establish that the graphical processes retired.
   await expect.poll(async () => page.locator(".ktable tbody tr td:first-child").evaluateAll(
@@ -120,7 +120,7 @@ async function expectCleanCageExit(page: Page, children: number[]) {
 test("Kandelo cage renders a Foot session with wlroots' GLES2 renderer", async ({ page }) => {
   test.setTimeout(300_000);
 
-  await gotoMachine(page, "cage");
+  await gotoComputer(page, "cage");
 
   await openSurface(page, "Internals");
   await expect
@@ -190,22 +190,22 @@ test("Cage resizes, releases its display on exit and survives repeated live rest
       failures.push(message.text());
     }
   });
-  await gotoMachine(page, "cage", { search: { memoryProfile: "constrained" } });
-  await waitForMachineBootInput(page);
+  await gotoComputer(page, "cage", { search: { memoryProfile: "constrained" } });
+  await waitForComputerBootInput(page);
   let id = new URL(page.url()).searchParams.get("computer");
   expect(id, "desktop uses the normal computer store").toMatch(/^[0-9a-f-]{36}$/);
   const realm = await memoryBoundaryRealmId(page);
-  const display = page.locator(".kmachine-primary .kmodeset-surface");
+  const display = page.locator(".kcomputer-view-primary .kmodeset-surface");
   const owner = async () => Number(await display.getAttribute("data-kms-owner-pid"));
   for (let cycle = 0; cycle < 6; cycle++) {
     if (cycle > 0) {
       await configureNewComputer(page, "cage");
       await expect(page.getByRole("radio", { name: "Temporary", exact: true })).toBeChecked();
       await page.getByRole("button", { name: "Create and boot", exact: true }).click();
-      // Why: the old machine can still say Running until asynchronous unload
+      // Why: the old computer can still say Running until asynchronous unload
       // starts. Observe this restart before accepting the next Running state.
       await expect(page.locator(".kmprogress-overlay")).toBeVisible({ timeout: 30_000 });
-      await waitForMachineBootInput(page);
+      await waitForComputerBootInput(page);
       await expect.poll(() => {
         const next = new URL(page.url()).searchParams.get("computer");
         return next !== id && /^[0-9a-f-]{36}$/.test(next ?? "");
@@ -240,7 +240,7 @@ test("Cage resizes, releases its display on exit and survives repeated live rest
     await expect.poll(async () => (await screenshotPixelDelta(page, before, await canvas.screenshot())).same,
       { timeout: 60_000 }).toBe(false);
     if (cycle % 2 === 1 && cycle < 5) continue;
-    // Why: alternate restarts keep Cage and Foot alive, exercising machine
+    // Why: alternate restarts keep Cage and Foot alive, exercising computer
     // teardown as well as client-driven release. The final cycle exits cleanly.
     await typePhysicalText(page, "exit\n", { delay: 40 });
     await expect.poll(owner, { timeout: 60_000 }).toBe(0);
@@ -291,7 +291,7 @@ for (const density of [1, 2]) {
     });
     test(`Cage uses its CSS pane size at browser density ${density}`, async ({ page, browserName }) => {
       test.setTimeout(240_000);
-      await gotoMachine(page, "cage");
+      await gotoComputer(page, "cage");
       const children = await waitForFoot(page);
       await openSurface(page, "Graphics");
       const canvas = canvasLocator(page);

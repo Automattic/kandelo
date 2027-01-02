@@ -42,7 +42,7 @@ beforeAll(() => {
 }, 120_000);
 afterAll(() => starter?.cleanup());
 
-async function machine(program: Uint8Array, onOutput: (text: string) => void): Promise<NodeComputer> {
+async function computer(program: Uint8Array, onOutput: (text: string) => void): Promise<NodeComputer> {
   const fs = KandeloImageFs.create();
   fs.mkdir("/bin", 0o755);
   fs.writeFile("/bin/start", readFileSync(starter.programPath), 0o755);
@@ -61,7 +61,7 @@ describe.each(Object.entries(CASES))("a program with %s", (_name, { program, mes
     ["and not in the output of a process without one", false, "spawn 1\nexec 1\n"],
   ])("is named %s", async (_where, pty, expected) => {
     let out = "";
-    const host = await machine(program, (text) => { out += text; });
+    const host = await computer(program, (text) => { out += text; });
     try {
       const { exit } = await host.spawn("/bin/start", ["start", "/bin/old"], { pty });
       expect(await exit, out).toBe(0);
@@ -72,7 +72,7 @@ describe.each(Object.entries(CASES))("a program with %s", (_name, { program, mes
   }, 60_000);
 
   it("is named in the error of a start from outside", async () => {
-    const host = await machine(program, () => {});
+    const host = await computer(program, () => {});
     try {
       await expect(host.spawn("/bin/old", ["old"], { pty: true }))
         // Not ENOEXEC, which any other program that cannot run gives.

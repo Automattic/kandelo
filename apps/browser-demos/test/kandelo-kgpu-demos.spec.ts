@@ -1,6 +1,6 @@
-// The four standalone GL computers on kgpu display machines (Rust GPU
+// The four standalone GL computers with their kgpu displays (Rust GPU
 // slice 6 Task 4, ruling H0's smoke). Each profile boots as a grouped
-// program on a kgpu display machine, presents through the GPU worker's
+// program on a kgpu display computer, presents through the GPU worker's
 // presenter and the display sink, takes one input it visibly acts on, and
 // retires its GPU worker when another computer replaces it.
 //
@@ -12,7 +12,7 @@ import { kmsGeometry, kmsSurface, modePixels, modePixelToClient, moveOnFrames, s
 import { test } from "./support/persistent-page";
 import { setInternalsOpen } from "./support/dock";
 import { expect, type Locator, type Page } from "../playwright-test";
-import { gotoMachine } from "./support/kandelo-machine";
+import { gotoComputer } from "./support/kandelo-computer";
 import { configureNewComputer, currentComputerMetadata } from "./support/computer-library";
 import { runTerminalCommand } from "./support/terminal-command";
 
@@ -78,7 +78,7 @@ function coloredPixels(pixels: number[]): number {
 
 /** The display group's admission counters from Internals' Config tab. The
  * rows are `kandelo.memory_group.<id>.<section>.<counter>`, one block per
- * live group; this machine has the one. */
+ * live group; this computer has the one. */
 async function groupProcesses(page: Page): Promise<number> {
   await setInternalsOpen(page, true);
   await page.getByRole("tab", { name: "Procs", exact: true }).click();
@@ -142,7 +142,7 @@ const INPUTS: Record<string, Input> = {
       await page.mouse.up();
     }
   },
-  // ESC quits the playground, which hands the machine back to its terminal.
+  // ESC quits the playground, which hands the computer back to its terminal.
   sdl2: async (page, canvas) => {
     await canvas.focus();
     await page.keyboard.press("Escape");
@@ -189,7 +189,7 @@ const INPUTS: Record<string, Input> = {
 };
 
 /** Replace this computer with a new shell computer from the Library, as a
- * user switches machines in the same page. */
+ * user switches computers in the same page. */
 async function switchToShell(page: Page): Promise<void> {
   if (await page.evaluate(() => document.pointerLockElement !== null)) await page.keyboard.press("Escape");
   const previousId = new URL(page.url()).searchParams.get("computer");
@@ -204,13 +204,13 @@ async function switchToShell(page: Page): Promise<void> {
 const gpuWorkers = (page: Page) => page.workers().filter(worker => /gpu-worker/.test(worker.url())).length;
 
 for (const profile of ["modeset", "sdl2", "freeciv", "scummvm"]) {
-  test(`${profile} boots and presents on a kgpu display machine`, async ({ page }, info) => {
+  test(`${profile} boots and presents on a kgpu display computer`, async ({ page }, info) => {
     test.setTimeout(600_000);
     const consoleErrors: string[] = [];
     const pageErrors: string[] = [];
     page.on("console", message => { if (message.type() === "error") consoleErrors.push(message.text()); });
     page.on("pageerror", error => pageErrors.push(error.message));
-    await gotoMachine(page, profile);
+    await gotoComputer(page, profile);
 
     // The surface controls name the kgpu presenter, and frames arrive.
     await expect(controls(page)).toBeVisible({ timeout: 240_000 });
@@ -233,7 +233,7 @@ for (const profile of ["modeset", "sdl2", "freeciv", "scummvm"]) {
     const status = await controls(page).innerText();
     info.annotations.push({ type: "status", description: status.replace(/\s+/g, " ") });
 
-    // The machine's memory group admits a process. This is a group-wide
+    // The computer's memory group admits a process. This is a group-wide
     // counter, not this program by name (no page surface lists a group's
     // participants); that the presenting program is a member follows from
     // the kgpu frames above, since kgpu serves only group members (H2).
@@ -247,7 +247,7 @@ for (const profile of ["modeset", "sdl2", "freeciv", "scummvm"]) {
     await INPUTS[profile]!(page, sinkCanvas(page));
     if (profile === "scummvm") expect(await presents(page)).toBeGreaterThan(beforeInput);
 
-    // A machine switch retires the GPU worker with the machine.
+    // A computer switch retires the GPU worker with the computer.
     await switchToShell(page);
     if (workersBefore > 0) await expect.poll(() => gpuWorkers(page), { timeout: 30_000 }).toBe(0);
     console.log(`[kgpu-smoke] ${info.project.name} ${profile}: ${gpuWorkers(page)} GPU worker(s) listed after the switch`);
@@ -257,15 +257,15 @@ for (const profile of ["modeset", "sdl2", "freeciv", "scummvm"]) {
   });
 }
 
-// Slice 6 review I2: a framebuffer Activity on a display machine. fbdoom
+// Slice 6 review I2: a framebuffer Activity on a display computer. fbdoom
 // draws on /dev/fb0 with no GL and has no grouped output, so the display
-// machine starts it ordinary (`launchesInMemoryGroup` groups only KMS
+// computer starts it ordinary (`launchesInMemoryGroup` groups only KMS
 // launches); asked to start in a group, it would be refused.
-test("a framebuffer Activity runs on a kgpu display machine", async ({ page }) => {
+test("a framebuffer Activity runs on a kgpu display computer", async ({ page }) => {
   test.setTimeout(600_000);
   const pageErrors: string[] = [];
   page.on("pageerror", error => pageErrors.push(error.message));
-  await gotoMachine(page, "modeset");
+  await gotoComputer(page, "modeset");
   await expect.poll(() => presents(page), { timeout: 240_000 }).toBeGreaterThan(0);
   await page.getByRole("button", { name: "Activities", exact: true }).click();
   const panel = page.getByRole("region", { name: "Installed activities" });
@@ -291,14 +291,14 @@ test("a framebuffer Activity runs on a kgpu display machine", async ({ page }) =
 });
 
 // Maintainer ruling 2026-12-02: the terminal a user lands in after the
-// machine's command exits is ordinary, so any package runs there, and a GL
+// computer's command exits is ordinary, so any package runs there, and a GL
 // program typed there fails with the driver's one diagnostic naming how to
 // start it grouped. The command itself ran grouped in its own right.
 test("the shell after the Freeciv client quits is ordinary", async ({ page }) => {
   test.setTimeout(600_000);
   const pageErrors: string[] = [];
   page.on("pageerror", error => pageErrors.push(error.message));
-  await gotoMachine(page, "freeciv");
+  await gotoComputer(page, "freeciv");
   await expect.poll(() => presents(page), { timeout: 240_000 }).toBeGreaterThan(30);
   const g = await kmsGeometry(page);
   // The main menu's Quit entry, 100 mode px left of the right edge and 32
@@ -315,7 +315,7 @@ test("the shell after the Freeciv client quits is ordinary", async ({ page }) =>
   await expect.poll(() => page.locator(".kshell-host:visible .xterm-rows").first().textContent(), { timeout: 60_000 })
     .toMatch(/maker@[^:\s]+:[^\r\n]*\$\s*$/);
   // findutils has no grouped output. Every terminal is ordinary, so it
-  // runs here as it does on any machine.
+  // runs here as it does on any computer.
   const listing = await runTerminalCommand(page, "find /usr/share -maxdepth 1 > /tmp/share-list && wc -l < /tmp/share-list");
   expect(Number(listing.output.trim().split(/\s+/).pop())).toBeGreaterThan(1);
   const client = await runTerminalCommand(page,

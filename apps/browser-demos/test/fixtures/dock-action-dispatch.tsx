@@ -2,17 +2,17 @@ import * as React from "react";
 import { createRoot } from "react-dom/client";
 import { ActiveComputerProvider } from "../../pages/kandelo/kernel-host/react";
 import { useDockActions } from "../../pages/kandelo/panes/DockActions";
-import type { ActiveComputer, MachineStatus } from "../../../../web-libs/kandelo-session/src/kernel-host";
+import type { ActiveComputer, ComputerStatus } from "../../../../web-libs/kandelo-session/src/kernel-host";
 
 const actions = [{ id: "restart", label: "Restart", restart: "replacement" }];
-const statusListeners = new Set<(status: MachineStatus) => void>();
-let status: MachineStatus = "running";
+const statusListeners = new Set<(status: ComputerStatus) => void>();
+let status: ComputerStatus = "running";
 let finishQueue: (() => void) | undefined;
 let report: (result: "queued" | "written" | "cancelled") => void;
 let writes = 0;
 const host = {
   getStatus: () => status,
-  subscribeStatus: (callback: (value: MachineStatus) => void) => {
+  subscribeStatus: (callback: (value: ComputerStatus) => void) => {
     statusListeners.add(callback);
     return () => statusListeners.delete(callback);
   },
@@ -33,7 +33,7 @@ const host = {
   },
 } as unknown as ActiveComputer;
 
-function setStatus(value: MachineStatus) {
+function setStatus(value: ComputerStatus) {
   status = value;
   statusListeners.forEach((callback) => callback(status));
 }
@@ -53,11 +53,11 @@ function Fixture() {
     <output data-testid="writes">{writes}</output>
     <ActiveComputerProvider host={host}>{mounted && <Actions />}</ActiveComputerProvider>
     <button onClick={() => setMounted(false)}>Unmount pane</button>
-    <button onClick={() => setStatus("halted")}>Stop machine</button>
+    <button onClick={() => setStatus("halted")}>Stop computer</button>
     <button onClick={() => {
       setStatus("halted");
       setStatus("running");
-    }}>Reboot machine</button>
+    }}>Reboot computer</button>
     <button onClick={() => finishQueue?.()}>Finish old command</button>
   </>;
 }

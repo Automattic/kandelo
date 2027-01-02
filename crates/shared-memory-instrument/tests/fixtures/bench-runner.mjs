@@ -42,7 +42,7 @@ function median(values) {
 }
 
 /** Times each kernel `rounds` times per build, alternating builds so both
- * see the same machine load; returns medians in milliseconds. */
+ * see the same computer load; returns medians in milliseconds. */
 export async function bench(ordinaryBytes, groupedBytes, { pages = 64, rounds = 7, only } = {}) {
   const builds = { ordinary: await ordinary(ordinaryBytes, pages), grouped: await grouped(groupedBytes, pages) };
   for (const e of Object.values(builds)) e.setup();

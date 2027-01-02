@@ -355,7 +355,7 @@ export interface LibraryReadMessage {
 /** A library this Worker compiled, for the kernel worker to share. */
 export interface LibraryCompiledMessage {
   type: "library_compiled";
-  /** The file libc read, in the machine's namespace. */
+  /** The file libc read, in the computer's namespace. */
   path: string;
   image: LibraryImage;
   /** One word the kernel worker sets to 1, and notifies, once the process's

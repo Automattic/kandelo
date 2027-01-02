@@ -17,7 +17,7 @@
 //!   the next, and a buffer shorter than the record streams through it. The
 //!   device, not the open file description, holds the record being read —
 //!   like a FIFO, two descriptors of the owner share one stream. That keeps
-//!   the state machine-wide (the kernel is one instance), so `fork()` needs
+//!   the state computer-wide (the kernel is one instance), so `fork()` needs
 //!   no per-descriptor clipboard state.
 //! - **Blocking.** With no record to read, `read()` fails with `EAGAIN`: the
 //!   host returns that to an `O_NONBLOCK` caller and parks a blocking one,
@@ -32,7 +32,7 @@
 //! ## Telling the owner of the computer
 //!
 //! An offer and a request for the desktop's next selection come with a request
-//! of the owner ([`crate::machine_request`]). Each ends exactly once: when the
+//! of the owner ([`crate::computer_request`]). Each ends exactly once: when the
 //! agent answers, when it goes away, when a newer offer replaces the first, or
 //! when its deadline passes. A notice then says that the request can go on,
 //! and [`outcome`] how it ended.
@@ -51,7 +51,7 @@ use wasm_posix_shared::clipboard::{
     ACK_NO_AGENT, ACK_SIZE, ACK_SUPERSEDED, DEFAULT_WAIT_MS, KIND_GUEST_TEXT, KIND_OFFER_TEXT, MAX_TEXT_BYTES,
     RECORD_HEADER_SIZE, RECORD_VERSION,
 };
-use wasm_posix_shared::device_notice_wire::KIND_MACHINE_REQUEST;
+use wasm_posix_shared::device_notice_wire::KIND_COMPUTER_REQUEST;
 use wasm_posix_shared::Errno;
 
 use crate::process::HostIO;
@@ -118,7 +118,7 @@ fn settle(status: i32, done: impl Fn(&Waiter) -> bool) {
         let settled = done(waiter);
         if settled {
             outcomes.insert(waiter.request, status);
-            crate::device_notice::push_once(KIND_MACHINE_REQUEST, waiter.request);
+            crate::device_notice::push_once(KIND_COMPUTER_REQUEST, waiter.request);
         }
         !settled
     });
@@ -321,7 +321,7 @@ pub fn reset_for_test() {
     let _ = crate::device_notice::take(usize::MAX);
 }
 
-/// The device state is machine-global, so every test that touches it —
+/// The device state is computer-global, so every test that touches it —
 /// here and in `syscalls` — takes this lock.
 #[cfg(test)]
 pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -338,7 +338,7 @@ mod tests {
         crate::device_notice::take(usize::MAX)
             .into_iter()
             .map(|notice| {
-                assert_eq!((notice.kind, notice.status), (KIND_MACHINE_REQUEST, 0));
+                assert_eq!((notice.kind, notice.status), (KIND_COMPUTER_REQUEST, 0));
                 (notice.id, outcome(notice.id).expect("it has ended"))
             })
             .collect()

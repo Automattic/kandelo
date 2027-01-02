@@ -279,9 +279,9 @@ unsafe extern "C" {
     /// no such clock. It takes no pointers, which would cost a JavaScript host
     /// far more than reading the clock.
     fn host_monotonic_ns() -> f64;
-    /// Writes the machine's memory in bytes, its free memory, and the load
+    /// Writes the computer's memory in bytes, its free memory, and the load
     /// averages over 1, 5 and 15 minutes. -ENOSYS if the host cannot say.
-    fn host_machine_usage(figures: *mut f64) -> i32;
+    fn host_computer_usage(figures: *mut f64) -> i32;
     fn host_ftruncate(handle: i64, length: i64) -> i32;
     fn host_fsync(handle: i64) -> i32;
     fn host_fchmod(handle: i64, mode: u32) -> i32;
@@ -360,7 +360,7 @@ unsafe extern "C" {
     fn host_unbind_framebuffer(pid: i32);
     fn host_fb_write(pid: i32, offset: usize, src: *const u8, len: usize);
     fn host_proc_write_bytes(pid: i32, addr: u64, src_ptr: *const u8, len: u32) -> i32;
-    /// Print a line for whoever develops this machine.
+    /// Print a line for whoever develops this computer.
     fn host_debug_log(text: *const u8, length: u32);
     /// Publish a parked request's decided result into the channel at
     /// `channel_addr` of process `pid`: write `ret` and `errno`, store
@@ -977,10 +977,10 @@ impl HostIO for WasmHostIO {
                 return Ok(reading);
             }
         }
-        // The host's monotonic clock counts from when the machine under Kandelo
+        // The host's monotonic clock counts from when the computer under Kandelo
         // booted, or from no moment at all.
         if clock_id == wasm_posix_shared::clock::CLOCK_BOOTTIME {
-            let up = crate::kmsg::machine_uptime_nsec(self).ok_or(Errno::EIO)? as i64;
+            let up = crate::kmsg::computer_uptime_nsec(self).ok_or(Errno::EIO)? as i64;
             return Ok((up / 1_000_000_000, up % 1_000_000_000));
         }
         let mut sec: i64 = 0;
@@ -996,17 +996,17 @@ impl HostIO for WasmHostIO {
         if now >= 0.0 { Ok(now as i64) } else { Err(Errno::EIO) }
     }
 
-    fn host_machine_usage(&mut self) -> Result<Option<syscalls::MachineUsage>, Errno> {
+    fn host_computer_usage(&mut self) -> Result<Option<syscalls::ComputerUsage>, Errno> {
         #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
         direct::refuse_worker_only_import()?;
         let mut figures = [0f64; 5];
-        if unsafe { host_machine_usage(figures.as_mut_ptr()) } != 0 {
+        if unsafe { host_computer_usage(figures.as_mut_ptr()) } != 0 {
             return Ok(None);
         }
         // A conversion to an integer keeps to its range, and NaN is 0.
         let [total, free, loads @ ..] = figures;
         let total_ram = total as u64;
-        Ok(Some(syscalls::MachineUsage {
+        Ok(Some(syscalls::ComputerUsage {
             total_ram,
             free_ram: (free as u64).min(total_ram),
             loads: loads.map(|load| (load * 65536.0) as u32),
@@ -1179,8 +1179,8 @@ impl HostIO for WasmHostIO {
             let from = Endpoint { address: *src_addr, port: src_port };
             let to = Endpoint { address: *dst_addr, port: dst_port };
             let datagram = Datagram { from, to, data };
-            return session::with_machine(self, |session, machine| {
-                session.send_datagram(&datagram, machine).map(|()| data.len())
+            return session::with_computer(self, |session, computer| {
+                session.send_datagram(&datagram, computer).map(|()| data.len())
             });
         }
         crate::netif::check_datagram_leaves(*dst_addr, dst_port)?;
@@ -1311,7 +1311,7 @@ impl HostIO for WasmHostIO {
     }
 
     fn kms_cursor_supported(&mut self) -> bool {
-        // Only a kgpu display machine has a cursor plane: its GPU worker's
+        // Only a kgpu display computer has a cursor plane: its GPU worker's
         // presenter composes it from display records (Rust GPU slice 5
         // Task 8a). The Rust GPU switch removed the host cursor transport.
         crate::dri::kgpu::display_attached()
@@ -1695,7 +1695,7 @@ unsafe fn get_process() -> (GklGuard, &'static mut Process) {
 }
 
 /// Get disjoint mutable references to the current process and the
-/// machine-wide advisory-lock manager under the kernel lock.
+/// computer-wide advisory-lock manager under the kernel lock.
 ///
 /// SAFETY: Must only be called from kernel export functions.
 #[inline]
@@ -1760,7 +1760,7 @@ unsafe fn get_process_tid_and_advisory_locks() -> (
     }
 }
 
-/// Finish machine-wide SCM_RIGHTS releases, if any, at an exported operation
+/// Finish computer-wide SCM_RIGHTS releases, if any, at an exported operation
 /// boundary.
 ///
 /// The caller must end every pipe-table borrow before entering this helper:
@@ -1792,7 +1792,7 @@ fn queue_noted_kgpu_display() {
     table.kgpu_queue_noted_display(&WasmHostIO);
 }
 
-fn finish_machine_scm_rights_cleanup_if_pending() {
+fn finish_computer_scm_rights_cleanup_if_pending() {
     syscalls::finish_scm_rights_cleanup_if_pending(|| {
         let _gkl = GklGuard::acquire();
         let table = unsafe { &mut *PROCESS_TABLE.0.get() };
@@ -2055,7 +2055,7 @@ pub extern "C" fn kernel_background_step() -> i32 {
 fn note_settled_content(events: i32) {
     if events & (crate::resolved::STEP_SETTLED | crate::resolved::STEP_QUIET) != 0 {
         crate::wait_park::note_readiness();
-        crate::machine_request::with(|requests| requests.content_settled());
+        crate::computer_request::with(|requests| requests.content_settled());
     }
 }
 
@@ -2125,7 +2125,7 @@ pub extern "C" fn kernel_start(record_len: u32, record_ptr: *mut u8, capacity: u
 }
 
 /// Make descriptor 0 of `pid` the read end of a new pipe, which the owner of
-/// the machine fills (`machine_request_wire::KIND_GIVE_INPUT`). It is an
+/// the computer fills (`computer_request_wire::KIND_GIVE_INPUT`). It is an
 /// ordinary open file description, so it is shared across fork, dup and exec
 /// with one read position. Returns 0 or a negative errno.
 #[unsafe(no_mangle)]
@@ -2457,7 +2457,7 @@ fn inspection_init() -> Result<&'static Process, Errno> {
 /// share (`syscalls::inspect_namespace_file_version`).
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_rootfs_inspect_file_version(path_ptr: *const u8, path_len: u32) -> i32 {
-    // As in `kernel_machine_answer`: a store through a mapping changes the
+    // As in `kernel_computer_answer`: a store through a mapping changes the
     // content.
     if let Err(error) = fence_all_mapped_files() {
         return -(error as i32);
@@ -2775,7 +2775,7 @@ pub extern "C" fn kernel_memory_group_next(after: u32) -> i32 {
 }
 
 /// Let no program into a memory group any more, and end those in one. The host
-/// is stopping the machine. Returns 0 or a negated errno.
+/// is stopping the computer. Returns 0 or a negated errno.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_memory_groups_stop() -> i32 {
     let _gkl = GklGuard::acquire();
@@ -3521,7 +3521,7 @@ fn finish_channel_dispatch(has_task_binding: bool) {
     // tables are borrowed. This conditional outer boundary makes every
     // channel syscall fail-safe against a newly introduced ancillary drop,
     // while the ordinary hot path pays only an empty-queue check.
-    finish_machine_scm_rights_cleanup_if_pending();
+    finish_computer_scm_rights_cleanup_if_pending();
     release_orphaned_ofd_locks();
     // A blocking KMS commit parks its caller (EAGAIN) without a wake-event
     // drain after it, so the display records it noted are queued, and the
@@ -8310,7 +8310,7 @@ fn sched_affinity_target_process(
 }
 
 /// Linux sched_getaffinity compatibility. Every task may run on each of the
-/// machine's processors (`kernel_start`).
+/// computer's processors (`kernel_start`).
 ///
 /// Linux validates the unsigned byte length against one kernel-word mask,
 /// requires kernel-word alignment, and returns the number of bytes copied by
@@ -9444,7 +9444,7 @@ fn commit_current_task_exit(status: i32) -> i32 {
     // These effects belong only to a completed exit. A pending/faulting
     // intent cannot clear the task binding or publish exit as completed.
     unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
-    finish_machine_scm_rights_cleanup_if_pending();
+    finish_computer_scm_rights_cleanup_if_pending();
     release_orphaned_ofd_locks();
     committed_status
 }
@@ -13148,7 +13148,7 @@ pub extern "C" fn kernel_net_changed(number: u32) {
 }
 
 /// Take on an HTTP request from the host to the server on `port` of this
-/// machine, or of the session's member at `address` if that is not 0
+/// computer, or of the session's member at `address` if that is not 0
 /// (`crate::host_request`): `description` bytes that describe it, in the form
 /// of `host_request_wire`, and `body` bytes of body. Returns its number.
 #[unsafe(no_mangle)]
@@ -13178,7 +13178,7 @@ pub extern "C" fn kernel_host_request_write(id: u32, data_ptr: *const u8, data_l
 pub extern "C" fn kernel_host_request_read(id: u32, out_ptr: *mut u8, out_len: u32) -> i32 {
     let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
     let result = crate::host_request::with(|requests| requests.read(&mut WasmHostIO, id, out));
-    finish_machine_scm_rights_cleanup_if_pending();
+    finish_computer_scm_rights_cleanup_if_pending();
     match result {
         Ok(given) => given as i32,
         Err(error) => -(error as i32),
@@ -13189,7 +13189,7 @@ pub extern "C" fn kernel_host_request_read(id: u32, out_ptr: *mut u8, out_len: u
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_host_request_close(id: u32) -> i32 {
     let result = crate::host_request::with(|requests| requests.close(id));
-    finish_machine_scm_rights_cleanup_if_pending();
+    finish_computer_scm_rights_cleanup_if_pending();
     match result {
         Ok(()) => 0,
         Err(error) => -(error as i32),
@@ -13205,15 +13205,15 @@ static SESSION_NAMES: spin::Mutex<(alloc::string::String, i32)> =
 
 /// Do what the session has due, and what follows from it outside of it: tell
 /// the host if it is now in another state than `before`, and programs which
-/// machines there are.
+/// computers there are.
 fn settle_session(before: session::Role) {
     if !session::settle(&mut WasmHostIO) {
         return;
     }
-    finish_machine_scm_rights_cleanup_if_pending();
+    finish_computer_scm_rights_cleanup_if_pending();
     if session::with(|session| session.role()) != before {
         crate::device_notice::push(wasm_posix_shared::device_notice_wire::KIND_SESSION, 0, 0);
-        // Its address decides which ports are open on the computer.
+        // Its address decides which ports are open on the host system.
         crate::listeners::mark();
     }
     let hosts = session::hosts();
@@ -13225,14 +13225,14 @@ fn settle_session(before: session::Role) {
 }
 
 /// Run what a link or the host asks of the session, and what follows from it.
-fn change_session<R>(f: impl FnOnce(&mut session::Session, &mut dyn session::Machine) -> R) -> R {
+fn change_session<R>(f: impl FnOnce(&mut session::Session, &mut dyn session::SessionComputer) -> R) -> R {
     let before = session::with(|session| session.role());
-    let result = session::with_machine(&mut WasmHostIO, f);
+    let result = session::with_computer(&mut WasmHostIO, f);
     settle_session(before);
     result
 }
 
-/// Start a session with this machine as its host (`crate::session`).
+/// Start a session with this computer as its host (`crate::session`).
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_session_host() -> i32 {
     unit_to_i32(change_session(|session, _| session.host()))
@@ -13240,15 +13240,15 @@ pub extern "C" fn kernel_session_host() -> i32 {
 
 /// Join the session whose host is at the other end of `link`. The link takes
 /// datagrams of `max_payload` bytes and connection data of `max_tcp_data`
-/// bytes. A `KIND_SESSION` notice follows when this machine has its address,
+/// bytes. A `KIND_SESSION` notice follows when this computer has its address,
 /// or when the link is lost.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_session_join(link: u32, max_payload: u32, max_tcp_data: u32) -> i32 {
     let limits = (max_payload, max_tcp_data);
-    unit_to_i32(change_session(|session, machine| session.join(link, limits, machine)))
+    unit_to_i32(change_session(|session, computer| session.join(link, limits, computer)))
 }
 
-/// Let the machine at the other end of `link` join. Returns its number.
+/// Let the computer at the other end of `link` join. Returns its number.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_session_attach(link: u32, max_payload: u32, max_tcp_data: u32) -> i32 {
     match change_session(|session, _| session.attach(link, (max_payload, max_tcp_data))) {
@@ -13257,10 +13257,10 @@ pub extern "C" fn kernel_session_attach(link: u32, max_payload: u32, max_tcp_dat
     }
 }
 
-/// Leave the session, or end it if this machine hosts it.
+/// Leave the session, or end it if this computer hosts it.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_session_leave() {
-    change_session(|session, machine| session.leave(machine));
+    change_session(|session, computer| session.leave(computer));
 }
 
 /// Write the session's state as JSON. Returns its length.
@@ -13287,7 +13287,7 @@ pub extern "C" fn kernel_link_frame(link: u32, kind: u32, frame_ptr: *const u8, 
         _ => return -(Errno::EINVAL as i32),
     };
     let frame = unsafe { slice::from_raw_parts(frame_ptr, frame_len as usize) };
-    change_session(|session, machine| session.take_frame(link, kind, frame, machine));
+    change_session(|session, computer| session.take_frame(link, kind, frame, computer));
     0
 }
 
@@ -13302,7 +13302,7 @@ pub extern "C" fn kernel_link_writable() {
 pub extern "C" fn kernel_link_closed(link: u32, reason_ptr: *const u8, reason_len: u32) -> i32 {
     let reason = unsafe { slice::from_raw_parts(reason_ptr, reason_len as usize) };
     let reason = alloc::string::String::from_utf8_lossy(reason);
-    change_session(|session, machine| session.link_closed(link, &reason, machine));
+    change_session(|session, computer| session.link_closed(link, &reason, computer));
     0
 }
 
@@ -13352,9 +13352,9 @@ fn unit_to_i32(result: Result<(), Errno>) -> i32 {
 /// Inject a UDP datagram into the kernel's AF_INET SOCK_DGRAM receive path.
 ///
 /// The host virtual-network backend calls this after routing a datagram to a
-/// machine. It goes to the sockets whose bound address and port and connected
+/// computer. It goes to the sockets whose bound address and port and connected
 /// peer accept it, whichever processes have them. The address 0.0.0.0 stands
-/// for the one of this machine, which the host does not know.
+/// for the one of this computer, which the host does not know.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_inject_datagram(
     dst_addr_a: u32,
@@ -13524,7 +13524,7 @@ pub extern "C" fn kernel_process_detached(pid: u32) {
 /// Process `pid` reads its standard input no more. Its children may.
 fn give_up_input(pid: u32) {
     crate::host_input::with(|input| input.process_ended(pid));
-    finish_machine_scm_rights_cleanup_if_pending();
+    finish_computer_scm_rights_cleanup_if_pending();
 }
 
 /// Re-decide parked waits and queue the records their outcomes produce.
@@ -13760,7 +13760,7 @@ fn next_timeout_after_park() -> i64 {
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// Kandelo exchange — files into and out of the machine (crate::exchange)
+// Kandelo exchange — files into and out of the computer (crate::exchange)
 // ---------------------------------------------------------------------------
 
 /// Create the agent's process record and ask for its program: a child of init,
@@ -13788,7 +13788,7 @@ fn create_exchange_agent(host: &mut WasmHostIO) -> Result<(u32, u32), Errno> {
 }
 
 /// Do what the exchange has due: decide about the agent, let requests go on that
-/// wait for a stream, and tell the machine's owner what happened.
+/// wait for a stream, and tell the computer's owner what happened.
 fn settle_exchange() {
     use crate::exchange::{activation, batches, streams, take_due};
     while take_due() {
@@ -13933,7 +13933,7 @@ mod group_place;
 mod mapping_calls;
 mod channel_request;
 mod guest_call;
-mod machine_request;
+mod computer_request;
 mod program_launch;
 mod run_program;
 mod shared_memory;

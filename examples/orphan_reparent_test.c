@@ -87,7 +87,7 @@ static char proc_state(const char *pid_name)
     return close_paren && close_paren[1] == ' ' ? close_paren[2] : 0;
 }
 
-/* No process anywhere in the machine may be left a zombie. */
+/* No process anywhere in the computer may be left a zombie. */
 static int check_no_zombies(void)
 {
     DIR *proc = opendir("/proc");

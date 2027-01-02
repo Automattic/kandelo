@@ -1,5 +1,5 @@
 /**
- * nginx serves static files from a machine, with a master process and two
+ * nginx serves static files from a computer, with a master process and two
  * workers that it forks.
  */
 import { describe, it, expect } from "vitest";
@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { createConnection, createServer } from "node:net";
 import { resolveBinary, tryResolveBinary } from "../../../../host/src/shared/binary-resolver";
 import { NodeComputer } from "../../../../host/src/owner/node/computer";
-import { buildImage } from "../../../../host/test/support/shared-library-machine";
+import { buildImage } from "../../../../host/test/support/shared-library-computer";
 
 const nginxWasmPath = tryResolveBinary("programs/nginx.wasm");
 const site = join(import.meta.dirname, "../demo");
@@ -69,7 +69,7 @@ async function firstGet(port: number, path: string): Promise<string> {
 }
 
 describe.skipIf(!nginxWasmPath)("nginx static file serving", () => {
-  it("serves index.html over the network and to the machine's owner", async () => {
+  it("serves index.html over the network and to the computer's owner", async () => {
     const port = await getFreePort();
     let log = "";
     const workers = Promise.withResolvers<void>();

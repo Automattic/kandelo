@@ -1,9 +1,9 @@
 // The modeset and SDL2 playground packages on kandelo-gl (Rust GPU slice 6
-// Task 2a, rulings H1 and H2), on a Node kgpu display machine whose GPU
+// Task 2a, rulings H1 and H2), on a Node kgpu display computer whose GPU
 // worker renders with the WebGL 2 test double, as an embedder's factory
 // supplies one (host/test/kgpu-host.test.ts).
 //
-// The machine is built the way the app builds one: the ordinary package
+// The computer is built the way the app builds one: the ordinary package
 // output at its guest path, the package's grouped output where the shell
 // composer installs it (sharedMemoryProgramPath(sha256(ordinary))), and
 // the launch by path into a GPU memory group. The programs
@@ -139,23 +139,23 @@ beforeAll(async () => {
 }, 300_000);
 afterAll(() => { if (directory) rmSync(directory, { recursive: true, force: true }); });
 
-interface Machine {
+interface Computer {
   host: NodeComputer;
   stats: Int32Array;
   stdout: () => string;
   stderr: () => string;
   diagnostics: string[];
-  /** Frames the presenter relayed to the display port (display machines). */
+  /** Frames the presenter relayed to the display port (display computers). */
   sinkFrames: number[];
   /** Settles when the display port's far end closes. */
   sinkClosed: Promise<void> | null;
 }
 
-/** A Node machine (a kgpu display machine, as every machine is) with a
+/** A Node computer (a kgpu display computer, as every computer is) with a
  * memory group and the WebGL 2 double; `display` gives it a display port,
  * to which its presenter relays frames this test acknowledges, as
  * `attachKgpuDisplaySink` does. */
-async function machine(display: boolean, options: { kernelMaxPages?: number } = { kernelMaxPages: 1024 }, trace?: string): Promise<Machine> {
+async function computer(display: boolean, options: { kernelMaxPages?: number } = { kernelMaxPages: 1024 }, trace?: string): Promise<Computer> {
   let stdout = '', stderr = '';
   const diagnostics: string[] = [], sinkFrames: number[] = [];
   let port: NodeMessagePort | undefined, sinkClosed: Promise<void> | null = null;
@@ -203,7 +203,7 @@ const within = <T>(promise: Promise<T>, ms: number, what: string) => Promise.rac
 
 describe('modeset and the SDL2 playground on kandelo-gl (slice 6 Task 2a)', () => {
   it('modeset_presents_on_kgpu_display', async () => {
-    const m = await machine(true);
+    const m = await computer(true);
     try {
       const { pid, exit } = await internals(m.host).spawn('/usr/bin/modeset', ['modeset'], { memoryGroup: DISPLAY_GROUP });
       const detail = () => JSON.stringify({ stats: [...m.stats], frames: m.sinkFrames.length, stderr: m.stderr(), diagnostics: m.diagnostics });
@@ -222,19 +222,19 @@ describe('modeset and the SDL2 playground on kandelo-gl (slice 6 Task 2a)', () =
       expect(await m.host.signalProcess(pid, SIGTERM)).toBe(true);
       await within(exit, 30_000, 'modeset exit after SIGTERM');
       // Retirement follows the exit's publication: the group ends with its
-      // last member, and the machine lists none.
+      // last member, and the computer lists none.
       await expect.poll(() => internals(m.host).getMemoryGroupUsage(), { timeout: 10_000, interval: 50 }).toEqual([]);
       expect(m.diagnostics).toEqual([]);
     } finally {
       await m.host.destroy();
     }
-    // Destroying the machine retires its GPU worker, which owned the
+    // Destroying the computer retires its GPU worker, which owned the
     // display port's near end.
-    await within(m.sinkClosed!, 10_000, 'display port close at machine destroy');
+    await within(m.sinkClosed!, 10_000, 'display port close at computer destroy');
   }, 300_000);
 
   it('sdl2_first_swap_and_escape', async () => {
-    const m = await machine(true);
+    const m = await computer(true);
     try {
       const { exit } = await internals(m.host).spawn('/usr/bin/sdl2', ['sdl2'], { memoryGroup: DISPLAY_GROUP });
       const detail = () => JSON.stringify({ stats: [...m.stats], stdout: m.stdout(), stderr: m.stderr(), diagnostics: m.diagnostics });
@@ -262,7 +262,7 @@ describe('modeset and the SDL2 playground on kandelo-gl (slice 6 Task 2a)', () =
     // which answers a task outside a memory group -EOPNOTSUPP. EGL stays
     // uninitialized, the program says so and exits nonzero: no fallback,
     // no frame.
-    const m = await machine(true);
+    const m = await computer(true);
     try {
       const { exit } = await m.host.spawn('/usr/bin/modeset', ['modeset']);
       const code = await within(exit, 60_000, 'ordinary modeset exit');
@@ -290,9 +290,9 @@ describe('modeset and the SDL2 playground on kandelo-gl (slice 6 Task 2a)', () =
 // (`./run.sh partial shell freeciv-browser-bundle scummvm`), which
 // has their wrappers, data and grouped outputs where the composer puts
 // them. Launched as a profile's command is: bash, grouped, execs the
-// wrapper, which execs the engine in the same group. The machine is then
+// wrapper, which execs the engine in the same group. The computer is then
 // destroyed (not SIGTERMed: a wrapper's supervisor would outlive the
-// signal, and destroy is how the app retires a machine).
+// signal, and destroy is how the app retires a computer).
 //
 // WHY gated on the partial image: it is a developer-local product, not a
 // supported build output, and CI builds none, so CI never runs these
@@ -306,7 +306,7 @@ const without = (pkg: string) => !partial?.packages.includes(pkg);
 const PARTIAL_COMMAND = 'needs ./run.sh partial shell freeciv-browser-bundle scummvm (developer-local; CI does not run it)';
 describe('LÖVE on kandelo-gl (slice 7 Task 7)', () => {
   it('love_first_swap_on_kgpu_display', async () => {
-    const m = await machine(true);
+    const m = await computer(true);
     try {
       const { exit } = await internals(m.host).spawn('/usr/bin/love', ['love', '/usr/share/love-keygame'], {
         memoryGroup: DISPLAY_GROUP, env: ['HOME=/tmp', 'XDG_RUNTIME_DIR=/tmp'] });
@@ -344,13 +344,13 @@ describe('raylib on kandelo-gl, OpenGL ES 3.0', () => {
    * compares it with the previous frame's), so a press released within
    * the frame it began in is never seen. Frames stop when the key ends
    * the program, so `ended` also releases it. */
-  async function press(m: Machine, code: number, ended: () => boolean) {
+  async function press(m: Computer, code: number, ended: () => boolean) {
     internals(m.host).reportInput(evdevRecords([0, EV_KEY, code, 1], [0, EV_SYN, SYN_REPORT, 0]));
     const held = Atomics.load(m.stats, COMMITS);
     await until(() => Atomics.load(m.stats, COMMITS) >= held + 3 || ended(), 60_000, () => `key ${code} held for no frames`);
     internals(m.host).reportInput(evdevRecords([0, EV_KEY, code, 0], [0, EV_SYN, SYN_REPORT, 0]));
   }
-  const contexts = (m: Machine) => [...m.stdout().matchAll(RAYLIB_ES3_VERSION)].length;
+  const contexts = (m: Computer) => [...m.stdout().matchAll(RAYLIB_ES3_VERSION)].length;
   /** What the WebGL 2 double traces of window storage: each multisampled
    * renderbuffer's sample count, and how many blits ran (a multisampled
    * window resolves into its frame by a blit at each swap). */
@@ -368,7 +368,7 @@ describe('raylib on kandelo-gl, OpenGL ES 3.0', () => {
 
   it('raylib_gallery_runs_an_example_and_returns', async () => {
     const trace = storageTrace(`raylib-gallery-${process.pid}`);
-    const m = await machine(true, undefined, `raylib-gallery-${process.pid}`);
+    const m = await computer(true, undefined, `raylib-gallery-${process.pid}`);
     try {
       const { exit } = await internals(m.host).spawn('/usr/bin/raylib-gallery', ['raylib-gallery'], {
         memoryGroup: DISPLAY_GROUP, env: ['HOME=/tmp', 'XDG_RUNTIME_DIR=/tmp'] });
@@ -429,7 +429,7 @@ describe('raylib on kandelo-gl, OpenGL ES 3.0', () => {
 
   it('raylib_multisampled_example_by_name_loads_its_shaders', async () => {
     const trace = storageTrace(`raylib-msaa-${process.pid}`);
-    const m = await machine(true, undefined, `raylib-msaa-${process.pid}`);
+    const m = await computer(true, undefined, `raylib-msaa-${process.pid}`);
     try {
       // `raylib-gallery NAME` runs the example in its category's directory,
       // where it opens resources/shaders/glsl100/lighting.vs and
@@ -494,7 +494,7 @@ describe('ffplay on kandelo-gl (slice 7 Task 8)', () => {
       const data = event.data as { call?: string; width: number; height: number; format: number };
       if (data.call === 'texImage2D' || data.call === 'texSubImage2D') uploads.push(data as typeof uploads[number]);
     };
-    const m = await machine(true, {}, traceName);
+    const m = await computer(true, {}, traceName);
     try {
       const { exit } = await internals(m.host).spawn('/usr/bin/ffplay',
         ['ffplay', '-loglevel', 'verbose', '-autoexit', '-f', 'lavfi', 'testsrc=duration=3:size=320x240:rate=10,format=yuv420p'],
@@ -542,7 +542,7 @@ describe('ffplay keys through libudev (slice 7 rounds 5 and 5b)', () => {
     ['ffplay_ignores_an_sdl_evdev_devices_list_naming_no_real_keyboard', ['SDL_EVDEV_DEVICES=2:/dev/input/event99']],
   ] as const) {
     it(name, async () => {
-      const m = await machine(true, {});
+      const m = await computer(true, {});
       try {
         const { exit } = await internals(m.host).spawn('/usr/bin/ffplay',
           ['ffplay', '-loglevel', 'verbose', '-f', 'lavfi', 'testsrc=duration=60:size=320x240:rate=10,format=yuv420p'],
@@ -618,7 +618,7 @@ describe('Freeciv and ScummVM to their first swap (slice 6 Task 2b; plugin Scumm
 });
 
 // Slice 7 Task 3c: an SDL2 Wayland client whose GL cannot start. On a
-// display machine with no WebGL 2, kandelo-gl's eglInitialize fails with
+// display computer with no WebGL 2, kandelo-gl's eglInitialize fails with
 // ENODEV. SDL's GLES2 renderer recreates the window as an OpenGL window and
 // tears the native window down before loading EGL; when the load fails it
 // recreates the original window, and SDL 2.32.10's Wayland_DestroyWindow
@@ -663,7 +663,7 @@ describe('an SDL2 Wayland client without a renderer (slice 7 Task 3c)', () => {
       const code = await within(exit, 240_000, 'freeciv exit');
       const detail = `exit ${code}; ${stderr.slice(-3000)}`;
       expect(stderr, detail).toContain('Using Video Output: wayland');
-      expect(stderr, detail).toContain('kandelo-gl: eglInitialize: this machine has no GPU renderer (ENODEV)');
+      expect(stderr, detail).toContain('kandelo-gl: eglInitialize: this computer has no GPU renderer (ENODEV)');
       expect(stderr, detail).not.toContain('data is non-NULL with zero alloc');
       // SIGABRT is 128 + 6.
       expect(code, detail).not.toBe(134);

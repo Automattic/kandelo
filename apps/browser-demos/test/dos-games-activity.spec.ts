@@ -1,13 +1,13 @@
 import { expect } from "../playwright-test";
 import { test } from "./support/persistent-page";
-import { machineUrl } from "./support/kandelo-machine";
+import { computerUrl } from "./support/kandelo-computer";
 import { currentComputerMetadata } from "./support/computer-library";
 import { quitDosAndCheck } from "./support/dos-exit";
 import { runTerminalCommand } from "./support/terminal-command";
 
 test("DOS games Activity plays Apogee shareware and switches games in the base computer @slow", async ({ page }) => {
   test.setTimeout(600_000);
-  await page.goto(await machineUrl(page, "shell"));
+  await page.goto(await computerUrl(page, "shell"));
   const terminal = page.locator(".kshell-terminal-slot:not([hidden]) .xterm-rows").first();
   await expect(terminal).toContainText(/maker@[^:\s]+:[^\r\n]*\$\s*$/, { timeout: 180_000 });
   const originalUrl = page.url();

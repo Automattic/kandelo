@@ -7,7 +7,7 @@ import { runTerminalCommand } from "./support/terminal-command";
 import { setInternalsOpen } from "./support/dock";
 
 // The worktree's partial image (`./run.sh partial <image> <pkg>...`), served by
-// the dev server as its own gallery machine (vite/dev-partial-image.ts). These
+// the dev server as its own gallery computer (vite/dev-partial-image.ts). These
 // tests run against whatever partial image this worktree built, and skip when
 // there is none.
 const manifestPath = resolve(import.meta.dirname, "../../../local-binaries/partial/partial.json");
@@ -57,7 +57,7 @@ test("the new and legacy partial image URLs serve the same uncached disk", async
   expect(await legacy.body()).toEqual(await response.body());
 });
 
-test("the partial image boots as its own machine with only its activities", async ({ page }) => {
+test("the partial image boots as its own computer with only its activities", async ({ page }) => {
   // A derived partial image (LAMP, WordPress, ...) boots its own services
   // rather than the maker login this test drives.
   test.skip(manifest?.image !== "shell", "drives the partial shell's login terminal");

@@ -7,7 +7,7 @@
 //! and a macro-expansion bomb within a fixed absolute budget. The
 //! allocator also refuses any allocation that would take the live total
 //! past [`HARD_CAP`], so a regression fails this test (the process aborts
-//! with "memory allocation failed") instead of exhausting the machine.
+//! with "memory allocation failed") instead of exhausting the computer.
 //!
 //! This binary holds one `#[test]`, so nothing else allocates while it
 //! measures.

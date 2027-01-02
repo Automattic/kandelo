@@ -11,7 +11,7 @@ Kandelo browser apps have four moving pieces:
 3. process workers for guest programs;
 4. a VFS image that contains the filesystem and boot program.
 
-Boot a machine from an image:
+Boot a computer from an image:
 
 ```ts
 const kernel = new BrowserComputer();
@@ -163,7 +163,7 @@ apps/browser-demos/public/service-worker.js
 
 ## Transient Programs
 
-Every machine boots from a VFS image that the kernel owns; there is no
+Every computer boots from a VFS image that the kernel owns; there is no
 main-thread filesystem. Labs that load arbitrary binaries at runtime (test
 runners, REPLs) start from an image and then call `kernel.spawn(programBytes, argv)`
 for each program, or write files between spawns with `writeFileToVfs()`.

@@ -4,7 +4,7 @@
 // contracts (`GLIO_*` and the `WPK_*` image and fence requests), because
 // programs built against the C libEGL/libGLESv2 carry them. The kernel no
 // longer serves them: every such request answers ENODEV with one kmsg
-// line per process, on any machine, and touches nothing.
+// line per process, on any computer, and touches nothing.
 //
 // Included into `syscalls::tests` (include!) so the same `MockHostIO`
 // drives them.
@@ -94,7 +94,7 @@ fn refuse_every_request(display: bool) {
         for request in OLD_GL_REQUESTS {
             let mut buf = argument(request);
             assert_eq!(sys_ioctl(&mut proc, &mut host, fd, request, &mut buf), Err(Errno::ENODEV),
-                "request {request:#x} on {} (display machine: {display})",
+                "request {request:#x} on {} (display computer: {display})",
                 core::str::from_utf8(node).unwrap());
         }
         assert_eq!(refusals_logged(pid), 1, "one kmsg line for pid {pid}");

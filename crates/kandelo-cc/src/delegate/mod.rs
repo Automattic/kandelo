@@ -9,7 +9,7 @@
 //!
 //! The pieces, each in the program that owns the decision:
 //!
-//! - `client` (inside Kandelo): the guest driver asks a machine-local host
+//! - `client` (inside Kandelo): the guest driver asks a computer-local host
 //!   service whether it may run natively. A refused or absent service means
 //!   it runs in the guest exactly as before. When the host accepts, the guest
 //!   process stays an ordinary process: it relays its standard streams,
@@ -28,7 +28,7 @@
 //! - `rustc`: the same for the Rust compiler, which runs macros and the
 //!   linker in the guest.
 //! - `go`: the same for Go's compiler, assembler and linker.
-//! - `service` (on the build machine): runs for as long as the machine does.
+//! - `service` (on the build machine): runs for as long as the computer does.
 //!   It copies the guest's SDK out of the guest filesystem, starts a
 //!   supervisor for each connection, and cleans up.
 //!

@@ -11,7 +11,7 @@ import type { HostTcpConnection } from "../src/networking/host-tcp-service";
 import { internals } from "../src/owner/internals";
 import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
-import { SharedLibraryMachine } from "./support/shared-library-machine";
+import { SharedLibraryComputer } from "./support/shared-library-computer";
 
 const wrapper = tryResolveBinary("programs/kandelo-cc/kandelo-rustc-wrapper.wasm");
 const driver = tryResolveBinary("programs/kandelo-cc/kandelo-cc.wasm");
@@ -42,11 +42,11 @@ class Packets {
   }
 }
 
-/** Answer the wrappers of `machine` as the host would. Returns a wait for the
+/** Answer the wrappers of `computer` as the host would. Returns a wait for the
  * last answer's end. */
-async function serve(machine: SharedLibraryMachine, compile: (compiler: Compiler) => Promise<void>) {
+async function serve(computer: SharedLibraryComputer, compile: (compiler: Compiler) => Promise<void>) {
   let compiled: Promise<void> | undefined;
-  await internals(machine.host).serveHostTcp("192.0.2.1", 7024, (connection) => {
+  await internals(computer.host).serveHostTcp("192.0.2.1", 7024, (connection) => {
     // A failed expectation must not leave the wrapper waiting.
     compiled = compile(new Compiler(connection)).catch((error) => { connection.abort(); throw error; });
     compiled.catch(() => {});
@@ -88,7 +88,7 @@ class Compiler {
 
 describe.skipIf(wrapper === null)("kandelo-rustc-wrapper", () => {
   const out = makeHostScratchTempRoot("rustc-wrapper-");
-  let machine: SharedLibraryMachine | undefined;
+  let computer: SharedLibraryComputer | undefined;
   beforeAll(() => {
     const cc = (...args: string[]) => execFileSync("wasm32posix-cc", ["-O2", ...args], { stdio: "pipe" });
     cc("-fPIC", "-shared", join(fixtures, "macros.c"), "-o", join(out, "libmacros.linked"));
@@ -97,17 +97,17 @@ describe.skipIf(wrapper === null)("kandelo-rustc-wrapper", () => {
       ["--entry", "env.fork", join(out, "libmacros.linked"), "-o", join(out, "libmacros.so")], { stdio: "pipe" });
     cc(join(fixtures, "report.c"), "-o", join(out, "report.wasm"));
   }, 120_000);
-  afterEach(() => machine?.destroy());
+  afterEach(() => computer?.destroy());
 
   async function boot(compile?: (compiler: Compiler) => Promise<void>) {
-    machine = await SharedLibraryMachine.boot({
+    computer = await SharedLibraryComputer.boot({
       "/usr/bin/kandelo-rustc-wrapper": wrapper!,
       "/opt/rust/bin/rustc": join(out, "report.wasm"),
       "/opt/tools/cc": join(out, "report.wasm"),
       "/work/libmacros.so": join(out, "libmacros.so"),
     }, { enableTcpNetwork: true });
-    const compiled = compile && await serve(machine, compile);
-    const run = await machine.run("/usr/bin/kandelo-rustc-wrapper",
+    const compiled = compile && await serve(computer, compile);
+    const run = await computer.run("/usr/bin/kandelo-rustc-wrapper",
       ["kandelo-rustc-wrapper", "rustc", "--crate-name", "a"], ["PATH=/opt/tools:/opt/rust/bin", "REMOVED=yes"]);
     await compiled?.();
     return run;
@@ -116,7 +116,7 @@ describe.skipIf(wrapper === null)("kandelo-rustc-wrapper", () => {
   it("becomes the guest's rustc when the host does not run it", async () => {
     const guest = { exitCode: 3, stdout: "<rustc><--crate-name><a> ADDED=(null) REMOVED=yes\n", stderr: "a warning\n" };
     expect(await boot()).toEqual(guest);
-    await machine!.destroy();
+    await computer!.destroy();
     expect(await boot(async (compiler) => {
       const [, request] = await compiler.request();
       const fields = request.toString().split("\0");
@@ -163,25 +163,25 @@ describe.skipIf(wrapper === null)("kandelo-rustc-wrapper", () => {
       await compiler.exit(7);
     });
     expect(run).toEqual({ exitCode: 7, stdout: "macro: outer\nmacro: inner\n", stderr: "native\n" });
-    expect(machine!.diagnostics).toEqual([]);
+    expect(computer!.diagnostics).toEqual([]);
   }, 60_000);
 });
 
 describe.skipIf(driver === null)("kandelo-go-tool", () => {
   const out = makeHostScratchTempRoot("go-tool-");
   const tool = "/go/pkg/tool/kandelo_wasm32/compile";
-  let machine: SharedLibraryMachine | undefined;
+  let computer: SharedLibraryComputer | undefined;
   beforeAll(() => {
     execFileSync("wasm32posix-cc", ["-O2", join(fixtures, "report.c"), "-o", join(out, "report.wasm")], { stdio: "pipe" });
   }, 120_000);
-  afterEach(() => machine?.destroy());
+  afterEach(() => computer?.destroy());
 
   async function boot(compile?: (compiler: Compiler) => Promise<void>, args = [tool, "-o", "a b"]) {
-    machine = await SharedLibraryMachine.boot({
+    computer = await SharedLibraryComputer.boot({
       "/usr/bin/kandelo-go-tool": driver!, [tool]: join(out, "report.wasm"),
     }, { enableTcpNetwork: true });
-    const compiled = compile && await serve(machine, compile);
-    const run = await machine.run("/usr/bin/kandelo-go-tool", ["kandelo-go-tool", ...args], ["REMOVED=yes"]);
+    const compiled = compile && await serve(computer, compile);
+    const run = await computer.run("/usr/bin/kandelo-go-tool", ["kandelo-go-tool", ...args], ["REMOVED=yes"]);
     await compiled?.();
     return run;
   }
@@ -189,7 +189,7 @@ describe.skipIf(driver === null)("kandelo-go-tool", () => {
   it("becomes the guest's tool when the host does not run it", async () => {
     const guest = { exitCode: 3, stdout: `<${tool}><-o><a b> ADDED=(null) REMOVED=yes\n`, stderr: "a warning\n" };
     expect(await boot()).toEqual(guest);
-    await machine!.destroy();
+    await computer!.destroy();
     expect(await boot(async (compiler) => {
       const [, request] = await compiler.request();
       const fields = request.toString().split("\0");
@@ -198,7 +198,7 @@ describe.skipIf(driver === null)("kandelo-go-tool", () => {
       expect(fields).toContain("env=REMOVED=yes");
       await compiler.frame(REFUSE, "no");
     })).toEqual(guest);
-    await machine!.destroy();
+    await computer!.destroy();
     expect(await boot(undefined, ["/none"])).toMatchObject({ exitCode: 127, stdout: "", stderr: expect.stringContaining("/none") });
   }, 60_000);
 

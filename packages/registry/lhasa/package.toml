@@ -3,8 +3,8 @@ name = "lhasa"
 version = "0.4.0"
 # lhasa (Simon Howard): a small, dependency-free LHA/LZH archive tool. Kandelo
 # uses it to extract the LZH `lh5`-compressed `resource.1` inside id's original
-# Quake shareware archive (quake106.zip), producing id1/pak0.pak entirely on
-# the user's machine through the normal platform path.
+# Quake shareware archive (quake106.zip), producing id1/pak0.pak entirely in
+# the user's computer through the normal platform path.
 kernel_abi = 43
 depends_on = []
 

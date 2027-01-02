@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { expect } from "../playwright-test";
 import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { test } from "./support/persistent-page";
-import { machineUrl, vfsImageUrlForProduct } from "./support/kandelo-machine";
+import { computerUrl, vfsImageUrlForProduct } from "./support/kandelo-computer";
 import { configureNewComputer, currentComputerMetadata } from "./support/computer-library";
 import { runTerminalCommand } from "./support/terminal-command";
 
@@ -59,7 +59,7 @@ test("the main shell uses FHS command paths and preserves the correct state acro
   expect(response.ok()).toBe(true);
   expect(createHash("sha256").update(await response.body()).digest("hex")).toBe(expected);
 
-  await page.goto(await machineUrl(page, "shell"), { waitUntil: "domcontentloaded" });
+  await page.goto(await computerUrl(page, "shell"), { waitUntil: "domcontentloaded" });
   await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 180_000 });
   // 2026-12-03: Test reboot durability on an explicitly saved Library disk.
   await configureNewComputer(page, "shell", "Filesystem layout test");

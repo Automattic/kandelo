@@ -9,7 +9,7 @@ arches = ["wasm32"]
 # needs the Kandelo C/C++ SDK and wasm-fork-instrument on PATH; see
 # README.md.
 #
-# DRuntime and Phobos are built inside a Kandelo machine by the guest ldc2
+# DRuntime and Phobos are built inside a Kandelo computer by the guest ldc2
 # (kernel, kandelo-build-image), so their compile-time real values are
 # binary128 on any build machine. Each ldc-bootstrap-* package is LDC's
 # release for one supported build machine; the recipe uses the one that

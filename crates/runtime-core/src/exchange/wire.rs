@@ -1,15 +1,15 @@
-//! What crosses the boundary to the owner of the machine: the entries of an
-//! offer, and the events ([`wasm_posix_shared::machine_request_wire::exchange`]).
+//! What crosses the boundary to the owner of the computer: the entries of an
+//! offer, and the events ([`wasm_posix_shared::computer_request_wire::exchange`]).
 
 use alloc::vec::Vec;
 use wasm_posix_shared::Errno;
-use wasm_posix_shared::machine_request_wire::exchange as wire;
+use wasm_posix_shared::computer_request_wire::exchange as wire;
 
 use super::activation::{ConsumerState, Failure, Mode};
 use super::batches::{EntryKind, MAX_DEPTH, MAX_METADATA_BYTES, NAME_MAX, Notification, Outcome, StagedEntry};
 use super::ids;
 use crate::IoBuffer;
-use crate::machine_request::append_blob;
+use crate::computer_request::append_blob;
 
 /// The longest entry: every part of its path and every text has a length.
 pub const MAX_ENTRY_BYTES: usize = 1 + 8 + 8 + 8 + 4 + 4 + MAX_DEPTH * (4 + NAME_MAX) + 3 * (4 + MAX_METADATA_BYTES);

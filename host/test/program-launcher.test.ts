@@ -76,7 +76,7 @@ describe.each(["spawn", "fork"] as const)("the child of a %s", (kind) => {
     }
   });
 
-  it("belongs to no job and is not announced once the machine shuts down", async () => {
+  it("belongs to no job and is not announced once the computer shuts down", async () => {
     const h = await programRuntimeFixture();
     const inherit = vi.spyOn(h.runtime.jobs, "inherit");
     void h.runtime.creators.closeAndWait();

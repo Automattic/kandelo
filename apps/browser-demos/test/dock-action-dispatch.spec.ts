@@ -1,14 +1,14 @@
 import { expect, test } from "../playwright-test";
 
-// A queued restart is written to the machine it was asked of. The pane can
+// A queued restart is written to the computer it was asked of. The pane can
 // unmount while the command waits (on /dev/fb0 it does, because the restart
-// ended the display's owner); that must not drop the command. A machine
+// ended the display's owner); that must not drop the command. A computer
 // that stopped, or was booted again in the meantime, must not receive it.
 const cases = [
   { end: null, title: "writes when ready", result: "written" },
   { end: "Unmount pane", title: "still writes after the pane unmounts", result: "written" },
-  { end: "Stop machine", title: "cancels when the machine stops", result: "cancelled" },
-  { end: "Reboot machine", title: "cancels when the machine reboots", result: "cancelled" },
+  { end: "Stop computer", title: "cancels when the computer stops", result: "cancelled" },
+  { end: "Reboot computer", title: "cancels when the computer reboots", result: "cancelled" },
 ] as const;
 
 for (const { end, title, result } of cases) {

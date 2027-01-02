@@ -15,9 +15,9 @@ release system resources; it does not say when a closed context's
 
 ## Why Kandelo is affected
 
-Each Kandelo browser machine with audio used to create its own
+Each Kandelo browser computer with audio used to create its own
 `AudioContext` for the PCM sink and close it at teardown. On WebKit every
-machine switch therefore left one realtime audio thread behind: the
+computer switch therefore left one realtime audio thread behind: the
 maintainer measured 1 -> 2 -> 3 -> 4 `WebCore: AudioWorklet` threads across
 three switches, with an instrumented `close()` completing and the context
 reaching `"closed"` each time. Chromium reaped the thread.
@@ -25,18 +25,18 @@ reaching `"closed"` each time. Chromium reaped the thread.
 ## Workaround and its cost
 
 `host/src/audio/browser-pcm-driver.ts` keeps one page-wide `AudioContext`
-(`sharedAudioContext`) for every machine the page boots (PR #1410). The
-worklet module is registered once; each machine creates and tears down only
+(`sharedAudioContext`) for every computer the page boots (PR #1410). The
+worklet module is registered once; each computer creates and tears down only
 its `AudioWorkletNode`; teardown suspends the context instead of closing
 it. The single rendering thread is a fixed cost instead of a per-switch
-leak, and the user's audio activation survives machine switches, since
+leak, and the user's audio activation survives computer switches, since
 autoplay policy attaches to the context. Callers that pass
 `options.createContext` (tests, embedders) keep a private context and the
 old close-the-context behavior. `host/test/browser-kernel.test.ts` resets
 modules between tests because of the shared context.
 
 Cost: one audio rendering thread lives for the life of the page once any
-machine has used audio, and machines share a context's sample rate and
+computer has used audio, and computers share a context's sample rate and
 latency settings.
 
 ## Evidence
@@ -129,8 +129,8 @@ Audio:
 
 When the latest released Safari (macOS and iOS) leaves no
 `WebCore: AudioWorklet` thread per closed context with `repro.html`, and
-Kandelo's machine-switch thread census (`benchmarks/measure-machine-switch-leak.mjs`)
+Kandelo's computer-switch thread census (`benchmarks/measure-computer-switch-leak.mjs`)
 stays flat with per-machine contexts, `browser-pcm-driver.ts` may return to
-one context per machine. Keeping the shared context is also acceptable for
+one context per computer. Keeping the shared context is also acceptable for
 the autoplay benefit; then retire this entry with that reason and drop the
 tags.

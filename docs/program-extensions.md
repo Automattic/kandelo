@@ -37,7 +37,7 @@ little-endian, and returns zero. It returns `-22` for invalid flags,
 `-14` for an invalid output address, and `-38` if the host cannot serve
 the requested clock locally. Errors leave the output unchanged.
 
-The Worker reads the machine's existing realtime clock origin. No kernel
+The Worker reads the computer's existing realtime clock origin. No kernel
 syscall or signal-delivery boundary occurs on success. Programs can use
 this interface for frequent timestamp samples and fall back to ordinary
 `clock_gettime` when unavailable. CPU-time clocks and deterministic
@@ -433,7 +433,7 @@ kernel then decides whether the device restarts (ruling G6; see
 [version 2](#gpu-command-submission-version-2), "Loss and restart"): after
 at most three resets in 60 s the host starts a new worker 100 ms later,
 and past that the device stays down until the embedder's
-`BrowserMachine.restartGpu()` or `NodeMachine.restartGpu()`. The
+`BrowserComputerInternals.restartGpu()` or `NodeComputerInternals.restartGpu()`. The
 executor's memory has a
 16 MiB ceiling. `host/src/kgpu/protocol.ts` gives the arithmetic, and
 `shared/runtime-memory-profile.ts` budgets it.
@@ -449,7 +449,7 @@ Firefox and WebKit builds; native iOS Safari is unverified. On Node it needs
 `InternalNodeOptions.kgpuWebGL2Factory`, a module whose
 `createWebGL2Context()` returns `{ gl, canvas }`, since Node has no WebGL 2.
 Without a renderer, context creation answers `-19`. The device addresses
-group memory only while the machine has a single memory-group backing,
+group memory only while the computer has a single memory-group backing,
 because records name backing offsets, not groups.
 
 ### GPU command submission operations
@@ -524,7 +524,7 @@ device state to it: every live kgpu BO is created again with zeroed contents, as
 lost in a Linux GPU reset, then the current display state is applied.
 Contexts are not replayed: every context of the dead executor is lost, and
 a guest that wants one again creates it. That waits for the restart, and
-answers `-19` if the device stays down. `BrowserMachine.restartGpu()` and `NodeMachine.restartGpu()` are
+answers `-19` if the device stays down. `BrowserComputerInternals.restartGpu()` and `NodeComputerInternals.restartGpu()` are
 the manual restart for a device the kernel kept down.
 
 **Guest robustness.** The driver reports a reset through
@@ -577,7 +577,7 @@ Module `kandelo.memgroup.v1` supplies `__kandelo_memgroup_v1`:
 A program uses it to create a [memory group](shared-memory-groups.md), open
 one, select one for its next `exec`, read one's attributes and counts, or stop
 one. The kernel owns groups: it creates them, charges each against the
-machine's budget, checks who may join, and decides at every `exec` and spawn
+computer's budget, checks who may join, and decides at every `exec` and spawn
 whether the new image runs in a group. `<kandelo/memgroup.h>` declares the
 import, the op numbers and the records. It is generated from
 `crates/shared/src/memgroup.rs`, which the kernel and the `kandelo-memgroup`
@@ -599,7 +599,7 @@ not set the caller's `errno`.
 rounds a requested budget up to its allocation granule (64 KiB on the
 WebAssembly hosts) and reserves the rounded size, which `STAT` reports. A
 budget of zero, or one below 128 KiB or above 4 GiB, is `EINVAL`. A budget
-the machine cannot hold is `ENOMEM`; it is never reduced to fit.
+the computer cannot hold is `ENOMEM`; it is never reduced to fit.
 
 **Create or join.** A name is unique among live groups, and `CREATE` of a
 name in use is `EEXIST`. With `MEMGROUP_JOIN_EXISTING` in `options`, `CREATE`
@@ -662,7 +662,7 @@ bits are ignored when the new image runs in a group.
 process whose exec memory group names it. When the last of those goes the
 kernel seals the group and frees its name. When nothing owns its memory any
 more the kernel drops the memory, removes the group and returns its budget
-to the machine. `KILL` seals a group and sends `SIGKILL` to every member;
+to the computer. `KILL` seals a group and sends `SIGKILL` to every member;
 the same rule then removes it.
 
 **Errors.**
@@ -673,14 +673,14 @@ the same rule then removes it.
 | `-2` | No such group |
 | `-9` | The descriptor is not open |
 | `-11` | The group is at a quota |
-| `-12` | The machine's group memory or group count is exhausted |
+| `-12` | The computer's group memory or group count is exhausted |
 | `-13` | The group's mode, or the descriptor's rights, do not allow it |
 | `-14` | The record is not readable and writable |
 | `-16` | The group is stopping; or a member asked for a different group; or another group has the GPU |
 | `-17` | A live group already has that name |
 | `-22` | A bad op, size, flag, name or attribute; or a descriptor that is not a group's |
 | `-24` | The process has too many open files |
-| `-95` | This machine has no memory groups |
+| `-95` | This computer has no memory groups |
 
 **Why an extension.** Memory groups are a Kandelo addition to POSIX, and the
 supported base program surface is frozen. Only a program that manages groups
@@ -700,7 +700,7 @@ number and descriptor are kernel-host surface, versioned by
 
 | Path | Content |
 |---|---|
-| `/proc/kandelo/memgroups/machine` | The machine's total and reserved group memory in bytes, the number of groups and the limit |
+| `/proc/kandelo/memgroups/machine` | The computer's total and reserved group memory in bytes, the number of groups and the limit |
 | `/proc/kandelo/memgroups/<id>/status` | One group's name, owner, mode, attributes, state, budget, allocation and counts |
 | `/proc/kandelo/memgroups/<id>/procs` | One member pid per line; needs the read right |
 | `/proc/<pid>/memgroup` | The group of that process's image, and its exec memory group |

@@ -1,6 +1,6 @@
 //! Queue of sleeping tasks.
 //!
-//! [`crate::wait_park`] owns the machine's one queue. It decides how each wait
+//! [`crate::wait_park`] owns the computer's one queue. It decides how each wait
 //! ends; this module only knows who sleeps, for what and how long. A lost
 //! wakeup is a silent hang with no error message, so there is one mechanism
 //! for every kind of wait.
@@ -63,13 +63,13 @@ pub enum WakeSource {
     Accept(u32),
     /// A PCM playback stream changed readiness.
     PcmStream(u32),
-    /// Advisory-lock state changed somewhere in the machine.
+    /// Advisory-lock state changed somewhere in the computer.
     ///
     /// Broad today because the host cannot key it. A kernel-owned queue can
     /// narrow this later; it is kept as a distinct variant so that narrowing
     /// is a local change rather than a re-encoding.
     AdvisoryLock,
-    /// AF_UNIX datagram send readiness changed somewhere in the machine.
+    /// AF_UNIX datagram send readiness changed somewhere in the computer.
     DatagramWritable,
     /// A child of this parent changed state (exit, stop, continue).
     ChildEvent { parent: u32 },
@@ -401,7 +401,7 @@ impl WaitQueue {
         Ok(id)
     }
 
-    /// The earliest deadline in the machine, or `None` if nothing is timed.
+    /// The earliest deadline in the computer, or `None` if nothing is timed.
     ///
     /// This is what replaces N per-waiter host timers with one. Stale heap
     /// entries are discarded here so the answer is always a real deadline.
@@ -565,7 +565,7 @@ impl WaitQueue {
     /// Wake every sleeper whose deadline has passed.
     ///
     /// Returned in deadline order, earliest first, so a caller that publishes
-    /// completions in order produces the ordering a single-threaded machine
+    /// completions in order produces the ordering a single-threaded computer
     /// would have produced anyway.
     pub fn expire(&mut self, now_ns: MonotonicNs) -> Vec<Wakeup> {
         let mut expired = Vec::new();
@@ -699,7 +699,7 @@ impl WaitQueue {
     /// A linear walk, and [`WaitQueue::remaining_ns`] runs it on every retry
     /// of every blocked call. That is deliberate while the map holds only
     /// *deadline-armed* waits -- one per process currently blocked with a
-    /// finite timeout, so tens on a busy machine, where a secondary index
+    /// finite timeout, so tens on a busy computer, where a secondary index
     /// would buy nothing measurable and would add a fifth invariant for every
     /// removal path to maintain. When the parks move into this queue the map
     /// will also hold untimed waits and the population changes character; add

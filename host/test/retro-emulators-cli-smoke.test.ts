@@ -9,7 +9,7 @@
  * The core tests stop there on purpose. The ROM path does not exist, so the
  * frontend exits 1 before opening /dev/fb0 or /dev/dsp. A last test runs the
  * NES core on its starter ROM without a terminal, the way a dropped ROM's
- * exchange handler starts it, and quits it with Ctrl+C on the machine keyboard
+ * exchange handler starts it, and quits it with Ctrl+C on the computer keyboard
  * device. Rendering, audio and the drop itself are covered in the browser by
  * apps/browser-demos/test/retro-rom-drop.spec.ts.
  *
@@ -23,7 +23,7 @@ import { evdevRecords, hostKeyPress } from "../src/input/host-input";
 import type { KernelDriver } from "../src/kernel/driver";
 import { NodeComputer, internals } from "../src/owner/node/computer";
 import { runCentralizedProgram } from "./centralized-test-helper";
-import { reportInput } from "./support/machine-requests";
+import { reportInput } from "./support/computer-requests";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { ensureDirRecursive, writeVfsBinary } from "../../images/vfs/lib/image-helpers";
 
@@ -96,7 +96,7 @@ describe("retro-emulators CLI", () => {
   }, 90_000);
 
   // Started without a terminal (stdin is a pipe here, /dev/null under the
-  // exchange handler), the frontend reads the machine keyboard device
+  // exchange handler), the frontend reads the computer keyboard device
   // instead. Ctrl+C there must reach it: it is how a player leaves a game no
   // terminal is attached to, and Esc alone must not.
   it.skipIf(!nes || !rom || !existsSync(rom))("without a terminal it reads /dev/input/event0, and Ctrl+C quits", async () => {

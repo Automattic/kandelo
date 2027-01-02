@@ -1,6 +1,6 @@
 /**
  * Kandelo exchange, host side: what the page writes and reads of the kernel's
- * records (`wasm_posix_shared::machine_request_wire::exchange`), and the cache
+ * records (`wasm_posix_shared::computer_request_wire::exchange`), and the cache
  * that serves the bytes of offered files to the kernel.
  *
  * The kernel reads an input's bytes on demand through
@@ -12,10 +12,10 @@
  * WHY the cache is not in the kernel: it holds up to 1 MiB for each file that
  * is read, and the kernel's memory never shrinks.
  */
-import { ERRNO, MACHINE_REQUEST_WIRE } from "../generated/abi";
+import { ERRNO, COMPUTER_REQUEST_WIRE } from "../generated/abi";
 import { AnswerReader, joinPieces, RecordWriter } from "./request-record";
 
-const WIRE = MACHINE_REQUEST_WIRE.exchange;
+const WIRE = COMPUTER_REQUEST_WIRE.exchange;
 const { EAGAIN, EIO } = ERRNO;
 
 export type ExchangeActivation = "on-demand" | "off";

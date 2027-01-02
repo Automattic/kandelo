@@ -13,7 +13,7 @@
 //! read were never delivered, so they stay and are announced to the next
 //! consumer (not redelivery: no consumer saw them).
 //!
-//! Every change is queued as a [`Notification`] for the owner of the machine
+//! Every change is queued as a [`Notification`] for the owner of the computer
 //! while it watches ([`watch`]).
 
 use alloc::collections::{BTreeMap, VecDeque};
@@ -23,7 +23,7 @@ use core::hint::spin_loop;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use wasm_posix_shared::Errno;
-use wasm_posix_shared::device_notice_wire::KIND_MACHINE_REQUEST;
+use wasm_posix_shared::device_notice_wire::KIND_COMPUTER_REQUEST;
 
 use super::{activation, device};
 use crate::IoBuffer;
@@ -79,7 +79,7 @@ pub enum Outcome {
     Cancelled,
 }
 
-/// Something the owner of the machine learns ([`take_events`]).
+/// Something the owner of the computer learns ([`take_events`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Notification {
     /// The batch is visible under `inbox/<id>/`.
@@ -499,7 +499,7 @@ pub fn on_status(batch_name: &[u8], status: &[u8]) {
     });
 }
 
-/// Request `request` of the machine's owner watches from now on. It hears first
+/// Request `request` of the computer's owner watches from now on. It hears first
 /// who takes files.
 pub fn watch(request: u32) -> Result<(), Errno> {
     with(|state| {
@@ -540,7 +540,7 @@ pub fn tell_watcher() {
         if let Some(watcher) = &mut state.watcher
             && core::mem::take(&mut watcher.waits)
         {
-            crate::device_notice::push_once(KIND_MACHINE_REQUEST, watcher.request);
+            crate::device_notice::push_once(KIND_COMPUTER_REQUEST, watcher.request);
         }
     });
 }

@@ -29,7 +29,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const programPath = join(__dirname, "../../examples/unix_dgram_cross_process_test.wasm");
 
 // Booting a kernel and forking a guest takes longer than Vitest's 5 s default
-// on a loaded machine. A hang still fails, at this bound.
+// on a busy host system. A hang still fails, at this bound.
 const TEST_TIMEOUT_MS = 90_000;
 
 describe("cross-process AF_UNIX datagrams", () => {

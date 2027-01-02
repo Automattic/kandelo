@@ -141,7 +141,7 @@ test("the production AudioWorklet drains /dev/dsp after a trusted resume", async
     expect(result.queuedBytes).toBe(0);
     expect(result.settled).toBe(true);
 
-    // Exercise the machine-level lifecycle once more after the clean drain:
+    // Exercise the computer-level lifecycle once more after the clean drain:
     // suspension is observable, and a second trusted gesture restores the
     // same worklet-backed sink without rebuilding or replacing the transport.
     const suspended = await page.evaluate(

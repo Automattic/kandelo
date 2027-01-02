@@ -91,7 +91,7 @@ test('copies live group accounting and unique shared storage through the public 
             host.appendStdinData(child.pid, new TextEncoder().encode('x'));
             const code = await child.exit;
             // The group ends with its last member. Its retirement follows
-            // the exit, so wait for the machine to list no group.
+            // the exit, so wait for the computer to list no group.
             let retired = await internals(host).getMemoryGroupUsage();
             for (const until = performance.now() + 10000; retired.length > 0 && performance.now() < until;) {
                 await new Promise(resolve => setTimeout(resolve, 20));

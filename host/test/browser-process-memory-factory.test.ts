@@ -172,7 +172,7 @@ describe("browser process memory allocation realm", () => {
     factory.dispose();
   });
 
-  it("cancels every pending realm when its machine is destroyed", async () => {
+  it("cancels every pending realm when its computer is destroyed", async () => {
     setup();
     const factory = new BrowserProcessMemoryFactory();
     const first = expect(factory.allocate(request)).rejects.toThrow(/destroyed/);

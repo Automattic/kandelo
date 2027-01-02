@@ -14,7 +14,7 @@
 // - "gbm" (Rust GPU slice 5 Task 11; --deqp-egl-display-type=gbm):
 //   EGL_KHR_platform_gbm on a gbm_device of /dev/dri/renderD128, with one
 //   window factory that makes a gbm_surface per window. On a kgpu display
-//   machine the surface's frames are kgpu BOs and the driver renders into
+//   computer the surface's frames are kgpu BOs and the driver renders into
 //   them directly (ruling G9). dEQP-EGL uses it, and so does dEQP-GLES2 by
 //   default, on hidden windows (Rust GPU slice 6 Task 6,
 //   tests/graphics/cts-guest.ts).

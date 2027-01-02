@@ -189,7 +189,7 @@ impl Tasks {
         Ok(())
     }
 
-    /// What every guest thread does now, to tell a hang from a slow machine.
+    /// What every guest thread does now, to tell a hang from a slow host system.
     pub fn describe(&self) -> String {
         let describe = |(tid, task): (&u32, &Task)| {
             let pending = atomic_status(&task.memory, task.channel).load(Ordering::Acquire) == ChannelStatus::Pending as u32;

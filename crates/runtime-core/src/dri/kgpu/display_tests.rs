@@ -1,5 +1,5 @@
 // KMS display records in the kgpu ring (Rust GPU slice 5 Task 8a, rulings
-// G1, G6 and G8): on a kgpu display machine the commit engine queues
+// G1, G6 and G8): on a kgpu display computer the commit engine queues
 // `DisplayOp`s where it otherwise calls the `host_kms_*` imports, flips
 // latch at the vblank that reports their record applied, scanouts hold
 // their BOs until a replacement has been applied (review focus 5), and
@@ -15,7 +15,7 @@ use crate::dri::kms;
 use crate::syscalls::tests::{MockHostIO, kms_ioctl, kms_master_card0, kms_modeset};
 use wasm_posix_shared::kgpu::{DisplayOp, ScanoutSource};
 
-/// The display machine, its kgpu fixture, and a KMS master on card0 of the
+/// The display computer, its kgpu fixture, and a KMS master on card0 of the
 /// fixture's process through a host that records the KMS imports.
 struct Display<H: HostIO> {
     f: Fixture<H>,
@@ -23,7 +23,7 @@ struct Display<H: HostIO> {
     card: i32,
 }
 
-fn machine() -> (Locked, Display<impl HostIO>) {
+fn computer() -> (Locked, Display<impl HostIO>) {
     let locked = display();
     let mut f = grouped();
     // The fixture admits its process to a group; a grouped image's memory
@@ -140,8 +140,8 @@ fn scanout(buffer: u32) -> DisplayOp {
 const BO_READ: u32 = abi::KGPU_ACCESS_BO | abi::KGPU_ACCESS_READ;
 
 #[test]
-fn display_machine_queues_scanout_not_host_import() {
-    let (_g, mut d) = machine();
+fn display_computer_queues_scanout_not_host_import() {
+    let (_g, mut d) = computer();
     let (fb, _, bo) = d.gpu_fb(640, 480);
     d.modeset(fb);
     let displays = d.displays();
@@ -156,7 +156,7 @@ fn flip_record_follows_render_submit_in_ring() {
     // A display record goes into the one outbox after every submission
     // committed before its commit applied (G8): a flip never overtakes
     // the rendering it shows.
-    let (_g, mut d) = machine();
+    let (_g, mut d) = computer();
     let (fb, handle, _) = d.gpu_fb(640, 480);
     d.modeset(fb);
     let context = d.f.create();
@@ -171,7 +171,7 @@ fn flip_record_follows_render_submit_in_ring() {
 
 #[test]
 fn flip_completes_at_vblank_applying_its_seq() {
-    let (_g, mut d) = machine();
+    let (_g, mut d) = computer();
     let (fb, _, _) = d.gpu_fb(640, 480);
     d.modeset(fb);
     d.ring();
@@ -197,7 +197,7 @@ fn flip_completes_at_vblank_applying_its_seq() {
 fn vblank_for_an_undrained_record_is_refused() {
     // A vblank claiming a record the host has not even drained cannot be
     // the executor's: it is malformed.
-    let (_g, mut d) = machine();
+    let (_g, mut d) = computer();
     let (fb, _, _) = d.gpu_fb(640, 480);
     d.modeset(fb);
     d.displays();
@@ -211,7 +211,7 @@ fn vblank_for_an_undrained_record_is_refused() {
 fn vblank_behind_backlog_delays_flip() {
     // The GPU worker's vblank reports the highest record it has applied;
     // a flip whose record is still behind its backlog stays pending.
-    let (_g, mut d) = machine();
+    let (_g, mut d) = computer();
     let (fb, _, _) = d.gpu_fb(640, 480);
     d.modeset(fb);
     let modeset = d.displays()[0].0;
@@ -232,7 +232,7 @@ fn kgpu_writer_fence_does_not_delay_latch() {
     // queues its record at once, behind the submission, and the next
     // vblank that applies it completes it, whether or not the GPU has
     // retired the rendering.
-    let (_g, mut d) = machine();
+    let (_g, mut d) = computer();
     let (fb, handle, bo) = d.gpu_fb(640, 480);
     d.modeset(fb);
     let context = d.f.create();
@@ -295,7 +295,7 @@ fn explicit_sync_commit_waits_for_render_fence() {
     // output frame wlroots' render pass makes a native fence after its
     // submission (eglDupNativeFenceFDANDROID, which kandelo-gl serves with
     // KGPU2_OP_FENCE_EXPORT), and the commit names it as the primary
-    // plane's IN_FENCE_FD. On a display machine that fence is satisfied
+    // plane's IN_FENCE_FD. On a display computer that fence is satisfied
     // by ring order (ruling G8, `atomic::blocks_latch`): the commit queues
     // its scanout record at once, behind the render submission, and the
     // executor applies the record only after it has run that submission.
@@ -304,7 +304,7 @@ fn explicit_sync_commit_waits_for_render_fence() {
     // wait for the kernel to see the retirement as well, which would add a
     // completion round trip to every frame. The implicit-fence twin is
     // `kgpu_writer_fence_does_not_delay_latch`.
-    let (_g, mut d) = machine();
+    let (_g, mut d) = computer();
     let (front, _, _) = d.gpu_fb(640, 480);
     let (back, handle, bo) = d.gpu_fb(640, 480);
     d.modeset(front);
@@ -340,7 +340,7 @@ fn explicit_sync_commit_waits_for_render_fence() {
 
 #[test]
 fn dark_crtc_queues_dark() {
-    let (_g, mut d) = machine();
+    let (_g, mut d) = computer();
     let (fb, _, _) = d.gpu_fb(640, 480);
     d.modeset(fb);
     d.ring();
@@ -360,7 +360,7 @@ fn dark_crtc_queues_dark() {
 
 #[test]
 fn gamma_record_carries_lut() {
-    let (_g, mut d) = machine();
+    let (_g, mut d) = computer();
     let (fb, _, _) = d.gpu_fb(640, 480);
     d.modeset(fb);
     d.ring();
@@ -389,7 +389,7 @@ fn scanout_holds_bo_until_replacement_applied() {
     // removing a grouped process needs the memory-group protocol, which
     // this fixture does not drive, so exit itself is not run here.)
     for how in ["rmfb", "gem_close", "close"] {
-        let (_g, mut d) = machine();
+        let (_g, mut d) = computer();
         let (a, a_handle, a_bo) = d.gpu_fb(640, 480);
         let (b, _, _) = d.gpu_fb(640, 480);
         d.modeset(a);
@@ -440,7 +440,7 @@ fn restart_replays_display_state() {
     // Review focus 3: after a reset, the replacement executor gets the
     // live BOs (zeroed) and then the current scanout, gamma and cursor,
     // before any new work; while the device is down nothing is queued.
-    let (_g, mut d) = machine();
+    let (_g, mut d) = computer();
     let (fb, _, bo) = d.gpu_fb(640, 480);
     d.modeset(fb);
     d.ring();
@@ -473,7 +473,7 @@ fn submit_parked_on_out_fence_completes_while_device_down() {
     // writer parks; the device goes down, and the timer vblank completes
     // the commit and its out-fence; the re-executed submission then
     // answers (EIO: the reset lost its context) and never hangs.
-    let (_g, mut d) = machine();
+    let (_g, mut d) = computer();
     let (fb, handle, bo) = d.gpu_fb(640, 480);
     d.modeset(fb);
     let context = d.f.create();
@@ -524,7 +524,7 @@ fn kgpu_cursor_queues_bo_entry_held_until_replaced() {
     // Task 8a review C1: a GL-rendered (kgpu) cursor BO is a legitimate
     // cursor. Its record lists the BO READ, as a kgpu entry, and the BO
     // stays held until a record replacing it has been applied.
-    let (_g, mut d) = machine();
+    let (_g, mut d) = computer();
     let (fb, _, _) = d.gpu_fb(640, 480);
     d.modeset(fb);
     d.ring();
@@ -551,7 +551,7 @@ fn kgpu_cursor_queues_bo_entry_held_until_replaced() {
 fn restart_replays_a_kgpu_cursor() {
     // Task 8a review C1: the replay of a kgpu cursor lists it as a kgpu
     // BO entry, so the replacement executor accepts it.
-    let (_g, mut d) = machine();
+    let (_g, mut d) = computer();
     let (fb, _, _) = d.gpu_fb(640, 480);
     d.modeset(fb);
     let (_, cursor_bo) = d.gpu_cursor();
@@ -568,7 +568,7 @@ fn restart_replays_a_kgpu_cursor() {
 fn a_vblank_of_its_own_counts_only_while_the_device_is_down() {
     // Task 8a review M1: the kernel's own vblanks are the down mode's clock
     // only. While the device is up one completes nothing and does not count.
-    let (_g, mut d) = machine();
+    let (_g, mut d) = computer();
     let (fb, _, _) = d.gpu_fb(640, 480);
     d.modeset(fb);
     d.ring();
@@ -596,7 +596,7 @@ fn undrained_display_records_coalesce_per_plane() {
     // replaces every undrained record of its plane (latest wins), the
     // replaced record's BO hold ends, and the holds it was to end pass to
     // the replacement, so at most one record per plane waits.
-    let (_g, mut d) = machine();
+    let (_g, mut d) = computer();
     let (a, _, a_bo) = d.gpu_fb(640, 480);
     let (b, _, b_bo) = d.gpu_fb(640, 480);
     let (c, _, c_bo) = d.gpu_fb(640, 480);
@@ -635,9 +635,9 @@ fn undrained_display_records_coalesce_per_plane() {
 fn vblank_clock_follows_crtc_and_pending_commits() {
     // Task 8a review M4: the kernel tells the executor when it needs
     // vblanks: from the first lit CRTC, until the CRTC is dark and no
-    // commit is pending. A display machine whose CRTC never lights sends
+    // commit is pending. A display computer whose CRTC never lights sends
     // none, so the GPU worker's clock never runs.
-    let (_g, mut d) = machine();
+    let (_g, mut d) = computer();
     let clocks = |d: &mut Display<_>| -> Vec<bool> {
         d.ring().into_iter().filter_map(|(_, _, op, _)| match op {
             Some(DisplayOp::Clock { on, .. }) => Some(on),
@@ -668,7 +668,7 @@ fn applied_scanout_removed_is_held_until_dark_applied() {
     // Task 8a review M5: RMFB of the framebuffer the executor shows now
     // (no flip pending) turns the CRTC dark; the BO stays held until the
     // executor has applied that Dark, and only then is it destroyed.
-    let (_g, mut d) = machine();
+    let (_g, mut d) = computer();
     let (a, a_handle, a_bo) = d.gpu_fb(640, 480);
     d.modeset(a);
     d.ring();
@@ -690,7 +690,7 @@ fn flip_pending_at_reset_completes_from_timer() {
     // the executor received but never applied is pending when the GPU
     // worker dies; the timer vblank of the down mode completes it and
     // sends its event.
-    let (_g, mut d) = machine();
+    let (_g, mut d) = computer();
     let (a, _, _) = d.gpu_fb(640, 480);
     let (b, _, _) = d.gpu_fb(640, 480);
     d.modeset(a);
@@ -760,7 +760,7 @@ fn blocking_atomic_modeset_queues_its_records_in_its_own_entry() {
     // Rust GPU slice 7 Task 2, blocker B1: wlroots' pixman renderer lights
     // the CRTC with one blocking atomic modeset of a dumb buffer, and makes
     // no other GPU call. The commit applies and parks its caller (EAGAIN)
-    // until the vblank that completes its flip, which on a display machine
+    // until the vblank that completes its flip, which on a display computer
     // is the GPU worker's; the worker starts at the first kick. The host
     // runs no wake-event drain for a parked call, so the kernel entry that
     // applied the commit queues its records and kicks before it returns
@@ -768,7 +768,7 @@ fn blocking_atomic_modeset_queues_its_records_in_its_own_entry() {
     // channel dispatch).
     use crate::group_test_host::take_kgpu_kicks;
     const ALLOW_MODESET: u32 = 0x0400;
-    let (_g, mut d) = machine();
+    let (_g, mut d) = computer();
     d.kms(DRM_IOCTL_SET_CLIENT_CAP, WpkDrmSetClientCap { capability: 3, value: 1 }).unwrap();
     let fb = d.dumb_fb();
     let mode = d.mode_blob();
@@ -856,7 +856,7 @@ fn explicit_sync_in_fence_through_wlroots_timeline_is_the_render_fence() {
     // Slice 7 Task 2 review I3: the IN_FENCE_FD a wlroots commit carries
     // reaches the kernel through the output's timeline syncobj, not as
     // the exported sync file itself. The commit must hold the render
-    // pass's own fence. On a display machine that fence is satisfied by
+    // pass's own fence. On a display computer that fence is satisfied by
     // ring order (ruling G8): the scanout record is queued behind the
     // render submission at once, and the ring order is the same whether
     // or not the commit consumed the fence. So a dropped IN_FENCE_FD is
@@ -864,7 +864,7 @@ fn explicit_sync_in_fence_through_wlroots_timeline_is_the_render_fence() {
     // that the commit consumed it instead, and
     // `explicit_sync_in_fence_holds_the_latch_until_it_signals` shows the
     // property honored where it is observable.
-    let (_g, mut d) = machine();
+    let (_g, mut d) = computer();
     let (front, _, _) = d.gpu_fb(640, 480);
     let (back, _, _) = d.gpu_fb(640, 480);
     d.modeset(front);
@@ -908,7 +908,7 @@ fn explicit_sync_in_fence_holds_the_latch_until_it_signals() {
     // would latch at the first vblank.
     use crate::dri::fence::{SwTimeline, Timeline};
     use crate::dri::sync_file::{self, SyncFile};
-    let (_g, mut d) = machine();
+    let (_g, mut d) = computer();
     let (front, _, _) = d.gpu_fb(640, 480);
     let (back, _, back_bo) = d.gpu_fb(640, 480);
     d.modeset(front);
@@ -947,7 +947,7 @@ fn explicit_sync_in_fence_holds_the_latch_until_it_signals() {
 fn a_lost_context_does_not_stop_the_vblanks() {
     // A completion names its context, but a vblank names its CRTC. The first
     // context and the CRTC are both number 1.
-    let (_g, mut d) = machine();
+    let (_g, mut d) = computer();
     let (fb, _, _) = d.gpu_fb(640, 480);
     d.modeset(fb);
     let context = d.f.create();

@@ -27,7 +27,7 @@ const PAGE: u64 = WASM_PAGE_SIZE as u64;
 /// where its memory ends fits in 32 bits.
 pub(crate) const MOST_PAGES: u32 = 65_535;
 
-/// What the machine allows a process.
+/// What the computer allows a process.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     pub maximum_pages: u32,
@@ -36,7 +36,7 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// Those of the next program of `proc`, where the machine has these.
+    /// Those of the next program of `proc`, where the computer has these.
     pub(crate) fn of_next(self, proc: &Process) -> Self {
         let [pages, threads] = proc.first_limits;
         Self {
@@ -92,7 +92,7 @@ pub struct ProcessLayout {
 
 impl ProcessLayout {
     /// Lay out the memory of `program`. `ENOMEM` when it does not fit in what
-    /// the machine allows, `ENOEXEC` when it contradicts itself.
+    /// the computer allows, `ENOEXEC` when it contradicts itself.
     pub fn of(program: &[u8], limits: Limits) -> Result<Self, Errno> {
         Self::for_facts(read_launch_facts(program).ok_or(Errno::ENOEXEC)?, limits)
     }
@@ -173,7 +173,7 @@ mod tests {
     }
 
     #[test]
-    fn a_program_gets_no_more_than_it_and_the_machine_allow() {
+    fn a_program_gets_no_more_than_it_and_the_computer_allow() {
         let pages = |maximum, limit| {
             let facts = LaunchFacts { maximum_pages: maximum, ..FACTS };
             ProcessLayout::for_facts(facts, Limits { maximum_pages: limit, ..LIMITS })

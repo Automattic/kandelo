@@ -50,7 +50,7 @@ export function noteProcessMemoryInstance(instance: WebAssembly.Instance, forget
 /**
  * Record one in-thread kernel instance, or its guest-memory bridge: both
  * import the kernel memory, which the kernel grows for as long as the
- * machine runs. Retention keeps the garbage collector from destroying one
+ * computer runs. Retention keeps the garbage collector from destroying one
  * (an unused prepared instance, or one whose attach was refused) while
  * another thread grows that memory. The instance is still destroyed when its
  * Worker ends, and the kernel memory may grow then; see the workaround entry.
@@ -137,7 +137,7 @@ export async function drainRetainedInstances(
   const registry = new FinalizationRegistry<number>(() => { remaining--; });
   // WHY: nothing below reads the registry again, and one that is itself
   // collected reports nothing: the drain would never end, and its Worker
-  // would hold the process's memory for the life of the machine.
+  // would hold the process's memory for the life of the computer.
   keepReachable(DRAIN_SLOT, registry);
   // Every turn uses each of these, which keeps them alive until the last
   // instance is gone.

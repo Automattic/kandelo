@@ -1,7 +1,7 @@
 # Browser And User Contract
 
 The browser UI is a consumer and presentation layer for the platform. It
-should expose the real state of a Kandelo machine, not synthesize success or
+should expose the real state of a Kandelo computer, not synthesize success or
 implement alternate runtime behavior.
 
 `web-libs/kandelo-session` owns reusable browser-facing contracts:
@@ -17,7 +17,7 @@ staging buffer dies with its realm. `Worker.terminate()` is the only mechanism
 that reclaims a shared buffer deterministically on WebKit — a buffer the
 persistent main thread merely dropped is released only if a garbage collection
 happens to run, and reserved shared memory creates almost no heap pressure to
-trigger one, so main-thread VFS buffers accumulate across machine boots until
+trigger one, so main-thread VFS buffers accumulate across computer boots until
 Safari throws `Out of memory` (#863). Treat any new main-thread
 `SharedArrayBuffer` or long-lived image buffer in a boot path as a defect:
 compose in a worker and hand the main thread plain, transferable bytes (an
@@ -35,7 +35,7 @@ Never report guest content, addresses, names or identifiers; report
 count, leave it out and list it under "Not counted today" in
 [the usage-stats README](../../apps/usage-stats/README.md).
 
-`ActiveComputer` is a compatibility surface. UI surfaces should consume machine
+`ActiveComputer` is a compatibility surface. UI surfaces should consume computer
 state through that contract: status, boot descriptor, dmesg, process events,
 PTY, VFS reads, proc/memory inspection, syscall trace, framebuffer, web
 preview, presentation preferences, demo guide, and snapshots. Avoid reaching

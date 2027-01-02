@@ -6,12 +6,12 @@
 import { describe, expect, it } from "vitest";
 import { ExchangeController, ExchangeOfferError } from "../src/owner/exchange-controller";
 import type { ExchangeEvent } from "../src/shared/exchange-host";
-import { ERRNO, MACHINE_REQUEST_WIRE } from "../src/generated/abi";
-import { MACHINE_REQUEST, MachineRequestError, RecordWriter } from "../src/shared/request-record";
+import { ERRNO, COMPUTER_REQUEST_WIRE } from "../src/generated/abi";
+import { COMPUTER_REQUEST, ComputerRequestError, RecordWriter } from "../src/shared/request-record";
 
 const id = (n: number) => `id-${n}`;
 const text = (s: string) => new TextEncoder().encode(s);
-const { ends: ENDS } = MACHINE_REQUEST_WIRE.exchange;
+const { ends: ENDS } = COMPUTER_REQUEST_WIRE.exchange;
 
 interface Asked { kind: number; name: string; values: readonly number[] }
 
@@ -29,22 +29,22 @@ function scriptedKernel(offer: { committed: boolean }) {
     async ask(kind, name, values = [], body) {
       requests.push({ kind, name, values });
       switch (kind) {
-        case MACHINE_REQUEST.offerFiles: {
+        case COMPUTER_REQUEST.offerFiles: {
           const answer = new RecordWriter();
           answer.byte(offer.committed ? 1 : 0);
           answer.text(id(1));
           return [answer.finish()];
         }
-        case MACHINE_REQUEST.readOutput:
+        case COMPUTER_REQUEST.readOutput:
           if (name === id(5)) return values[0] === 0 ? [text("bytes")] : [];
           while (chunks.length === 0) await new Promise<void>((resolve) => { wakeReader = resolve; });
           return [chunks.shift()!];
-        case MACHINE_REQUEST.outputEnd:
-          if (outputEnd === null) throw new MachineRequestError("no end", ERRNO.ENODATA);
+        case COMPUTER_REQUEST.outputEnd:
+          if (outputEnd === null) throw new ComputerRequestError("no end", ERRNO.ENODATA);
           return [text(outputEnd)];
-        case MACHINE_REQUEST.feedStream:
+        case COMPUTER_REQUEST.feedStream:
           await new Promise<void>((resolve) => { fifo.makeRoom = resolve; });
-          if (fifo.failure !== 0) throw new MachineRequestError("gone", fifo.failure);
+          if (fifo.failure !== 0) throw new ComputerRequestError("gone", fifo.failure);
           fifo.fed += new TextDecoder().decode(body);
           fifo.ended = values[2] === ENDS;
           return [];
@@ -100,7 +100,7 @@ describe("ExchangeController", () => {
     const offer = controller.offer([{ name: "a.txt", source: new Blob(["a"]) }], { signal: abort.signal });
     abort.abort();
     await expect(offer).rejects.toMatchObject({ reason: "aborted" });
-    expect(requests.filter((request) => request.kind === MACHINE_REQUEST.cancelOffer)).toHaveLength(1);
+    expect(requests.filter((request) => request.kind === COMPUTER_REQUEST.cancelOffer)).toHaveLength(1);
     notify(
       { kind: "settled", batch: id(1), outcome: "cancelled", status: "" },
       { kind: "source-released", source: 1n },
@@ -116,7 +116,7 @@ describe("ExchangeController", () => {
     ).rejects.toSatisfy(
       (error) => error instanceof ExchangeOfferError && error.reason === "consumer-timeout",
     );
-    expect(requests.some((request) => request.kind === MACHINE_REQUEST.cancelOffer)).toBe(true);
+    expect(requests.some((request) => request.kind === COMPUTER_REQUEST.cancelOffer)).toBe(true);
     notify(
       { kind: "settled", batch: id(1), outcome: "cancelled", status: "" },
       { kind: "source-released", source: 1n },
@@ -141,7 +141,7 @@ describe("ExchangeController", () => {
     enqueue(text("ef"));
     finish();
     await flush();
-    const asked = () => kernel.requests.filter(({ kind }) => kind === MACHINE_REQUEST.feedStream).length;
+    const asked = () => kernel.requests.filter(({ kind }) => kind === COMPUTER_REQUEST.feedStream).length;
     expect(asked(), "the second chunk waits for the first").toBe(1);
     kernel.fifo.makeRoom();
     await flush();
@@ -212,7 +212,7 @@ describe("ExchangeController", () => {
     if (failure === null) await expect(read).resolves.toBe("part one, part two");
     else await expect(read).rejects.toThrow(failure);
     await flush();
-    expect(kernel.requests.some((request) => request.kind === MACHINE_REQUEST.releaseOutput)).toBe(true);
+    expect(kernel.requests.some((request) => request.kind === COMPUTER_REQUEST.releaseOutput)).toBe(true);
     listening.abort();
   });
 
@@ -240,7 +240,7 @@ describe("ExchangeController", () => {
   it("releases an output nobody listens for at once", async () => {
     const { controller, requests, notify } = scriptedKernel({ committed: true });
     notify({ kind: "output-published", output: id(5), stream: false, size: 5, name: "o", mimeType: "", derivedFrom: [] });
-    expect(requests).toContainEqual({ kind: MACHINE_REQUEST.releaseOutput, name: id(5), values: [] });
+    expect(requests).toContainEqual({ kind: COMPUTER_REQUEST.releaseOutput, name: id(5), values: [] });
     expect(controller.stats().leases).toBe(0);
   });
 
@@ -257,7 +257,7 @@ describe("ExchangeController", () => {
       { signal: listening.signal },
     );
     notify({ kind: "output-published", output: id(5), stream: false, size: 5, name: "o", mimeType: "", derivedFrom: [id(10)] });
-    const released = () => requests.some((request) => request.kind === MACHINE_REQUEST.releaseOutput);
+    const released = () => requests.some((request) => request.kind === COMPUTER_REQUEST.releaseOutput);
 
     expect(await new Response(read).text()).toBe("bytes");
     await flush();

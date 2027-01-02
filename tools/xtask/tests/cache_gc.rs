@@ -1,4 +1,4 @@
-//! Exercise the public command against isolated machine-shaped caches.
+//! Exercise the public command against isolated computer-shaped caches.
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;

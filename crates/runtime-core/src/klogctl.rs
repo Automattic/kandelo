@@ -2,7 +2,7 @@
 //! kernel message ring in [`crate::kmsg`].
 //!
 //! The ring's storage lives in `kmsg.rs`; this module owns the action table,
-//! the rendered byte stream, and the machine-global read cursor.
+//! the rendered byte stream, and the computer-global read cursor.
 
 extern crate alloc;
 
@@ -22,7 +22,7 @@ use crate::process::HostIO;
 // nor `klogctl` is POSIX, so there is no conformance target here, only a
 // design: this is the read surface `dmesg -S` uses, chosen because a byte
 // stream with no descriptor is the cheapest way to let a program ask the
-// machine what the kernel has recorded. `/dev/kmsg` is the richer surface.
+// computer what the kernel has recorded. `/dev/kmsg` is the richer surface.
 //
 // The committed contract is the rendered byte stream, not the ring's storage
 // layout: one line per record, `<pri>[seconds.microseconds] text` and a
@@ -33,7 +33,7 @@ use crate::process::HostIO;
 // drops every line the pattern does not match, so a stream without the
 // timestamp printed nothing and exited 0.
 //
-// Access posture: reads are unrestricted, because a Kandelo machine has no
+// Access posture: reads are unrestricted, because a Kandelo computer has no
 // multi-tenant threat model and gating reads behind root would make `dmesg`
 // useless to the people who most need it. Clearing requires root because it
 // destroys state shared with every other reader.
@@ -61,7 +61,7 @@ const SYSLOG_ACTION_SIZE_BUFFER: i32 = 10;
 /// Widest `<pri>` prefix: facility 255 with level 7 renders `<2047>`.
 const SYSLOG_PRI_MAX_DIGITS: usize = 4;
 
-/// Machine-global `klogctl` read cursor: the `seq` [`SYSLOG_ACTION_READ`]
+/// Computer-global `klogctl` read cursor: the `seq` [`SYSLOG_ACTION_READ`]
 /// returns next.
 ///
 /// `klogctl` takes no file descriptor, so there is nothing per-caller to hang
@@ -133,7 +133,7 @@ fn syslog_action_at(
 }
 
 /// The `klogctl` action table, over an explicit ring and cursor so it is
-/// testable without the machine-global state.
+/// testable without the computer-global state.
 fn syslog_action(
     ring: &mut KmsgRing,
     cursor: &mut u64,
@@ -333,7 +333,7 @@ fn syslog_timestamp<'a>(
     out[written] = b'[';
     written += 1;
     // Seconds are right-aligned in a five-wide field, as printk does; a
-    // machine old enough to need six digits simply gets a wider field.
+    // computer old enough to need six digits simply gets a wider field.
     for _ in seconds.len()..SYSLOG_TS_SECONDS_WIDTH {
         out[written] = b' ';
         written += 1;

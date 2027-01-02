@@ -46,7 +46,7 @@ int main(void) {
     int count = getloadavg(loads, 3);
     printf("getloadavg=%d %.2f %.2f %.2f\n", count, loads[0], loads[1], loads[2]);
 
-    /* The boot clock and timers on it count from when the machine booted. */
+    /* The boot clock and timers on it count from when the computer booted. */
     struct timespec up;
     struct itimerspec in_ten = {0};
     timer_t timer;

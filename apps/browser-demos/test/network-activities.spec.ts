@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { parsePackageSessions } from "../../../web-libs/kandelo-session/src/package-sessions";
 import { verifyDependency } from "../../../web-libs/kandelo-session/src/session-dependencies";
 import { test } from "./support/persistent-page";
-import { gotoMachine } from "./support/kandelo-machine";
+import { gotoComputer } from "./support/kandelo-computer";
 import { runTerminalCommand } from "./support/terminal-command";
 
 test.use({ actionTimeout: 30_000 });
@@ -28,7 +28,7 @@ test.beforeEach(async ({ context, browserName, page }) => {
   if (browserName === "chromium") await context.grantPermissions(["microphone"]);
 });
 async function offer(p: Page, activity: string, configure?: (form: ReturnType<Page["getByRole"]>) => Promise<void>) {
-  await gotoMachine(p, "shell"); await running(p);
+  await gotoComputer(p, "shell"); await running(p);
   await p.getByRole("button", { name: "Network session: not connected", exact: true }).click();
   const form = p.getByRole("form", { name: "Host activity" });
   await form.getByLabel("Activity", { exact: true }).selectOption(activity);
@@ -338,7 +338,7 @@ for (const pkg of ["python-browser-bundle", "php"]) {
   test(`${pkg} shares a directory over the invited guest network`, async ({ browser, page, browserName }) => {
     test.skip(browserName !== "chromium", "local WebRTC requires Chromium loopback candidates");
     test.setTimeout(360_000);
-    await gotoMachine(page, "shell"); await running(page);
+    await gotoComputer(page, "shell"); await running(page);
     await expect.poll(() => terminal(page), { timeout: 120_000 }).toMatch(/maker@[^:\s]+:[^\r\n]*\$\s*$/);
     expect((await runTerminalCommand(page, "mkdir -p /tmp/activity-www && echo invitation-file > /tmp/activity-www/index.html")).exitCode).toBe(0);
     await page.getByRole("button", { name: "Network session: not connected", exact: true }).click();
@@ -382,7 +382,7 @@ for (const pkg of ["python-browser-bundle", "php"]) {
 test("a connected client discovers a newly advertised Netcat activity and joins on its existing network", async ({ browser, page, browserName }) => {
   test.skip(browserName !== "chromium", "local WebRTC requires Chromium loopback candidates");
   test.setTimeout(300_000);
-  await gotoMachine(page, "shell"); await running(page);
+  await gotoComputer(page, "shell"); await running(page);
   await page.getByRole("button", { name: "Network session: not connected", exact: true }).click();
   await page.getByRole("button", { name: "Start network session", exact: true }).click();
   const hostLink = page.locator("[data-network-link]");
@@ -458,7 +458,7 @@ test("a Freeciv activity opens a measured, owned KMS display after a terminal-on
 
 test("a running website survives opening and quitting a Quake activity", async ({ page }) => {
   test.setTimeout(240_000);
-  await gotoMachine(page, "nginx"); await running(page);
+  await gotoComputer(page, "nginx"); await running(page);
   await expect(page.frameLocator("iframe.kweb-frame").getByRole("heading", { name: "Hello from nginx on WebAssembly!" })).toBeVisible({ timeout: 120_000 });
   await page.getByRole("button", { name: "Network session: not connected", exact: true }).click();
   const form = page.getByRole("form", { name: "Host activity" });
@@ -477,7 +477,7 @@ test("a running website survives opening and quitting a Quake activity", async (
 
 test("a working local website stays visible when a new preview destination fails", async ({ page }) => {
   test.setTimeout(180_000);
-  await gotoMachine(page, "nginx"); await running(page);
+  await gotoComputer(page, "nginx"); await running(page);
   const frame = page.frameLocator("iframe.kweb-frame");
   await expect(frame.getByRole("heading", { name: "Hello from nginx on WebAssembly!" })).toBeVisible({ timeout: 120_000 });
   const address = page.getByRole("textbox", { name: "Preview URL path" });

@@ -1,6 +1,6 @@
 /*
  * A kgpu BO shared between two processes as an EGLImage (Rust GPU slice 5
- * Task 7, ruling G9), on a kgpu display machine.
+ * Task 7, ruling G9), on a kgpu display computer.
  *
  * The parent makes a 64x64 ARGB8888 GPU BO with gbm_bo_create, imports
  * its dma-buf as an EGLImage, makes a renderbuffer its sibling, clears it

@@ -65,7 +65,7 @@ for (const backend of ["ordinary", "memory-group"] as const) {
         } : {});
         const exitCode = await guest.exit;
         // The group ends with its last member; its retirement follows the
-        // exit, so wait for the machine to list no group.
+        // exit, so wait for the computer to list no group.
         let groups = await internals(host).getMemoryGroupUsage();
         for (const deadline = Date.now() + 10_000; groups.length > 0 && Date.now() < deadline;) {
           await new Promise(resolve => setTimeout(resolve, 20));

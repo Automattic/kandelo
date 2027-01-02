@@ -1,4 +1,4 @@
-//! Standard input that the owner of the machine gives to programs.
+//! Standard input that the owner of the computer gives to programs.
 //!
 //! Descriptor 0 of a program that the host started without a terminal is the
 //! read end of a pipe. Its write end is here. The pipe is bounded, so input
@@ -8,7 +8,7 @@
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use wasm_posix_shared::Errno;
-use wasm_posix_shared::device_notice_wire::KIND_MACHINE_REQUEST;
+use wasm_posix_shared::device_notice_wire::KIND_COMPUTER_REQUEST;
 
 use crate::outside_pipes::{self, Owner};
 use crate::pipe::global_pipe_table;
@@ -123,7 +123,7 @@ impl HostInput {
         } else if was_first {
             outside_pipes::unwatch(changes(pipe));
             if let Some(next) = waiting.front() {
-                crate::device_notice::push_once(KIND_MACHINE_REQUEST, *next);
+                crate::device_notice::push_once(KIND_COMPUTER_REQUEST, *next);
             }
         }
     }
@@ -143,7 +143,7 @@ impl HostInput {
         let Some(waiting) = self.waiting.remove(&pipe) else { return };
         outside_pipes::unwatch(changes(pipe));
         for id in waiting {
-            crate::device_notice::push_once(KIND_MACHINE_REQUEST, id);
+            crate::device_notice::push_once(KIND_COMPUTER_REQUEST, id);
         }
         let ended = &mut self.ended;
         self.pipes.retain(|pid, theirs| {

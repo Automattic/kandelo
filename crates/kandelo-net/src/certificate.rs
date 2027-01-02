@@ -1,4 +1,4 @@
-//! The X.509 certificates of a machine's own authority (RFC 5280), written as
+//! The X.509 certificates of a computer's own authority (RFC 5280), written as
 //! DER.
 use alloc::{format, string::String, vec::Vec};
 
@@ -31,7 +31,7 @@ const EXTENDED_KEY_USAGE: &[u8] = &[0x55, 29, 37];
 /// id-kp-serverAuth, 1.3.6.1.5.5.7.3.1.
 const SERVER_AUTH: &[u8] = &[0x2b, 6, 1, 5, 5, 7, 3, 1];
 
-/// WHY fixed: a machine's certificates are made at every start and end with
+/// WHY fixed: a computer's certificates are made at every start and end with
 /// it. Dates would only fail programs that run with another clock.
 const VALIDITY: [&[u8]; 2] = [b"000101000000Z", b"491231235959Z"];
 

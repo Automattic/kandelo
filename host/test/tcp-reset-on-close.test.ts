@@ -6,7 +6,7 @@ import { runCentralizedProgram } from "./centralized-test-helper";
 import { SessionRoom } from "./support/session-room";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
-// What a peer outside the machine sees when a program closes a connection
+// What a peer outside the computer sees when a program closes a connection
 // with SO_LINGER enabled and no time to linger.
 let fixture: ReturnType<typeof compileSdkFixture>;
 beforeAll(() => {
@@ -44,7 +44,7 @@ describe("closing a TCP connection with no time to linger", () => {
     expect(ending).toBe("ECONNRESET");
   }, 30_000);
 
-  it("on a connection to another machine, resets it or refuses to wait", async () => {
+  it("on a connection to another computer, resets it or refuses to wait", async () => {
     const room = await SessionRoom.open(2);
     const program = Uint8Array.from(readFileSync(fixture.programPath)).buffer;
     try {

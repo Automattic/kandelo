@@ -41,7 +41,7 @@
 #include <unistd.h>
 
 #define DEFAULT_POKE_DELAY_MS 300
-/* Long enough to ride out a loaded machine; a missing wake is a hang, and the
+/* Long enough to ride out a busy host system; a missing wake is a hang, and the
  * host's own timeout is the backstop. */
 #define WAIT_MS 30000
 

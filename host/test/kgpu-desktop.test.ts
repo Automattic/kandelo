@@ -1,8 +1,8 @@
 // Cage and Sway on kandelo-gl (Rust GPU slice 7 Task 2, rulings J2 and
-// J4), on a Node kgpu display machine whose GPU worker renders with the
+// J4), on a Node kgpu display computer whose GPU worker renders with the
 // WebGL 2 test double, as kgpu-demos.test.ts runs the slice 6 demos.
 //
-// The machine is built the way the shell image builds one: each package's
+// The computer is built the way the shell image builds one: each package's
 // ordinary output at its guest path and its grouped output where the shell
 // composer installs it (sharedMemoryProgramPath(sha256(ordinary))), and
 // the compositor launched by path into the display memory group.
@@ -67,7 +67,7 @@ const EV_REL = 2, REL_X = 0, EV_ABS = 3, ABS_X = 0, ABS_Y = 1;
 const KGPU_SUBMISSION_DISPLAY = 6, DISPLAY_SCANOUT = 1, DISPLAY_CURSOR = 4, SCANOUT_KGPU = 1;
 interface DisplayRecord { display: number[]; buffers: [number, number][] }
 /** The display records the GPU worker took, as the double traced them. */
-function displayRecords(m: Machine): DisplayRecord[] {
+function displayRecords(m: Computer): DisplayRecord[] {
   return (m.events as { call: string; kind?: number; display?: number[]; buffers?: [number, number][] }[])
     .filter(e => e.call === 'record' && e.kind === KGPU_SUBMISSION_DISPLAY && e.display !== undefined)
     .map(e => ({ display: e.display!, buffers: e.buffers ?? [] }));
@@ -184,7 +184,7 @@ function waylandClientFiles(): File[] {
 }
 
 interface Upload { call: string; width: number; height: number; format: number; type: number; first: number[] }
-interface Machine {
+interface Computer {
   host: NodeComputer;
   stats: Int32Array;
   out: () => string;
@@ -200,13 +200,13 @@ interface Machine {
   close: () => Promise<void>;
 }
 
-/** A Node kgpu display machine with a memory group, the WebGL 2 double
+/** A Node kgpu display computer with a memory group, the WebGL 2 double
  * (tracing its texture uploads) and a presenter port this test
  * acknowledges, as kgpu-demos.test.ts makes one. */
 /** The GPU worker's live textures and renderbuffers: the executor's
  * storage for kgpu BOs and GL objects, as the double saw them made and
  * deleted. */
-function liveObjects(m: Machine): number {
+function liveObjects(m: Computer): number {
   const live = new Set<number>();
   for (const e of m.events as { call: string; id?: number | null }[]) {
     // delete*(null) and a second delete of one object delete nothing
@@ -223,7 +223,7 @@ function liveObjects(m: Machine): number {
  * first pixel of the first upload into it: whose storage outlived its
  * owner. The window is judged by the double's own timestamps, not by
  * arrival, because the trace arrives late (Task 2 review M3). */
-function leftovers(m: Machine, from: number, to = Infinity): string[] {
+function leftovers(m: Computer, from: number, to = Infinity): string[] {
   const made = new Map<number, string>();
   m.events.forEach(e => {
     const event = e as { call: string; at: number; id?: number; texture?: number; width?: number; height?: number; first?: number[] };
@@ -238,7 +238,7 @@ function leftovers(m: Machine, from: number, to = Infinity): string[] {
   return [...made].map(([id, what]) => `${id}: ${what}`);
 }
 
-async function machine(compositor: 'cage' | 'sway', files: File[], image?: Uint8Array, doubleParams = ''): Promise<Machine> {
+async function computer(compositor: 'cage' | 'sway', files: File[], image?: Uint8Array, doubleParams = ''): Promise<Computer> {
   let out = '', err = '';
   const diagnostics: string[] = [], uploads: Upload[] = [], events: { call: string; at: number }[] = [], syscalls: SyscallTraceEvent[] = [];
   const traceName = `kgpu-desktop-${randomUUID()}`;
@@ -280,31 +280,32 @@ async function machine(compositor: 'cage' | 'sway', files: File[], image?: Uint8
     recent.push(event);
     if (recent.length > 64) recent.shift();
   });
-  const machine: Machine = {
+  const computer: Computer = {
     host, stats, out: () => out, err: () => err, diagnostics, uploads, events, syscalls,
-    detail: () => JSON.stringify({ stats: [...stats], uploads: uploads.length, live: liveObjects(machine), out: out.slice(-3000),
+    detail: () => JSON.stringify({ stats: [...stats], uploads: uploads.length, live: liveObjects(computer), out: out.slice(-3000),
       err: err.slice(-6000), diagnostics, recent: recent.map(e => e.decoded ?? `${e.pid} ${e.nr}`) }),
     close: async () => { unsubscribe(); trace.close(); await host.destroy().catch(() => {}); },
   };
-  return machine;
+  return computer;
 }
 /** The Wayland socket Sway listens on, from its log (Task 2 review M6):
  * Sway takes the first free `wayland-N`. */
-function swaySocket(m: Machine): string | null {
+function swaySocket(m: Computer): string | null {
   return /Running compositor on wayland display '([^']+)'/.exec(m.err())?.[1] ?? null;
 }
 /** Wait until the double has traced something at or after `time` (its
  * clock): the channel delivers one sender's events in order, so every
  * event stamped before `time` has then arrived. */
-async function traceCaughtUp(m: Machine, time: number): Promise<void> {
+async function traceCaughtUp(m: Computer, time: number): Promise<void> {
   await until(() => m.events.some(e => e.at >= time), 60_000, () => `no trace event after ${time}; ${m.detail()}`);
 }
 const WLROOTS_KGPU_ENV = ['LIBSEAT_BACKEND=noop', 'XDG_RUNTIME_DIR=/tmp', 'HOME=/tmp', 'PATH=/usr/bin:/bin'];
 /** Types into Foot until `frames` more commits have completed. Keys
  * reach Foot only once the compositor has mapped and focused its window,
  * and wlroots drops them before that (foot-smoke.test.ts types in a loop
- * for the same reason), so one burst is not enough on a loaded machine. */
-async function typeUntilFrames(m: Machine, frames: number, ms = 120_000): Promise<void> {
+ * for the same reason), so one burst is not enough on a busy
+ * host system. */
+async function typeUntilFrames(m: Computer, frames: number, ms = 120_000): Promise<void> {
   const target = Atomics.load(m.stats, COMMITS) + frames;
   for (const deadline = Date.now() + ms; Atomics.load(m.stats, COMMITS) < target;) {
     if (Date.now() > deadline) throw Error(`timed out typing: ${m.detail()}`);
@@ -319,7 +320,7 @@ const isSubmit = (e: Traced) => e.call === 'record' && e.kind === KGPU_SUBMISSIO
  * and whether a later submission of the compositor's context read that
  * BO (ruling F19: a composite names the client front BO|READ), i.e. the
  * compositor drew what the client drew. */
-function clientFrames(m: Machine, from: number, compositor: Set<number>): { context: number; bo: number; composited: boolean }[] {
+function clientFrames(m: Computer, from: number, compositor: Set<number>): { context: number; bo: number; composited: boolean }[] {
   const frames: { context: number; bo: number; composited: boolean }[] = [];
   const latest = new Map<number, { context: number; bo: number; composited: boolean }>();
   for (const e of m.events as Traced[]) {
@@ -336,20 +337,20 @@ function clientFrames(m: Machine, from: number, compositor: Set<number>): { cont
   return frames;
 }
 /** Ioctl requests one process made, by request number. */
-function ioctls(m: Machine, pid: number, request: number): number {
+function ioctls(m: Computer, pid: number, request: number): number {
   return m.syscalls.filter(e => e.pid === pid && (Number(e.args[1]) >>> 0) === request).length;
 }
 /** The upload of Foot's background, swizzled from BGRA to RGBA in staging. */
-const footUploads = (m: Machine) => m.uploads.filter(u => u.format === RGBA && u.type === UNSIGNED_BYTE
+const footUploads = (m: Computer) => m.uploads.filter(u => u.format === RGBA && u.type === UNSIGNED_BYTE
   && u.first[0] === 0x10 && u.first[1] === 0x20 && u.first[2] === 0x30);
-const unswizzled = (m: Machine) => m.uploads.filter(u => u.first[0] === 0x30 && u.first[1] === 0x20 && u.first[2] === 0x10);
+const unswizzled = (m: Computer) => m.uploads.filter(u => u.first[0] === 0x30 && u.first[1] === 0x20 && u.first[2] === 0x10);
 
 // The check builds xtask first if that is not there yet.
 beforeAll(() => assertFreshGpuExecutor(root), 120_000);
 
 describe('Cage on kandelo-gl (slice 7 Task 2)', () => {
   it('cage_gles2_presents_on_kgpu_display', async () => {
-    const m = await machine('cage', [...grouped('/usr/bin/cage', 'programs/cage/cage.wasm', 'programs/cage/cage-shared.zip'), ...footFiles()]);
+    const m = await computer('cage', [...grouped('/usr/bin/cage', 'programs/cage/cage.wasm', 'programs/cage/cage-shared.zip'), ...footFiles()]);
     try {
       const { pid, exit } = await internals(m.host).spawn('/usr/bin/cage', ['cage', '--', ...FOOT.split(' ')],
         { memoryGroup: DISPLAY_GROUP, env: WLROOTS_KGPU_ENV });
@@ -401,7 +402,7 @@ describe('Cage on kandelo-gl (slice 7 Task 2)', () => {
       expect(m.diagnostics).toEqual([]);
       // SIGTERM ends the session. The group ends with its last member, and
       // the kernel drops its backing only once no frame is pinned for the
-      // device, so the machine then lists no group.
+      // device, so the computer then lists no group.
       expect(await m.host.signalProcess(pid, SIGTERM)).toBe(true);
       await within(exit, 60_000, 'cage exit after SIGTERM');
       await expect.poll(() => internals(m.host).getMemoryGroupUsage(), { timeout: 15_000, interval: 100 }).toEqual([]);
@@ -417,9 +418,9 @@ describe('Cage on kandelo-gl (slice 7 Task 2)', () => {
     // fence into the in-timeline (SYNCOBJ_FD_TO_HANDLE of the sync file,
     // then SYNCOBJ_TRANSFER), and the commit carries it as IN_FENCE_FD.
     // The kernel test named above pins what such a commit does on a
-    // display machine: its scanout record follows the render submission in
+    // display computer: its scanout record follows the render submission in
     // the ring, so the flip latches only after the rendering it shows.
-    const m = await machine('cage', [...grouped('/usr/bin/cage', 'programs/cage/cage.wasm', 'programs/cage/cage-shared.zip'), ...footFiles()]);
+    const m = await computer('cage', [...grouped('/usr/bin/cage', 'programs/cage/cage.wasm', 'programs/cage/cage-shared.zip'), ...footFiles()]);
     try {
       const { pid } = await internals(m.host).spawn('/usr/bin/cage', ['cage', '--', ...FOOT.split(' ')],
         { memoryGroup: DISPLAY_GROUP, env: WLROOTS_KGPU_ENV });
@@ -446,7 +447,7 @@ describe('Sway on kandelo-gl (slice 7 Task 2)', () => {
   ];
 
   it('sway_gles2_composites_foot', async () => {
-    const m = await machine('sway', swayFiles(`exec ${FOOT}\n`));
+    const m = await computer('sway', swayFiles(`exec ${FOOT}\n`));
     try {
       const { pid: sway } = await internals(m.host).spawn('/usr/bin/sway', ['sway', '-V'], { memoryGroup: DISPLAY_GROUP, env: WLROOTS_KGPU_ENV });
       await until(() => footUploads(m).length > 0 && Atomics.load(m.stats, COMMITS) >= 3, 120_000, m.detail);
@@ -465,14 +466,14 @@ describe('Sway on kandelo-gl (slice 7 Task 2)', () => {
     }
   }, 360_000);
 
-  it('pixman_sway_on_display_machine_scans_out_cpu_bo', async () => {
-    // J2: WLR_RENDERER=pixman keeps working on a display machine. Its
+  it('pixman_sway_on_display_computer_scans_out_cpu_bo', async () => {
+    // J2: WLR_RENDERER=pixman keeps working on a display computer. Its
     // swapchain is dumb buffers, which the GPU worker's presenter scans
     // out from the CPU; nothing reaches the guest's GL. wlroots lights the
     // CRTC with a blocking atomic modeset, and no other call of Sway's
     // touches the GPU: its display records are what start the GPU worker
     // (slice 7 Task 2 blocker B1, `kgpu_queue_noted_display`).
-    const m = await machine('sway', swayFiles(`exec ${FOOT}\n`));
+    const m = await computer('sway', swayFiles(`exec ${FOOT}\n`));
     try {
       await internals(m.host).spawn('/usr/bin/sway', ['sway', '-V'], { memoryGroup: DISPLAY_GROUP, env: [...WLROOTS_KGPU_ENV, 'WLR_RENDERER=pixman'] });
       await until(() => Atomics.load(m.stats, COMMITS) >= 3, 120_000, m.detail);
@@ -487,14 +488,14 @@ describe('Sway on kandelo-gl (slice 7 Task 2)', () => {
     }
   }, 360_000);
 
-  it('ordinary_pixman_sway_on_display_machine_is_refused_dumb_buffers', async () => {
+  it('ordinary_pixman_sway_on_display_computer_is_refused_dumb_buffers', async () => {
     // Slice 7 Task 3, the Gate 7 ruling: the GPU worker scans out only a
     // dumb buffer's memory-group storage, so an ordinary process is refused
     // one (EOPNOTSUPP from MODE_CREATE_DUMB, runtime-core
-    // `ordinary_dumb_buffer_refused_on_display_machine`) rather than
+    // `ordinary_dumb_buffer_refused_on_display_computer`) rather than
     // shown black. Here pixman Sway runs ordinary, as one typed in a
-    // display machine's ordinary terminal does: no frame reaches the CRTC.
-    const m = await machine('sway', swayFiles(`exec ${FOOT}\n`));
+    // display computer's ordinary terminal does: no frame reaches the CRTC.
+    const m = await computer('sway', swayFiles(`exec ${FOOT}\n`));
     try {
       await m.host.spawn('/usr/bin/sway', ['sway', '-V'], { env: [...WLROOTS_KGPU_ENV, 'WLR_RENDERER=pixman'] });
       // wlroots' drm_dumb allocator reports the ioctl's errno (musl's
@@ -516,7 +517,7 @@ describe('Sway on kandelo-gl (slice 7 Task 2)', () => {
     // no frame throttle. The double holds each GPU fence 40 ms, so Sway's
     // read of a client front is outstanding long enough to see what the
     // client does meanwhile.
-    const m = await machine('sway', swayFiles(`exec ${FOOT}\n`, waylandClientFiles()), undefined, 'fences=hold40');
+    const m = await computer('sway', swayFiles(`exec ${FOOT}\n`, waylandClientFiles()), undefined, 'fences=hold40');
     try {
       const env = WLROOTS_KGPU_ENV;
       const { pid: sway } = await internals(m.host).spawn('/usr/bin/sway', ['sway', '-V'], { memoryGroup: DISPLAY_GROUP, env });
@@ -640,7 +641,7 @@ describe('the desktop programs reach the GPU only through kandelo-gl (J2)', () =
     expect(r.status, r.stderr).toBe(0);
   });
   // The grouped (fork-instrumented, shared-memory) programs a display
-  // machine runs (Task 2 review M5).
+  // computer runs (Task 2 review M5).
   const checkGrouped = (path: string, ...flags: string[]) => {
     const archive = new Uint8Array(readFileSync(resolveBinary(path)!));
     const entries = parseZipCentralDirectory(archive);
@@ -698,7 +699,7 @@ describe('an SDL2 GL client inside Sway (slice 7 Task 2)', () => {
   it.skipIf(withoutPartial)(`scummvm_in_sway_composites_then_frees_its_storage (developer-local extra)${PARTIAL_NOTE}`, async () => {
     const image = new Uint8Array(readFileSync(join(partialDir, partial!.file)));
     expect(sha256(image), 'partial image digest').toBe(partial!.sha256);
-    const m = await machine('sway', [], image);
+    const m = await computer('sway', [], image);
     try {
       // The image's ordinary account, and its fonts as the desktop
       // profiles name them (images/vfs/scripts/build-source-rootfs-shell-image.ts).

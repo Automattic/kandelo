@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { expect } from "../playwright-test";
 import { test } from "./support/persistent-page";
 import { runTerminalCommand } from "./support/terminal-command";
-import { gotoMachineOrSkip } from "./support/kandelo-machine";
+import { gotoComputerOrSkip } from "./support/kandelo-computer";
 import { extendedShellImage } from "../../../host/test/fixtures/optional-shell-compilers";
 
 // The worktree's partial shell with the optional Zig compiler
@@ -14,7 +14,7 @@ const manifestPath = resolve(repo, "local-binaries/partial/partial.json");
 const manifest: { selection: string[] } | null = existsSync(manifestPath)
   ? JSON.parse(readFileSync(manifestPath, "utf8")) : null;
 const tools = ["zig-browser-bundle", "kandelo-sdk-browser-bundle"];
-// KANDELO_EXTENDED_SHELL=1 runs it on the standard shell machine instead,
+// KANDELO_EXTENDED_SHELL=1 runs it on the standard shell computer instead,
 // built with the compiler (`./run.sh local-build --with-package-group
 // compilers-extra`, docs/package-management.md "Optional shell packages").
 const fullImage = process.env.KANDELO_EXTENDED_SHELL === "1";
@@ -40,7 +40,7 @@ test("the partial shell builds and runs Zig programs through its login terminal"
   // Engine limits, such as the native call stack, are reported by workers.
   const diagnostics: string[] = [];
   page.on("console", (message) => { if (message.type() === "error") diagnostics.push(message.text()); });
-  if (fullImage) await gotoMachineOrSkip(page, "shell");
+  if (fullImage) await gotoComputerOrSkip(page, "shell");
   else await page.goto("/?vfs=%2F%40kandelo-partial%2Fimage.kandelo-disk&profile=shell");
   await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 180_000 });
   await expect.poll(() => page.locator(".xterm-rows").first().textContent(), { timeout: 120_000 })

@@ -1,11 +1,11 @@
 import { expect } from "../playwright-test";
 import { test } from "./support/persistent-page";
-import { gotoMachine } from "./support/kandelo-machine";
+import { gotoComputer } from "./support/kandelo-computer";
 import { runTerminalCommand } from "./support/terminal-command";
 
 test("Enter submits Composer's character-by-character choice prompt", async ({ page }) => {
   test.setTimeout(180_000);
-  await gotoMachine(page, "shell");
+  await gotoComputer(page, "shell");
   await expect.poll(
     () => page.locator(".xterm-rows").first().textContent(),
     { timeout: 120_000 },
@@ -41,7 +41,7 @@ test("shell loads Composer on first use and generates a working autoloader", asy
       downloads.push(request.url());
     }
   });
-  await gotoMachine(page, "shell");
+  await gotoComputer(page, "shell");
   await expect.poll(
     () => page.locator(".xterm-rows").first().textContent(),
     { timeout: 120_000 },

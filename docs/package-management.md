@@ -48,7 +48,7 @@ Most readers want one of these. Detailed sections follow further down.
 | I want to…                                    | Look at                                                                                                                                                                                                                                                            |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Add a new package to the registry             | [Schema: `package.toml`](#schema-packagetoml) + [docs/porting-guide.md](porting-guide.md#adding-a-new-package-to-the-registry) for the end-to-end workflow.                                                                                                        |
-| Try a package in a machine without building the whole shell | [Partial images](#partial-images) — `./run.sh partial shell <pkg>...` composes the rootfs base plus only the named packages. |
+| Try a package in a computer without building the whole shell | [Partial images](#partial-images) — `./run.sh partial shell <pkg>...` composes the rootfs base plus only the named packages. |
 | Add an optional compiler to the full shell    | [Optional shell packages](#optional-shell-packages) — `./run.sh local-build --with-package-group compilers-extra` (or `--with-package <name>`) builds the standard shell plus the named bundles. |
 | Resolve one package on demand                 | `cargo xtask build-deps resolve <name>` — source-builds if needed, populates the local cache.                                                                                                                                                                      |
 | Build every local VFS product                 | [Local DAG build](#local-dag-build) — one parallel, resumable command for all seven products and their package dependencies.                                                                                                                                       |
@@ -428,7 +428,7 @@ explicit build inputs.
 
 ### Image eager-content budgets
 
-Eager content is the part of an image a machine needs before it can run
+Eager content is the part of an image a computer needs before it can run
 anything: every visitor downloads it, decompresses it and holds it in VFS
 memory before the first prompt. Lazy files and lazy archives cost nothing
 at boot. Choosing one over the other is a one-line decision in a composer,
@@ -556,12 +556,12 @@ What each producer step does to keep its bytes a function of its inputs:
   timestamp-validating runtime accepts" in the same file covers that.
 - **Build-time installers** (`images/vfs/scripts/wordpress-preinstall.ts`).
   The `wordpress` and `lamp` images run WordPress's installer during the
-  build (and `lamp` bootstraps MariaDB first), so a machine boots already
+  build (and `lamp` bootstraps MariaDB first), so a computer boots already
   installed. The installer reads the clock (`user_registered`, post dates,
   `admin_email_lifespan`, MariaDB's time-based table UUIDs) and the entropy
   source (the admin password's bcrypt salt), so with the real clock and real
   entropy no two builds agreed. The kernels these builds boot therefore run
-  in **deterministic image-build mode** (`NodeMachine`'s
+  in **deterministic image-build mode** (`NodeComputerInternals`'s
   `imageBuildDeterminism`; `crates/runtime-core/src/image_build_determinism.rs`):
   the guest's `CLOCK_REALTIME` starts at `SOURCE_DATE_EPOCH` (the instant the
   image writer stamps on every inode, so a fresh image reads as built on
@@ -575,7 +575,7 @@ What each producer step does to keep its bytes a function of its inputs:
   deadlines stay on the real clock, so timeouts still expire in real time.
   The mode has no syscall, is set once before the first process, and only
   the Node image builders can ask for it; the browser host cannot express it.
-  One visible consequence: a fresh machine's WordPress was installed "on"
+  One visible consequence: a fresh computer's WordPress was installed "on"
   the build's epoch, so its admin email re-verification date has long
   passed. The demo images ship an mu-plugin
   (`WORDPRESS_DEMO_ADMIN_EMAIL_MU_PLUGIN` in
@@ -587,26 +587,26 @@ What each producer step does to keep its bytes a function of its inputs:
   "random" byte it contains, and every download of one image contains the
   same bytes (as every download always did). So the images carry no secrets.
   The build installs with public placeholder keys and salts, and each
-  machine's **first boot** writes its own WordPress keys and salts from its
+  computer's **first boot** writes its own WordPress keys and salts from its
   real entropy (the `wordpress-secrets` dinit service,
   `images/vfs/scripts/wordpress-first-boot.ts`, which PHP-FPM depends on).
   `wp-config.php` requires `/etc/kandelo/wordpress-secrets.php`; the image
   ships only a placeholder there that stops WordPress with an explanation,
-  so a machine whose service did not run fails loudly instead of running on
+  so a computer whose service did not run fails loudly instead of running on
   shared or missing keys. The service uses bash builtins only (`$SRANDOM`),
   because every program a first boot starts sits on the path to the first
   page; a coreutils pipeline cost about four seconds of first response on
   Node. The service is
-  idempotent: a later boot of the same filesystem keeps the machine's
+  idempotent: a later boot of the same filesystem keeps the computer's
   secrets, a fresh boot of the image makes new ones. Today neither host
-  persists a machine's filesystem across reloads (a browser reload is a
+  persists a computer's filesystem across reloads (a browser reload is a
   fresh boot), so every boot is a first boot.
 
   Why this design, and not the alternatives:
   - *Install on first boot* would make the images reproducible with no new
     kernel mode, but every first boot would pay the installer (bootstrap,
     schema creation, bcrypt) that the build-time install exists to avoid.
-  - *Deterministic build only, no rotation* would publish every machine's
+  - *Deterministic build only, no rotation* would publish every computer's
     cookie-signing keys to anyone who can run the build.
   - *Accept non-reproducible images* leaves the cache-key contract broken
     and the build's secrets shared by every download anyway.
@@ -618,19 +618,19 @@ What each producer step does to keep its bytes a function of its inputs:
   user) by design, but the build hashed it with seeded entropy, so every
   image carried the identical hash. An mu-plugin
   (`wordpressAdminRehashMuPlugin` in the same file) re-hashes it with the
-  machine's own salt on the machine's first request, through WordPress's
-  own `wp_set_password`, and records an option so it runs once per machine.
+  computer's own salt on the computer's first request, through WordPress's
+  own `wp_set_password`, and records an option so it runs once per computer.
   It is an mu-plugin rather than part of the boot service because the hash
   needs PHP and the images ship `php-fpm` but no PHP CLI. It leaves a
   password the owner already changed alone.
 
   Residual risks, recorded rather than hidden:
-  - The admin password is public until the machine's owner changes it:
-    anyone who can reach a machine's WordPress can log in. That is the
+  - The admin password is public until the computer's owner changes it:
+    anyone who can reach a computer's WordPress can log in. That is the
     demo's intended behaviour; only the shared hash was removed.
   - LAMP's MariaDB runs with `--skip-grant-tables --skip-networking`: it has
     no credentials to rotate and is reachable only through its socket inside
-    the machine.
+    the computer.
 
   `host/test/image-build-determinism.test.ts` pins the mode (two boots with
   one seed agree, a different seed differs, a normal boot stays real);
@@ -2278,7 +2278,7 @@ build runs them on the build machine, so what they generate describes the
 build machine rather than the wasm32 target. NetHack's `makedefs` named the
 maintainer's OS in the game's banner and wrote 8-byte `long` fields that the
 32-bit game reads as 4 bytes. A recipe can instead run its whole build, helpers
-included, inside a Kandelo machine through the guest toolchain, as
+included, inside a Kandelo computer through the guest toolchain, as
 `packages/registry/nethack` now does:
 
 ```bash
@@ -2295,7 +2295,7 @@ install -m 0755 "$WS/prog.wasm" "$WASM_POSIX_DEP_OUT_DIR/prog.wasm"
 The contract:
 
 - `package.toml` lists `kernel@0.1.0` and `kandelo-build-image@0.1.0` in
-  `depends_on`. The machine boots exactly those artifacts. The build image is
+  `depends_on`. The computer boots exactly those artifacts. The build image is
   the canonical rootfs with every tool resident, plus `kandelo-sdk.zip`
   expanded under `/usr` (`cc`, `c++`, `wasm32posix-ar`, `wasm32posix-ranlib`
   and the LLVM tools) and the clang package's binary tools in `/usr/bin`
@@ -2307,7 +2307,7 @@ The contract:
   It is never served to browsers.
 - A step that only runs programs it already has, and compiles nothing in the
   guest, lists `rootfs@0.1.0` instead of `kandelo-build-image@0.1.0`, and the
-  machine boots the base rootfs. That avoids building the guest compiler
+  computer boots the base rootfs. That avoids building the guest compiler
   toolchain the build image carries. Ruby's build runs its wasm32 `miniruby`
   this way (`packages/registry/ruby`).
 - `build.toml` `inputs` lists `scripts/guest-build.sh`,
@@ -2336,7 +2336,7 @@ The contract:
   is not persisted to the host. Set output modes on the host while installing.
   A program the build links can still be run in the same command, because the
   guest sees its own modes for the session.
-- The machine uses the real clock. The image-build deterministic clock
+- The computer uses the real clock. The image-build deterministic clock
   restarts at the epoch for every process, which would let a later step write
   an output older than its input and break `make`. Reproducibility comes from
   `SOURCE_DATE_EPOCH`; prove it by building twice.
@@ -2666,7 +2666,7 @@ the previously cached artifact no longer matches. The next
 the canonical cache path, and rebuilds from source via `build-<name>.sh`.
 No stale-archive handling is needed — a changed recipe simply rebuilds.
 
-To try a package in a machine while you iterate, build a
+To try a package in a computer while you iterate, build a
 [partial image](#partial-images) carrying only it. Before pushing, edit the
 recipe and run `./run.sh local-build` (or `./run.sh browser`). The local DAG rebuilds the affected node and its
 dependent products; unchanged content-addressed nodes are reused from
@@ -3503,7 +3503,7 @@ dropped once it lands.
 |---|---|---|---|
 | `foot` | `patches/0002-serial-font-loading.patch`: load fonts one at a time. | Concurrent `FcFontMatch` calls race under Kandelo's thread model. Not root-caused. | Find the cause in the kernel or runtime; drop the patch. |
 | `libevdev`, `libinput` | `libevdev/patches/0001-linux-uapi-headers-off-linux-and-freebsd.patch`, `libinput/patches/0002-linux-uapi-headers-off-linux-and-freebsd.patch`: on a platform that is neither Linux nor FreeBSD, include the bundled Linux UAPI `<linux/input.h>` and `<linux/uinput.h>`. | The sysroot has no `<linux/types.h>` or `<linux/uinput.h>`, so both packages compile against their own bundled copies. | Add the missing UAPI headers to `libc/musl-overlay/include/linux/` and drop both patches. |
-| `libinput` | `patches/0001-quirks-empty-dmi-identity-without-dmi.patch`: report the empty DMI identity (`"dmi:"`) when the platform has no DMI source, so the identity-independent quirks still load. | Kandelo exposes no SMBIOS/DMI or devicetree firmware identity. | Expose a machine identity (for example `/sys/class/dmi/id/modalias`) and drop the patch, or send the platform-neutral change upstream. |
+| `libinput` | `patches/0001-quirks-empty-dmi-identity-without-dmi.patch`: report the empty DMI identity (`"dmi:"`) when the platform has no DMI source, so the identity-independent quirks still load. | Kandelo exposes no SMBIOS/DMI or devicetree firmware identity. | Expose a computer identity (for example `/sys/class/dmi/id/modalias`) and drop the patch, or send the platform-neutral change upstream. |
 | `qtdeclarative` | `src/qv4-stack-bounds-on-wasm.patch`: report the stack bounds from the linker's `__stack_low`/`__stack_high`. | With `__linux__` defined, QV4 reads `/proc/self/maps` (absent) and `pthread_getattr_np`, whose musl implementation probes with `mremap`, which the kernel does not implement. | Implement `mremap` (or make musl's probe truthful on this target); the patch then reduces to the missing `/proc/self/maps`. |
 | `qtbase` | `src/qmutex-honour-qt-linuxbase.patch`, `src/forkfd-generic-on-wasm.patch`: use Qt's generic mutex and `forkfd` paths instead of the Linux futex and `clone`/pidfd ones. | Follows from building as Linux (above) on a kernel without those Linux interfaces. The qmutex change is a real upstream inconsistency and can be sent upstream. | Drop with the `__linux__` define. |
 

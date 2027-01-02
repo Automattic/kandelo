@@ -10,7 +10,7 @@
  *
  * A caller-supplied descriptor (a pasted `#k1=` link, a gallery apply) can
  * carry an `argv`, because every link `ShareDialog` has ever produced
- * spreads the authoring machine's whole boot block. That argv is IGNORED
+ * spreads the authoring computer's whole boot block. That argv is IGNORED
  * rather than rejected — so links already shared keep booting — but the
  * drop is announced with a visible dmesg line instead of silent. The
  * image's own declared init argv always wins.
@@ -23,7 +23,7 @@ export function resolveInitArgv(
   return {
     argv: imageArgv,
     ignoredMessage: ignored
-      ? "ignoring the boot descriptor's init argv: this machine's pid 1"
+      ? "ignoring the boot descriptor's init argv: this computer's pid 1"
         + ` comes from its image (${imageArgv.join(" ")})`
       : null,
   };

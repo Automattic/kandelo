@@ -64,7 +64,7 @@ it('shared-desktop-node-startup: runs ordinary and grouped commands from the can
     }
     // The grouped command's group ended with its last member: once every
     // image, replica and shared object is retired the kernel drops the
-    // backing and returns the reservation, and the machine lists no group.
+    // backing and returns the reservation, and the computer lists no group.
     await expect.poll(() => internals(host).getMemoryGroupUsage(), { timeout: 10_000 }).toEqual([]);
   } finally { await host.destroy(); }
 }, 120_000);

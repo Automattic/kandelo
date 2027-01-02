@@ -21,9 +21,9 @@ git grep -n "RUNTIME-WORKAROUND: JSC-TERMINATE-ATOMICS-WAIT-LEAK"
 memory are not freed. In Kandelo every process and thread worker spends
 nearly all its life in such a wait (the JS side in `program/main.ts`, or
 `memory.atomic.wait32` in the musl channel glue), waiting for the kernel to
-service a syscall. Where the defect is present, tearing a machine down by
+service a syscall. Where the defect is present, tearing a computer down by
 terminating those workers leaks all of them, and repeatedly booting or
-switching machines in one tab grows memory until the tab throws "Out of
+switching computers in one tab grows memory until the tab throws "Out of
 Memory". That is what Safari did in July 2026 (PR #863).
 
 Where it has been observed (details in the entry):
@@ -62,16 +62,16 @@ its own exit path so it returns to an idle JS event loop, which `terminate()`
 3. **`host/src/program/main.ts`** — catches the `unreachable` trap as a clean
    exit, posts `{exit}`, and the worker returns to its idle JS event loop.
 4. **The kernel** (`crates/runtime-core/src/program_control/`) asks for that wake
-   when the machine shuts down, waits up to 1.5 s (`COOPERATIVE_EXIT_MS`) for
+   when the computer shuts down, waits up to 1.5 s (`COOPERATIVE_EXIT_MS`) for
    the programs to leave, and has the host end the rest by force
    (`host/src/kernel/program-driver.ts`, on both hosts).
 
-## Single-process variant: `terminate_process` (machine switch)
+## Single-process variant: `terminate_process` (computer switch)
 
-The same leak has a second entry point. Whole-machine `destroy()` is not the
+The same leak has a second entry point. Whole-computer `destroy()` is not the
 only path that terminates a blocked worker: the `terminate_process` RPC
-(`BrowserMachine.terminateProcess`) force-kills one process, and a kandelo-session
-machine switch uses it to tear down the previous terminal session's process
+(`BrowserComputerInternals.terminateProcess`) force-kills one process, and a kandelo-session
+computer switch uses it to tear down the previous terminal session's process
 before booting the next image. An idle shell is parked in an in-wasm
 `Atomics.wait` on its syscall channel (a blocked PTY `read`), so
 terminating its Worker directly leaked one

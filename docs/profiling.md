@@ -62,7 +62,7 @@ scripts/dev-shell.sh target/aarch64-apple-darwin/instrumenter/examples/memory_co
 `scripts/profile-fork-instrument-cache.py` compares cache budgets using fresh
 serial processes, separate cache diagnostics and independent Node compilation
 and artifact checks. Use a new output directory and an otherwise quiet macOS
-machine. Physical-memory measurements use the OS lifetime peak; requested Rust
+host system. Physical-memory measurements use the OS lifetime peak; requested Rust
 allocations are reported separately. The default guard is 16 GiB and the
 per-process deadline is 30 minutes. These subsystem measurements do not measure
 package build time or Node/browser application performance.
@@ -72,7 +72,7 @@ package build time or Node/browser application performance.
 Use `xtask perf-program` for a local Wasm executable or a named package
 workload. Use a fixture image with the workload's dependencies and guest
 inputs embedded. The runner stages each executable at its guest path and
-starts each sample with fresh guest state. Image staging and machine boot
+starts each sample with fresh guest state. Image staging and computer boot
 are outside the timer. Run inside `scripts/dev-shell.sh bash`.
 
 ```bash
@@ -345,8 +345,8 @@ that the lock-manager migration is faster, slower, or neutral.
 The current lock benchmark runs each phase once per fresh guest. Its
 `gettimeofday()` timer uses the browser's millisecond-resolution realtime
 clock: one millisecond changes a 256-operation result by 3.90625
-microseconds per operation. More fresh-machine rounds do not measure
-sustained locking in one machine. Garbage collection can also move
+microseconds per operation. More fresh-computer rounds do not measure
+sustained locking in one computer. Garbage collection can also move
 between phases when preceding file creation and teardown change.
 
 To investigate a phase regression, retain the original first-pass result

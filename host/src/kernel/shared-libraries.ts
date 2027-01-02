@@ -39,7 +39,7 @@ export interface SharedLibraryStats {
   readonly live: number;
 }
 
-/** How this worker reads the machine's files, whoever may read them. */
+/** How this worker reads the computer's files, whoever may read them. */
 export interface LibraryFiles {
   /** The kernel's version of a file everyone may read, or 0. */
   version(path: string): Promise<number>;

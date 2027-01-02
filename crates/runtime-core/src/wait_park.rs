@@ -328,7 +328,7 @@ impl Completion {
     }
 }
 
-/// The machine's kernel-owned parks.
+/// The computer's kernel-owned parks.
 ///
 /// A second [`WaitQueue`] instance, separate from the deadline-authority one
 /// in `wait_queue::global`, on purpose: that queue holds deadline-only records
@@ -884,7 +884,7 @@ impl Parks {
     /// an image-build kernel advances each task's logical clock by its
     /// timeout (`image_build_determinism`), as the host's deadline records
     /// did before the wait moved here. The caller applies them, so this
-    /// decision stays testable without that mode's machine-wide state.
+    /// decision stays testable without that mode's computer-wide state.
     /// (Sleeps are credited when they begin.)
     pub fn expire(&mut self, now_ns: MonotonicNs) -> Vec<(u32, u32, u64)> {
         let mut credits = Vec::new();

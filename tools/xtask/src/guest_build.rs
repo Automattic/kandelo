@@ -1,7 +1,7 @@
-//! `xtask guest-build`: run a package build command inside a Kandelo machine.
+//! `xtask guest-build`: run a package build command inside a Kandelo computer.
 //!
 //! This checks the request and turns it into a plan: the mounts, the guest
-//! environment and the command. The Node host then boots the machine and runs
+//! environment and the command. The Node host then boots the computer and runs
 //! it (`scripts/guest-build.ts`), because only it has host directories to
 //! mount. Recipes reach this through `scripts/guest-build.sh`. See
 //! docs/package-management.md, "Building inside Kandelo".
@@ -187,7 +187,7 @@ fn check_input_path(guest: &str) -> Result<(), String> {
         .find(|(alias, _)| under(guest, alias))
         .map_or_else(|| guest.to_string(), |(alias, real)| format!("{real}{}", &guest[alias.len()..]));
     // The kernel would show its own tmpfs there instead of the input, and one
-    // at exactly /tmp would replace the machine's /tmp with a read-only input.
+    // at exactly /tmp would replace the computer's /tmp with a read-only input.
     let shadow = runtime_core::tmpfs::scratch_mount_points().find(|prefix| under(&canonical, prefix));
     match shadow {
         Some(prefix) => Err(format!("{guest} is under the in-kernel tmpfs at {prefix}")),
@@ -197,7 +197,7 @@ fn check_input_path(guest: &str) -> Result<(), String> {
 
 /// WHY HOME and TMPDIR are on the workspace: /tmp and /root are in the
 /// kernel's own memory, where a large build's scratch files compete with every
-/// file the machine holds. On the workspace they are ordinary host files.
+/// file the computer holds. On the workspace they are ordinary host files.
 ///
 /// WHY KANDELO_CC_DEFER_FORK_INSTRUMENTATION: the guest SDK prepares a program
 /// for fork when it links it, so that it runs as linked. A package build hands

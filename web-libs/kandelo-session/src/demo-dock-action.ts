@@ -1,8 +1,8 @@
-// Image-declared dock buttons that replace a machine's foreground program.
+// Image-declared dock buttons that replace a computer's foreground program.
 //
 // The capability is declared in the VFS image (`/etc/kandelo/demo.json` →
-// `dockActions`) and executed here. A display machine's command is a
-// long-lived foreground program (ScummVM, DOOM) that owns the machine's
+// `dockActions`) and executed here. A display computer's command is a
+// long-lived foreground program (ScummVM, DOOM) that owns the computer's
 // terminal and a single-owner display device, so running another command
 // means ending that program first. This does it the way a person at the
 // terminal would: Ctrl+C, which the kernel's PTY line discipline turns into
@@ -21,7 +21,7 @@ export type DockActionPhase = "stopping" | "starting" | "done";
 export interface RunDemoDockActionOptions {
   terminalPath?: string;
   /** The display the action's program draws on, as its pane shows it.
-   * A KMS program starts in the machine's memory group
+   * A KMS program starts in the computer's memory group
    * (`launchesInMemoryGroup`); a framebuffer one stays ordinary. Default:
    * framebuffer. */
   display?: "kms" | "framebuffer";
@@ -52,28 +52,28 @@ export async function runDemoDockAction(
     throw new Error("A non-primary activity terminal requires its own stop handler");
   }
   // The KMS display serves GL and dumb buffers only to members of the
-  // machine's memory group, so a KMS action's replacement starts there. On
-  // the machine's own terminal it is the terminal's program
-  // (`startMachineProgram`), and the shell a user lands in when it exits is
+  // computer's memory group, so a KMS action's replacement starts there. On
+  // the computer's own terminal it is the terminal's program
+  // (`startComputerProgram`), and the shell a user lands in when it exits is
   // an ordinary login shell. On an Activity's terminal it is a grouped
   // command at that terminal's shell (`dispatchShellCommand`). Either way
   // the terminal's user runs it through `kandelo-memgroup`, and so owns
   // the group.
   const terminal = options.terminalPath ?? "/dev/pts/0";
   const kms = options.display === "kms";
-  const machineTerminal = kms && terminal === "/dev/pts/0";
+  const computerTerminal = kms && terminal === "/dev/pts/0";
   await onPhase("stopping");
   if (stop) await stop();
-  else if (!machineTerminal) await host.interruptShellForeground({ timeoutMs: stopTimeoutMs });
-  if (machineTerminal) {
+  else if (!computerTerminal) await host.interruptShellForeground({ timeoutMs: stopTimeoutMs });
+  if (computerTerminal) {
     // Ends whatever still runs on the terminal (a program that ignored the
     // stop, or the shell left after it exited) and starts the replacement.
-    await host.startMachineProgram(action.restart, {
+    await host.startComputerProgram(action.restart, {
       memoryGroup: true,
       beforeWrite: () => onPhase("starting"),
     });
   } else {
-    // Like the machine's own command, the restart is usually a long-lived
+    // Like the computer's own command, the restart is usually a long-lived
     // foreground program: resolve on the PTY write, not on a later prompt.
     await host.dispatchShellCommand(action.restart, {
       ...(options.terminalPath === undefined ? {} : { path: options.terminalPath }),
@@ -85,7 +85,7 @@ export async function runDemoDockAction(
 }
 
 /**
- * What the action's program says it is doing, read from the machine's
+ * What the action's program says it is doing, read from the computer's
  * terminal output. Preparation can take a while before the next program
  * draws. An ownerless display returns to the terminal, where the script's
  * own output remains visible; a selected stage can show these status lines.
@@ -141,7 +141,7 @@ export function shellCommandEchoed(output: string, command: string): boolean {
 
 /**
  * Whether the shell has printed its prompt again, i.e. the action's command
- * exited instead of becoming the machine's new foreground program.
+ * exited instead of becoming the computer's new foreground program.
  *
  * Only the last line counts, and only if nothing redrew it: curl's progress
  * bar is a run of `#` redrawn with carriage returns, and a bar that has
@@ -161,7 +161,7 @@ export function shellPromptReturned(output: string): boolean {
 }
 
 /**
- * Stream what the machine's shell PTY prints from now on. Output the PTY
+ * Stream what the computer's shell PTY prints from now on. Output the PTY
  * replays to a new subscriber is history, not progress, so it is skipped.
  * Returns the unsubscribe.
  */

@@ -11,7 +11,7 @@
 //! For the files the kernel owns itself — the root filesystem, the tmpfs
 //! scratch mounts (`/tmp`, `/dev/shm`, ...) and memfds — that handle is a
 //! *kernel mapping handle*, defined here. Rootfs and tmpfs file handles are
-//! already per-inode and machine-unique, so they serve as-is. A memfd handle
+//! already per-inode and computer-unique, so they serve as-is. A memfd handle
 //! is a small negative index that collides with the other descriptor-backing
 //! tables (eventfd, timerfd, ...), so it is moved into its own band.
 //!

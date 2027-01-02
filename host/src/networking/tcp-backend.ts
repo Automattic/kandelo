@@ -33,7 +33,7 @@ interface DnsEntry {
 }
 
 /**
- * The computer's own network, for a Node machine. Nothing here waits: this
+ * The computer's own network, for a Node computer. Nothing here waits: this
  * thread also runs the kernel, and its event loop has to deliver what a call
  * would wait for.
  */
@@ -43,7 +43,7 @@ export class TcpNetworkBackend implements NetworkIO {
   private dns = new Map<string, DnsEntry>();
   private readonly udp: NodeUdpNat | undefined;
 
-  /** `udp` also carries UDP beyond the machine; without it, that is refused. */
+  /** `udp` also carries UDP beyond the computer; without it, that is refused. */
   constructor({ udp = false }: { udp?: boolean } = {}) {
     if (udp) this.udp = new NodeUdpNat();
   }

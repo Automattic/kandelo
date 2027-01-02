@@ -26,7 +26,7 @@ import { NodeWorkerAdapter } from "../src/shared/worker-adapter";
 import { detectPtrWidth } from "./support/pointer-width";
 import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { sharedProgramFacts } from "../src/program/program-facts";
-import { signalProcess } from "./support/machine-requests";
+import { signalProcess } from "./support/computer-requests";
 import type {
   CentralizedWorkerInitMessage,
   WorkerToHostMessage,

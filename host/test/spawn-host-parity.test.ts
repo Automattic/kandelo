@@ -11,6 +11,6 @@ describe("spawn host parity", () => {
   it("both hosts copy a forked memory in the configured mode", () => {
     const start = readFileSync(join(repoRoot, "host", "src", "kernel/start-computer.ts"), "utf8");
     expect(start).toMatch(/programs\.openMemories\(\{[\s\S]*?forkCopy: config\.forkCopy,[\s\S]*?\}\);/);
-    expect(readFileSync(join(repoRoot, "host", "src", "owner/machine.ts"), "utf8")).toContain("forkCopy: options.forkCopy,");
+    expect(readFileSync(join(repoRoot, "host", "src", "owner/computer-internals.ts"), "utf8")).toContain("forkCopy: options.forkCopy,");
   });
 });

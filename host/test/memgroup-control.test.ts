@@ -47,11 +47,11 @@ it('lets a guest create, open, inspect and stop a memory group', async () => {
     'open-after-close -2',
   ]) expect(out).toContain(`${line}\n`);
 
-  const machine = out.split('--- /proc/kandelo/memgroups/machine\n');
-  expect(machine).toHaveLength(3);
-  expect(machine[1]).toContain(`TotalBytes:\t${64 * MiB}\nReservedBytes:\t${reserved}\nGroups:\t1\nMaxGroups:\t2\n`);
+  const computer = out.split('--- /proc/kandelo/memgroups/machine\n');
+  expect(computer).toHaveLength(3);
+  expect(computer[1]).toContain(`TotalBytes:\t${64 * MiB}\nReservedBytes:\t${reserved}\nGroups:\t1\nMaxGroups:\t2\n`);
   // The reservation returned when the group ended.
-  expect(machine[2]).toContain(`TotalBytes:\t${64 * MiB}\nReservedBytes:\t0\nGroups:\t0\nMaxGroups:\t2\n`);
+  expect(computer[2]).toContain(`TotalBytes:\t${64 * MiB}\nReservedBytes:\t0\nGroups:\t0\nMaxGroups:\t2\n`);
 
   const status = /--- \/proc\/kandelo\/memgroups\/(\d+)\/status\n([\s\S]*?)--- /.exec(out);
   expect(status).not.toBeNull();
@@ -63,7 +63,7 @@ it('lets a guest create, open, inspect and stop a memory group', async () => {
   expect(out).toContain(`/proc/kandelo/memgroups/${status![1]}/status: open errno=2\n`);
 }, 60_000);
 
-it('refuses to create a group larger than the machine budget', async () => {
+it('refuses to create a group larger than the computer budget', async () => {
   const result = await runCentralizedProgram({
     programPath: fixture.programPath,
     argv: ['memgroup-control'],

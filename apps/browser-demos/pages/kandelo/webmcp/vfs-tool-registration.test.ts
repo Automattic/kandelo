@@ -371,7 +371,7 @@ test("a tool file under the reserved prefix is refused without losing the others
   assert.equal(errors.length, 1);
 });
 
-test("a reserved name written while the machine runs is refused without disturbing the rest", async () => {
+test("a reserved name written while the computer runs is refused without disturbing the rest", async () => {
   const files: Record<string, string> = { [`${STATIC}/baz.json`]: JSON.stringify(baz) };
   const { host, change } = fakeHost(files);
   const { context, active } = fakeContext();

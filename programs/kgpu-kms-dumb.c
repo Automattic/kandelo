@@ -1,5 +1,5 @@
 /*
- * kgpu-kms-dumb: KMS on dumb buffers on a kgpu display machine (Rust GPU
+ * kgpu-kms-dumb: KMS on dumb buffers on a kgpu display computer (Rust GPU
  * slice 5 Task 8a), for host/test/kgpu-display.test.ts.
  *
  * It masters card0, sets the connector's smallest mode on one of two dumb
@@ -8,7 +8,7 @@
  * and one relative DRM_IOCTL_WAIT_VBLANK. It prints `flip <sequence>
  * <microseconds>` for each flip event, `vblank <sequence> <microseconds>`
  * for the wait, and `kms ok` once every event arrived. On a display
- * machine every one of these effects is a display record in the kgpu ring
+ * computer every one of these effects is a display record in the kgpu ring
  * and every event comes from a kgpu vblank (or, while the GPU device is
  * down, from the kernel worker's timer), so a missing vblank shows as a
  * flip that never completes.

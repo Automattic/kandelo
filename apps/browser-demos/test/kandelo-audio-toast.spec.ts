@@ -1,13 +1,13 @@
 import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
-import { machineUrl, VfsProductImageMissing } from "./support/kandelo-machine";
+import { computerUrl, VfsProductImageMissing } from "./support/kandelo-computer";
 
 // These tests assert what the app shows BEFORE the user has interacted with
 // the page, so they must not interact with it themselves — and in Chromium
 // every Playwright call into the page does. Each `evaluate`, each poll of a
 // locator assertion, and each reply to an `exposeBinding` call runs through
 // CDP with `userGesture: true`, which gives the document sticky user
-// activation. The machine's AudioContext is created during boot, and one
+// activation. The computer's AudioContext is created during boot, and one
 // created after that activation starts "running" with no click at all, so a
 // test that polls the DOM races its own polls against the boot.
 //
@@ -64,13 +64,13 @@ async function watchAudio(page: Page): Promise<() => AudioReport | null> {
 }
 
 /**
- * `gotoMachineOrSkip` without its Vite-overlay check, which queries the page
+ * `gotoComputerOrSkip` without its Vite-overlay check, which queries the page
  * and so would grant it activation.
  */
 async function bootWithoutTouching(page: Page, profileId: string): Promise<void> {
   let target: string;
   try {
-    target = await machineUrl(page, profileId);
+    target = await computerUrl(page, profileId);
   } catch (error) {
     if (error instanceof VfsProductImageMissing) {
       test.skip(true, `${profileId}: ${error.message}`);
@@ -81,23 +81,23 @@ async function bootWithoutTouching(page: Page, profileId: string): Promise<void>
   await page.goto(target, { waitUntil: "domcontentloaded" });
 }
 
-// A shell machine runs no program that opens /dev/dsp. The kernel's shared
+// A shell computer runs no program that opens /dev/dsp. The kernel's shared
 // PCM control header therefore still reads generation === 0 and
 // state === CLOSED, and the app must not warn the user about a device
-// nothing in the machine ever asked for.
-test("Kandelo shell machine never warns about audio", async ({ page }) => {
+// nothing in the computer ever asked for.
+test("Kandelo shell computer never warns about audio", async ({ page }) => {
   test.setTimeout(180_000);
 
   const audio = await watchAudio(page);
   await bootWithoutTouching(page, "shell");
 
-  // Wait for the machine itself, not for audio: the app root carries the
+  // Wait for the computer itself, not for audio: the app root carries the
   // real audio state, so its presence means the shell is mounted.
   await expect.poll(() => audio()?.state ?? null, { timeout: 120_000 }).not.toBeNull();
 
   // Before any interaction is where the bug lived. Browser autoplay policy
   // holds the sink at "suspended" until a gesture, which is honest — and
-  // which the app used to report as a problem on a machine with no audio.
+  // which the app used to report as a problem on a computer with no audio.
   await page.waitForTimeout(5_000);
   expect(audio()).toMatchObject({
     hasBeenActive: false,
@@ -113,11 +113,11 @@ test("Kandelo shell machine never warns about audio", async ({ page }) => {
   expect(audio()).toMatchObject({ active: "false", warningShown: false });
 });
 
-// The other direction, and the one that matters more: a machine whose guest
+// The other direction, and the one that matters more: a computer whose guest
 // really does open /dev/dsp must still surface a real audio problem. Without
 // a gesture the browser's autoplay policy holds the sink below "running", so
 // the warning is the correct thing to show — and it must still appear.
-test("Kandelo sdl2 machine still warns when its audio cannot play", async ({ page }) => {
+test("Kandelo sdl2 computer still warns when its audio cannot play", async ({ page }) => {
   test.setTimeout(300_000);
 
   const audio = await watchAudio(page);

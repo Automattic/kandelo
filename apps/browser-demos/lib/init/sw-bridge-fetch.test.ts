@@ -3,12 +3,12 @@ import test from "node:test";
 import { HttpBridgeHost } from "../http-bridge";
 import { attachBridgeToKernel } from "./sw-bridge-fetch";
 import type { BrowserComputer } from "@host/owner/browser/computer";
-import { setMachine } from "@host/owner/internals";
+import { setInternals } from "@host/owner/internals";
 
-/** A computer whose machine is this stand-in. */
-function computer(machine: object): BrowserComputer {
-  setMachine(machine, machine as Parameters<typeof setMachine>[1]);
-  return machine as BrowserComputer;
+/** A computer with this stand-in for its internals. */
+function computer(its: object): BrowserComputer {
+  setInternals(its, its as Parameters<typeof setInternals>[1]);
+  return its as BrowserComputer;
 }
 
 for (const active of [true, false]) {

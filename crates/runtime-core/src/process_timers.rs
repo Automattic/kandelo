@@ -115,7 +115,7 @@ pub fn duration_ns(seconds: i64, nanoseconds: i64) -> Result<i64, Errno> {
 }
 
 struct Running(UnsafeCell<BTreeSet<(Deadline, u32, Timer)>>);
-// SAFETY: every access holds the kernel lock, as for the other machine-wide
+// SAFETY: every access holds the kernel lock, as for the other computer-wide
 // kernel state.
 unsafe impl Sync for Running {}
 
@@ -379,7 +379,7 @@ mod tests {
 
     const MS: i64 = 1_000_000;
 
-    fn machine() -> (ProcessTable, u32, ClockHost) {
+    fn computer() -> (ProcessTable, u32, ClockHost) {
         let mut table = ProcessTable::new();
         let pid = table.create_process().unwrap();
         for signal in [SIGALRM, SIGUSR1] {
@@ -409,7 +409,7 @@ mod tests {
 
     #[test]
     fn alarm_rings_once_and_reports_the_rest_of_the_last_one() {
-        let (mut table, pid, mut host) = machine();
+        let (mut table, pid, mut host) = computer();
         let process = table.get_mut(pid).unwrap();
         assert_eq!(sys_alarm(process, &mut host, 10), Ok(0));
         at(&mut host, 3 * SECOND + 1);
@@ -428,7 +428,7 @@ mod tests {
 
     #[test]
     fn an_interval_timer_repeats_and_is_exact_below_a_second() {
-        let (mut table, pid, mut host) = machine();
+        let (mut table, pid, mut host) = computer();
         let process = table.get_mut(pid).unwrap();
         assert_eq!(sys_setitimer(process, &mut host, 0, 0, 20_000, 0, 5_000), Ok((0, 0, 0, 0)));
         assert_eq!(sys_getitimer(process, &mut host, 0), Ok((0, 20_000, 0, 5_000)));
@@ -451,7 +451,7 @@ mod tests {
 
     #[test]
     fn other_interval_timers_do_nothing_and_bad_times_are_refused() {
-        let (mut table, pid, mut host) = machine();
+        let (mut table, pid, mut host) = computer();
         let process = table.get_mut(pid).unwrap();
         assert_eq!(sys_setitimer(process, &mut host, 1, 1, 0, 1, 0), Ok((0, 0, 0, 0)));
         assert_eq!(sys_getitimer(process, &mut host, 1), Ok((0, 0, 0, 0)));
@@ -464,7 +464,7 @@ mod tests {
 
     #[test]
     fn expirations_nobody_accepted_are_overruns() {
-        let (mut table, pid, mut host) = machine();
+        let (mut table, pid, mut host) = computer();
         let process = table.get_mut(pid).unwrap();
         let id = timer(process, CLOCK_MONOTONIC, 0, 0);
         assert_eq!(set_posix(process, &mut host, id, false, 10 * MS, 10 * MS), Ok((0, 0)));
@@ -483,7 +483,7 @@ mod tests {
 
     #[test]
     fn an_absolute_real_time_timer_follows_that_clock() {
-        let (mut table, pid, mut host) = machine();
+        let (mut table, pid, mut host) = computer();
         host.realtime = Some(Ok((5_000, 0)));
         let process = table.get_mut(pid).unwrap();
         let absolute = timer(process, CLOCK_REALTIME, 0, 0);
@@ -501,7 +501,7 @@ mod tests {
 
     #[test]
     fn a_timer_for_one_thread_reaches_that_thread_only_while_it_lives() {
-        let (mut table, pid, mut host) = machine();
+        let (mut table, pid, mut host) = computer();
         let process = table.get_mut(pid).unwrap();
         process.add_thread(ThreadInfo::new(pid + 50, 0, 0, 0));
         let main = timer(process, CLOCK_MONOTONIC, SIGEV_THREAD_ID, pid);
@@ -527,7 +527,7 @@ mod tests {
 
     #[test]
     fn the_host_hears_only_of_a_deadline_before_all_others() {
-        let (mut table, pid, mut host) = machine();
+        let (mut table, pid, mut host) = computer();
         let process = table.get_mut(pid).unwrap();
         let mut hears = |value: i64| {
             crate::wakeup::take_host_work();
@@ -543,7 +543,7 @@ mod tests {
 
     #[test]
     fn a_silent_timer_runs_without_waking_anyone() {
-        let (mut table, pid, mut host) = machine();
+        let (mut table, pid, mut host) = computer();
         let process = table.get_mut(pid).unwrap();
         let id = timer(process, CLOCK_MONOTONIC, SIGEV_NONE, 0);
         set_posix(process, &mut host, id, false, 10 * MS, 10 * MS).unwrap();
@@ -554,7 +554,7 @@ mod tests {
 
     #[test]
     fn a_timer_ends_with_its_owner() {
-        let (mut table, pid, mut host) = machine();
+        let (mut table, pid, mut host) = computer();
         let process = table.get_mut(pid).unwrap();
         let id = timer(process, CLOCK_MONOTONIC, 0, 0);
         set_posix(process, &mut host, id, false, 10 * MS, 0).unwrap();
@@ -570,7 +570,7 @@ mod tests {
 
     #[test]
     fn an_alarm_nobody_catches_ends_the_process() {
-        let (mut table, pid, mut host) = machine();
+        let (mut table, pid, mut host) = computer();
         let process = table.get_mut(pid).unwrap();
         process.signals.set_handler(SIGALRM, SignalHandler::Default).unwrap();
         sys_alarm(process, &mut host, 1).unwrap();
@@ -582,7 +582,7 @@ mod tests {
 
     #[test]
     fn a_program_interrupts_itself_once_by_two_flags() {
-        let (mut table, pid, mut host) = machine();
+        let (mut table, pid, mut host) = computer();
         host.memory = alloc::vec![0; 4];
         let set = |table: &mut ProcessTable, host: &mut ClockHost, seconds| {
             set_interrupt(table.get_mut(pid).unwrap(), host, [1, 3], seconds)

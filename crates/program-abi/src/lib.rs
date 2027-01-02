@@ -757,7 +757,7 @@ pub mod abi {
     pub const WPK_FORK_RESUME_MAP_MAGIC: [u8; 4] = *b"KFRM";
     pub const WPK_FORK_RESUME_MAP_VERSION: u16 = 7;
     /// The version before, which generators still read: programs built with it
-    /// are installed on users' machines.
+    /// are installed in users' computers.
     pub const WPK_FORK_RESUME_MAP_VERSION_6: u16 = 6;
     pub const WPK_FORK_RESUME_MAP_HEADER_SIZE: usize = 8;
     /// The program links the SDK's guest-local continuations.

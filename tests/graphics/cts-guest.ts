@@ -45,15 +45,15 @@ export class CtsInfrastructureError extends Error {
   override name = "CtsInfrastructureError";
 }
 
-/** The runner's check after each launch: the machine has a memory
+/** The runner's check after each launch: the computer has a memory
  * group and the launched process is a participant
  * (`getMemoryGroupUsage()`, taken right after the spawn, while dEQP is
- * still starting). The kgpu machine runs nothing else, so the participant
+ * still starting). The kgpu computer runs nothing else, so the participant
  * is the dEQP process. Without this an ordinary launch of the ordinary
  * executable could report cases as if they had run on kgpu. */
 export function assertCtsGroupParticipant(
   usage: { admission: { processes: number } } | null | undefined): void {
-  if (!usage) throw new CtsInfrastructureError("kgpu CTS: the machine has no memory group, so dEQP did not run grouped");
+  if (!usage) throw new CtsInfrastructureError("kgpu CTS: the computer has no memory group, so dEQP did not run grouped");
   if (!(usage.admission.processes >= 1)) {
     throw new CtsInfrastructureError("kgpu CTS: the launched dEQP process is not a memory-group participant");
   }
@@ -108,7 +108,7 @@ function ctsLaunchArguments(suite: CtsSuite, surface: CtsKgpuSurface, common: st
   const argv0 = CTS_SUITES[suite].guestPath.slice(CTS_SUITES[suite].guestPath.lastIndexOf("/") + 1);
   // graphics-cts's GBM display and window factories
   // (tcuKandeloSurfacelessPlatform.cpp), which the runner backs with a kgpu
-  // display machine, as every machine is. A gbm_surface is never on a
+  // display computer, as every computer is. A gbm_surface is never on a
   // screen, so the windows are hidden.
   const gbm = ["--deqp-egl-display-type=gbm", "--deqp-egl-window-type=gbm", "--deqp-visibility=hidden"];
   if (suite === "egl") return [argv0, ...common, ...gbm];

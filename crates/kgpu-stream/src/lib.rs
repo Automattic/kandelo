@@ -592,7 +592,7 @@ impl StateBlock {
 /// WHY here: the driver answers these queries in process and the executor
 /// checks them against the real renderer, so both read one definition.
 /// Each value is at or below what Firefox 155, WebKit 26.6 and Chromium
-/// 153 report on this project's test machines; a renderer that cannot
+/// 153 report on this project's test systems; a renderer that cannot
 /// meet one would make the driver's answer untrue, so the executor
 /// refuses its contexts (`ENOTSUP`) instead.
 pub mod limits {

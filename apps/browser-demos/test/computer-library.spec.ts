@@ -1,7 +1,7 @@
 import { clickDockTool } from "./support/dock";
 import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
-import { machineUrl } from "./support/kandelo-machine";
+import { computerUrl } from "./support/kandelo-computer";
 import { runTerminalCommand } from "./support/terminal-command";
 import { resolve } from "node:path";
 import { startPersistentImageSource } from "./support/persistent-image-source";
@@ -29,7 +29,7 @@ test("saved computers reload and switch independently; temporary computers can b
   page.on("dialog", dialog => void dialog.accept());
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
-  const targetUrl = new URL(await machineUrl(page, "shell"), baseURL);
+  const targetUrl = new URL(await computerUrl(page, "shell"), baseURL);
   const imageUrl = new URL(targetUrl.searchParams.get("vfs")!, targetUrl);
   expect(imageUrl.origin).toBe(targetUrl.origin);
   // Serve the app and its image from a test-owned origin, so the reload

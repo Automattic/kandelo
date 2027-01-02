@@ -13,7 +13,7 @@ async function room(count: number) {
   return result;
 }
 
-describe("a machine's session", () => {
+describe("a computer's session", () => {
   it("can be left and joined again, by a new address", async () => {
     const { hosts: [host, joiner] } = await room(2);
     expect(await internals(joiner!).remoteNetworkSnapshot()).toMatchObject({
@@ -46,8 +46,8 @@ describe("a machine's session", () => {
     await expect(internals(host!).hostRemoteNetwork()).rejects.toThrow(/already in a network session/);
     await expect(internals(host!).joinRemoteNetwork(peer())).rejects.toThrow(/already in a network session/);
     await expect(internals(joiner!).joinRemoteNetwork(peer())).rejects.toThrow(/already in a network session/);
-    for (const machine of [joiner!, outside]) {
-      await expect(internals(machine).attachRemotePeer(peer())).rejects.toThrow(/only a hosting computer/);
+    for (const computer of [joiner!, outside]) {
+      await expect(internals(computer).attachRemotePeer(peer())).rejects.toThrow(/only a hosting computer/);
     }
     // Nobody answers this one, so it waits until it is called off.
     const joining = internals(outside).joinRemoteNetwork(peer());
@@ -58,7 +58,7 @@ describe("a machine's session", () => {
   }, 30_000);
 });
 
-describe("a link to another machine", () => {
+describe("a link to another computer", () => {
   it("carries datagrams of the size that its channel allows", () => {
     expect(remoteUdpPayloadLimit(0)).toBe(65507);
     expect(remoteUdpPayloadLimit(Infinity)).toBe(65507);

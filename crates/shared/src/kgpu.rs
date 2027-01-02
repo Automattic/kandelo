@@ -229,7 +229,7 @@ impl BoDestroyPayload {
     }
 }
 
-/// The device storage every live kgpu bo may take together, machine-wide,
+/// The device storage every live kgpu bo may take together, computer-wide,
 /// at 4 bytes a pixel: 256 MiB. A request past it is `ENOMEM`, as a
 /// Linux driver answers when VRAM and GTT are exhausted.
 ///
@@ -287,7 +287,7 @@ pub enum ScanoutSource {
 
 /// One KMS display effect, the payload of a `SubmissionKind::Display`
 /// record (slice 5 Task 8a). The kernel's commit engine queues these on a
-/// kgpu display machine (ruling G1) where it otherwise calls the
+/// kgpu display computer (ruling G1) where it otherwise calls the
 /// `host_kms_*` imports; the executor applies them to its device CRTC
 /// state at its next vblank. The record's header names no context, and
 /// its `seqno` is the kernel's display sequence, from 1.

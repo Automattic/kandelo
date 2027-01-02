@@ -10,7 +10,7 @@ import { ACTIVITY_CHANNEL, SessionActivityPeer, activityOffersMessage } from "..
  * kernel worker does all of that (`host/src/networking/remote-segment*.ts`);
  * this module only matches computers through the signalling server and
  * carries each WebRTC link's bytes to the worker. Every computer keeps its
- * own machine; nothing about either machine's state crosses the link
+ * own state; nothing about it crosses the link
  * except guest packets, host activity offers and explicitly published dependencies.
  */
 import type { RemoteSegmentPeer } from "@host/networking/remote-segment-port";
@@ -20,8 +20,8 @@ import * as signalling from "./peer-signalling";
 import { decodeSessionInvitation } from "../../../web-libs/kandelo-session/src/session-invitation";
 import type { SessionOffer } from "../../../web-libs/kandelo-session/src/package-sessions";
 
-/** A running machine's session controls, as BrowserComputer provides them. */
-export interface SessionMachine {
+/** A running computer's session controls, as BrowserComputer provides them. */
+export interface SessionComputer {
   hostRemoteNetwork(): Promise<string>;
   joinRemoteNetwork(peer: RemoteSegmentPeer): Promise<string>;
   attachRemotePeer(peer: RemoteSegmentPeer): Promise<number>;
@@ -39,8 +39,8 @@ export interface SessionTransport {
 export type SessionSignalling = typeof signalling;
 
 export interface SessionDependencies {
-  /** The running machine, or null before one boots. */
-  machine(): SessionMachine | null;
+  /** The running computer, or null before one boots. */
+  computer(): SessionComputer | null;
   /** The signalling endpoint, or null when none is configured. */
   server(): string | null;
   transport: SessionTransport;
@@ -96,14 +96,14 @@ export function sessionInvitation(href: string): { room: string; name: string; o
 }
 
 /**
- * The page parameters that name the machine, as a Share link and a gallery
+ * The page parameters that name the computer, as a Share link and a gallery
  * launch write them: the image and the profile within it. An invitation opens
- * the machine its host set the session up on.
+ * the computer its host set the session up on.
  */
-const MACHINE_PARAMS = ["vfs", "profile"] as const;
+const COMPUTER_PARAMS = ["vfs", "profile"] as const;
 
 /**
- * A shareable link: this page and the machine it runs, plus the session.
+ * A shareable link: this page and the computer it runs, plus the session.
  * Never the fragment, where boot descriptors and startup scripts travel, or
  * any other parameter: a script-bearing link has its own consent flow, and an
  * invitation is not one.
@@ -111,7 +111,7 @@ const MACHINE_PARAMS = ["vfs", "profile"] as const;
 export function sessionLink(pageHref: string, room: string, name: string): string {
   const page = new URL(pageHref);
   const url = new URL(page.origin + page.pathname);
-  for (const key of MACHINE_PARAMS) {
+  for (const key of COMPUTER_PARAMS) {
     const value = page.searchParams.get(key);
     if (value !== null) url.searchParams.set(key, value);
   }
@@ -162,7 +162,7 @@ export class NetworkSessionController {
   private readonly cancels = new Set<() => void>();
   private timers: ReturnType<typeof setTimeout>[] = [];
 
-  private readonly machine: () => SessionMachine | null;
+  private readonly computer: () => SessionComputer | null;
   private readonly server: () => string | null;
   private readonly transport: SessionTransport;
   private readonly pageHref: () => string;
@@ -171,7 +171,7 @@ export class NetworkSessionController {
   private readonly snapshotPollMs: number;
 
   constructor(deps: SessionDependencies) {
-    this.machine = deps.machine; this.server = deps.server;
+    this.computer = deps.computer; this.server = deps.server;
     this.transport = deps.transport; this.pageHref = deps.pageHref;
     this.api = deps.api ?? signalling;
     this.hostPollMs = deps.hostPollMs ?? HOST_POLL_MS;
@@ -188,12 +188,12 @@ export class NetworkSessionController {
     for (const listener of [...this.listeners]) listener(this.state);
   }
 
-  private requirements(): { machine: SessionMachine; server: string } {
-    const machine = this.machine();
-    if (!machine) throw new Error("Start a computer before connecting it to a network.");
+  private requirements(): { computer: SessionComputer; server: string } {
+    const computer = this.computer();
+    if (!computer) throw new Error("Start a computer before connecting it to a network.");
     const server = this.server();
     if (!server) throw new Error("No signalling server is configured for network sessions.");
-    return { machine, server };
+    return { computer, server };
   }
 
   private schedule(run: () => void, ms: number): void {
@@ -205,16 +205,16 @@ export class NetworkSessionController {
     const generation = ++this.generation;
     const trimmed = name.trim().slice(0, NAME_MAX) || "Network session";
     try {
-      const { machine, server } = this.requirements();
+      const { computer, server } = this.requirements();
       const room = this.api.randomRoomToken();
       this.hostKey = this.api.randomRoomToken();
       this.set({ phase: "hosting", name: trimmed, room, link: null, error: null, errorDetail: null, roomClosed: false });
       this.joined = false;
-      await machine.hostRemoteNetwork();
+      await computer.hostRemoteNetwork();
       try {
         await this.api.hostRoom(server, room, this.hostKey, trimmed);
       } catch (error) {
-        await machine.leaveRemoteNetwork().catch(() => {});
+        await computer.leaveRemoteNetwork().catch(() => {});
         throw error;
       }
       if (generation !== this.generation) return;
@@ -248,11 +248,11 @@ export class NetworkSessionController {
 
   private async admit(generation: number, server: string, room: string, request: signalling.RoomJoinRequest): Promise<void> {
     const key = this.hostKey!;
-    const machine = this.machine();
+    const computer = this.computer();
     try {
       // Joins being admitted right now count against the cap too.
       const members = (this.state.snapshot?.members.length ?? 1) + this.inFlight.size - 1;
-      if (!machine || members >= SESSION_MEMBER_CAP) {
+      if (!computer || members >= SESSION_MEMBER_CAP) {
         await this.api.refuseRoomJoin(server, room, key, request.join, "the session is full");
         return;
       }
@@ -262,7 +262,7 @@ export class NetworkSessionController {
         await this.api.answerRoomJoin(server, room, key, request.join, answered.answer);
         const link = await withTimeout(answered.connected, LINK_CONNECT_TIMEOUT_MS, "the joining computer did not connect");
         if (generation !== this.generation) { link.close(); return; }
-        await this.adopt(link, (bridge) => machine.attachRemotePeer(bridge.peer), true);
+        await this.adopt(link, (bridge) => computer.attachRemotePeer(bridge.peer), true);
       } finally { this.cancels.delete(answered.cancel); }
     } catch (error) {
       if (generation === this.generation) console.warn(`[network session] a computer could not join: ${describe(error)}`);
@@ -290,7 +290,7 @@ export class NetworkSessionController {
     const generation = ++this.generation;
     try {
       if (!this.api.validRoomToken(room)) throw new Error("This network link is not valid.");
-      const { machine, server } = this.requirements();
+      const { computer, server } = this.requirements();
       this.set({ phase: "joining", room, name, link: null, error: null, errorDetail: null, roomClosed: false, remoteActivities: null, activityError: null });
       const hosted = await this.api.readRoom(server, room);
       this.set({ name: hosted.name });
@@ -303,7 +303,7 @@ export class NetworkSessionController {
         if (answer === null || generation !== this.generation) { invite.cancel(); return; }
         const link = await withTimeout(invite.acceptAnswer(answer), LINK_CONNECT_TIMEOUT_MS, "the hosting computer did not connect");
         if (generation !== this.generation) { link.close(); return; }
-        await this.adopt(link, (bridge) => machine.joinRemoteNetwork(bridge.peer));
+        await this.adopt(link, (bridge) => computer.joinRemoteNetwork(bridge.peer));
       } finally { this.cancels.delete(invite.cancel); }
       if (generation !== this.generation) return;
       this.joined = true;
@@ -320,10 +320,10 @@ export class NetworkSessionController {
 
   private pollSnapshot(generation: number): void {
     const tick = async () => {
-      const machine = this.machine();
-      if (generation !== this.generation || !machine) return;
+      const computer = this.computer();
+      if (generation !== this.generation || !computer) return;
       try {
-        const snapshot = await machine.remoteNetworkSnapshot();
+        const snapshot = await computer.remoteNetworkSnapshot();
         if (generation !== this.generation) return;
         if (snapshot.state === "offline") {
           // The session ended under this computer. A joiner cannot tell its
@@ -367,7 +367,7 @@ export class NetworkSessionController {
     const server = this.server(), key = this.hostKey, room = this.state.room;
     this.hostKey = null;
     if (server && key && room) await this.api.closeRoom(server, room, key).catch(() => {});
-    await this.machine()?.leaveRemoteNetwork().catch(() => {});
+    await this.computer()?.leaveRemoteNetwork().catch(() => {});
   }
 
   /** Leave the session. A host leaving ends it for every member. */

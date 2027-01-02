@@ -26,7 +26,7 @@ import {
  * - A program the host supplied as bytes has no file in the namespace. The
  *   kernel holds a host handle onto the host's bytes -- never a copy -- and the
  *   link says what Linux says of an executable with no names: ` (deleted)`.
- * - On a machine whose files all come from an image, path calls run in the
+ * - On a computer whose files all come from an image, path calls run in the
  *   program's own Worker, which cannot reach the host's bytes. A call that
  *   needs them goes to the kernel Worker instead of failing.
  * - Opening `/proc/self/fd/N` opens the file descriptor N refers to, not the
@@ -223,7 +223,7 @@ function padded(bytes: Uint8Array, size: number): Uint8Array {
   return out;
 }
 
-/** Run the probe, supplied as bytes, on a machine whose files all come from an image. */
+/** Run the probe, supplied as bytes, on a computer whose files all come from an image. */
 async function runOnImage(argv: string[], directSyscalls: boolean) {
   const files = KandeloImageFs.create(readFileSync(resolveBinary("kandelo_image_module32.wasm")));
   let rootfsImage: Uint8Array;
@@ -286,7 +286,7 @@ describe.skipIf(artifactsMissing)("/proc/self/exe", () => {
     expect(result.stdout, out).toContain(`fork-child exe=${target} magic=wasm`);
   }, 90_000);
 
-  it.each([true, false])("names a host-supplied program on a machine booted from an image, with direct syscalls %s", async directSyscalls => {
+  it.each([true, false])("names a host-supplied program on a computer booted from an image, with direct syscalls %s", async directSyscalls => {
     const { status, stdout, stderr, counts } = await runOnImage(["proc-self-exe", "names"], directSyscalls);
     const size = `size=${readFileSync(programPath).length}`;
     expect({ status, stdout, stderr }).toEqual({

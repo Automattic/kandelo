@@ -1,5 +1,5 @@
 /**
- * The memories of a machine's programs, as far as an engine is needed.
+ * The memories of a computer's programs, as far as an engine is needed.
  *
  * When one may be made, when to wait and when to give up is the kernel's
  * decision (`runtime_core::program_control::memory`). This makes a memory
@@ -64,7 +64,7 @@ export interface ProcessMemoryLease {
   release(surely?: boolean): void | Promise<void>;
 }
 
-/** What the driver of the machine's programs lends to them. */
+/** What the driver of the computer's programs lends to them. */
 export interface ProcessMemoryReporter {
   /** Whether a kernel is left to answer. */
   readonly alive: boolean;
@@ -182,17 +182,17 @@ export class ProcessMemories {
     return true;
   }
 
-  /** The machine is gone. Throws if a memory is still in use. */
+  /** The computer is gone. Throws if a memory is still in use. */
   close(): void {
     if (this.#used.size !== 0) throw new Error(`${this.#used.size} process memories are still in use`);
     this.#closed = true;
-    for (const wanted of this.#wanted.values()) wanted.reject(new Error("The machine is gone"));
+    for (const wanted of this.#wanted.values()) wanted.reject(new Error("The computer is gone"));
     this.#wanted.clear();
   }
 
   #want(pages: number, make: Wanted["make"]): Promise<ProcessMemoryLease> {
     return new Promise((resolve, reject) => {
-      if (this.#closed || !this.#reporter.alive) throw new Error("The machine is gone");
+      if (this.#closed || !this.#reporter.alive) throw new Error("The computer is gone");
       let inUse = 0;
       for (const { memory } of this.#used.values()) inUse += pagesOf(memory);
       const id = this.#reporter.nextId();

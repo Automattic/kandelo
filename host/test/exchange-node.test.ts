@@ -7,7 +7,7 @@
  * and settles the batch; the host's output listener reads the outputs and
  * their leases release them from outbox/.
  *
- * The machine boots from a kernel rootfs image, as every Kandelo machine
+ * The computer boots from a kernel rootfs image, as every Kandelo computer
  * does; the legacy raw host-root mode has no exchange mount (see
  * docs/architecture.md). Skips if the program is not built.
  */
@@ -196,7 +196,7 @@ describe("Kandelo exchange (Node host)", () => {
     }
   }, 60_000);
 
-  it("refuses a malformed offer without harming the machine", async () => {
+  it("refuses a malformed offer without harming the computer", async () => {
     const host = new NodeComputer({}, { exchange: { activation: "off" } });
     try {
       await host.start({ from: await imageWithAgent() });

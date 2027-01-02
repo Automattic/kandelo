@@ -122,7 +122,7 @@ function bytes(path: string): Uint8Array {
 }
 
 /**
- * THE ROOT FILESYSTEM AS AN IMAGE, which is how a Kandelo machine boots.
+ * THE ROOT FILESYSTEM AS AN IMAGE, which is how a Kandelo computer boots.
  *
  * The kernel is the sole `/` authority, so this builds an image with
  * `KandeloImageFs` and boots a kernel from it: sudo policy is exercised where

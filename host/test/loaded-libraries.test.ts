@@ -19,7 +19,7 @@ import {
 } from "../src/program/library-image";
 import { SharedLibraries } from "../src/kernel/shared-libraries";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
-import { SharedLibraryMachine } from "./support/shared-library-machine";
+import { SharedLibraryComputer } from "./support/shared-library-computer";
 import { readLibraryFile } from "./support/wasm-reader";
 
 const root = join(__dirname, "../..");
@@ -28,55 +28,55 @@ const PASSED = { exitCode: 0, stderr: "", stdout: "program=1 thread=1 child=1 pa
 
 describe.skipIf(!ready)("libraries opened by several programs", () => {
   const out = makeHostScratchTempRoot("loaded-libraries-");
-  let machine: SharedLibraryMachine;
+  let computer: SharedLibraryComputer;
   const files = {
     "/bin/opener": join(out, "opener.wasm"),
     "/usr/lib/libcounter.so": join(out, "libcounter.so"),
     "/usr/lib/libuser.so": join(out, "libuser.so"),
   };
   /** Both libraries were checked and new programs receive them. */
-  const shared = () => vi.waitFor(async () => expect((await machine.libraries()).live).toBe(2), 10_000);
+  const shared = () => vi.waitFor(async () => expect((await computer.libraries()).live).toBe(2), 10_000);
 
   beforeAll(() => {
     execFileSync("bash", [join(__dirname, "fixtures/loaded-libraries/build.sh"), out], { cwd: root, stdio: "pipe" });
   }, 300_000);
-  afterEach(() => machine.destroy());
+  afterEach(() => computer.destroy());
 
   it("compiles each library once", { timeout: 60_000 }, async () => {
-    machine = await SharedLibraryMachine.boot(files);
-    expect(await machine.run("/bin/opener")).toEqual(PASSED);
+    computer = await SharedLibraryComputer.boot(files);
+    expect(await computer.run("/bin/opener")).toEqual(PASSED);
     await shared();
-    for (let run = 0; run < 3; run++) expect(await machine.run("/bin/opener")).toEqual(PASSED);
-    expect(await machine.libraries()).toEqual({ compiles: 2, live: 2 });
-    expect(machine.diagnostics).toEqual([]);
+    for (let run = 0; run < 3; run++) expect(await computer.run("/bin/opener")).toEqual(PASSED);
+    expect(await computer.libraries()).toEqual({ compiles: 2, live: 2 });
+    expect(computer.diagnostics).toEqual([]);
   });
 
   it("gives them to a thread that started before the program opened them", { timeout: 60_000 }, async () => {
-    machine = await SharedLibraryMachine.boot(files);
+    computer = await SharedLibraryComputer.boot(files);
     for (let run = 0; run < 2; run++) {
-      expect(await machine.run("/bin/opener", ["opener", "early"])).toEqual(PASSED);
+      expect(await computer.run("/bin/opener", ["opener", "early"])).toEqual(PASSED);
       await shared();
     }
-    expect(machine.diagnostics).toEqual([]);
+    expect(computer.diagnostics).toEqual([]);
   });
 
   it("compiles a replaced library again", { timeout: 60_000 }, async () => {
-    machine = await SharedLibraryMachine.boot(files);
-    expect(await machine.run("/bin/opener")).toEqual(PASSED);
+    computer = await SharedLibraryComputer.boot(files);
+    expect(await computer.run("/bin/opener")).toEqual(PASSED);
     await shared();
-    await machine.host.writeFileToVfs(
+    await computer.host.writeFileToVfs(
       "/usr/lib/libcounter.so", new Uint8Array(readFileSync(join(out, "libcounter.so"))), 0o755);
-    expect(await machine.run("/bin/opener")).toEqual(PASSED);
-    expect((await machine.libraries()).compiles).toBe(3);
+    expect(await computer.run("/bin/opener")).toEqual(PASSED);
+    expect((await computer.libraries()).compiles).toBe(3);
   });
 
   it("does not share a file that only its owner may read", { timeout: 60_000 }, async () => {
-    machine = await SharedLibraryMachine.boot(files);
+    computer = await SharedLibraryComputer.boot(files);
     for (const name of ["libcounter.so", "libuser.so"]) {
-      await machine.host.writeFileToVfs(`/usr/lib/${name}`, new Uint8Array(readFileSync(join(out, name))), 0o700);
+      await computer.host.writeFileToVfs(`/usr/lib/${name}`, new Uint8Array(readFileSync(join(out, name))), 0o700);
     }
-    for (let run = 0; run < 2; run++) expect(await machine.run("/bin/opener")).toEqual(PASSED);
-    expect(await machine.libraries()).toEqual({ compiles: 0, live: 0 });
+    for (let run = 0; run < 2; run++) expect(await computer.run("/bin/opener")).toEqual(PASSED);
+    expect(await computer.libraries()).toEqual({ compiles: 0, live: 0 });
   });
 
   it("leaves no copy behind when a library gets retirement checks", async () => {

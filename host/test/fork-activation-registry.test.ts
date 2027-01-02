@@ -1,4 +1,4 @@
-import { ForkCoreMachine } from "./support/fork-core-fixture";
+import { ForkCoreComputer } from "./support/fork-core-fixture";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -82,7 +82,7 @@ function registration(
   };
 }
 
-const machine = new ForkCoreMachine();
+const computer = new ForkCoreComputer();
 const MODULE = { prefix: 8 };
 
 /** A thread of a program whose memory grows with each mapping. */
@@ -91,7 +91,7 @@ function registry(memory: WebAssembly.Memory, label: string): ForkActivationRegi
     allocate: (bytes: number) => memory.grow(bytes / PAGE_SIZE) * PAGE_SIZE,
     deallocate: () => {},
   };
-  return new ForkActivationRegistry(label, machine.thread(memory, label, { mappings }));
+  return new ForkActivationRegistry(label, computer.thread(memory, label, { mappings }));
 }
 
 /** The changed pages of a table, as a module's own code asks for them. */
@@ -165,7 +165,7 @@ describe("ForkActivationRegistry", () => {
       maximum: 4_096,
     });
     const owner = registry(memory, "host table mutation");
-    const attached = machine.attached;
+    const attached = computer.attached;
     const first = registration(0, []);
     const second = registration(1, []);
     owner.registerActivation({
@@ -181,7 +181,7 @@ describe("ForkActivationRegistry", () => {
       } as unknown as WebAssembly.Instance,
     }, MODULE);
     // A thread that only loads libraries keeps nothing in the kernel.
-    expect(machine.attached).toBe(attached);
+    expect(computer.attached).toBe(attached);
     expect(owner.forkCore(0).savesTable(0, 3)).toBe(true);
     expect(owner.forkCore(1).savesTable(1, 9)).toBe(false);
 

@@ -4,7 +4,7 @@ import { zipSync } from "fflate";
 import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
 import { resolveBinary } from "../../../host/src/shared/binary-resolver";
-import { gotoMachineOrSkip } from "./support/kandelo-machine";
+import { gotoComputerOrSkip } from "./support/kandelo-computer";
 import { dosVgaExecutable } from "./support/dos-program";
 import { quitDosAndCheck } from "./support/dos-exit";
 import { runTerminalCommand } from "./support/terminal-command";
@@ -14,7 +14,7 @@ const terminal = (page: Page) => page.locator(".kshell-terminal-slot:not([hidden
 const batchStatus = (page: Page) => page.getByTestId("exchange-batch-status").last().textContent();
 
 async function boot(page: Page) {
-  await gotoMachineOrSkip(page, "shell");
+  await gotoComputerOrSkip(page, "shell");
   await expect(terminal(page)).toContainText(/maker@[^:\s]+:[^\r\n]*\$ ?/, { timeout: 180_000 });
 }
 
@@ -103,7 +103,7 @@ test("unknown ZIPs stay ordinary downloads and unsafe members are refused @slow"
 });
 
 // ScummVM links the kgpu driver, which serves only the GPU's memory group
-// (Rust GPU slice 7 Task 9). Every computer is a kgpu display machine (the
+// (Rust GPU slice 7 Task 9). Every computer has a kgpu display (the
 // Rust GPU switch), so a SCUMM game dropped on the shell computer asks for
 // a KMS terminal, which starts it grouped, and the game presents frames.
 test("a SCUMM game dropped on the shell computer starts grouped and presents @slow", async ({ page, request }) => {
@@ -136,7 +136,7 @@ test("a game ZIP dropped on the ScummVM computer runs grouped on its kgpu displa
   expect(response.ok()).toBe(true);
   const archive = await response.body();
   expect(createHash("sha256").update(archive).digest("hex")).toBe("ada412228a149394489b28c6c7f9ebab0722b52e04732fd0aa22949673cfa3a0");
-  await gotoMachineOrSkip(page, "scummvm");
+  await gotoComputerOrSkip(page, "scummvm");
   const surface = page.locator(".kmodeset-surface").first();
   await expect.poll(() => surface.getAttribute("data-kms-present-count").then(Number),
     { timeout: 240_000 }).toBeGreaterThan(0);

@@ -1,4 +1,4 @@
-/* Runs during the build and writes a header describing the machine it runs on. */
+/* Runs during the build and writes a header describing the computer it runs on. */
 #include <stdio.h>
 
 int main(void) {

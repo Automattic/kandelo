@@ -288,14 +288,14 @@ mod tests {
     const PAGES: u32 = 2048;
     const PAGE: usize = 65536;
 
-    /// A machine with one group, and a process that may join it.
-    struct Machine {
+    /// A computer with one group, and a process that may join it.
+    struct Computer {
         f: Fixture,
         host: Host,
         group: MemoryGroupId,
     }
 
-    impl Machine {
+    impl Computer {
         fn new() -> Self {
             let mut f = Fixture::new();
             f.table.memory_groups().configure(PAGES, 1).unwrap();
@@ -308,12 +308,12 @@ mod tests {
 
         /// One whose process runs a program in the group.
         fn running() -> Self {
-            let mut machine = Self::new();
-            let pid = machine.f.pid;
-            machine.f.table.get_mut(pid).unwrap().grouped_artifact = Some(Artifact::read(&grouped(3)).unwrap());
-            assert_eq!(machine.reserve(0).unwrap().generation, 0);
-            machine.open().unwrap();
-            machine
+            let mut computer = Self::new();
+            let pid = computer.f.pid;
+            computer.f.table.get_mut(pid).unwrap().grouped_artifact = Some(Artifact::read(&grouped(3)).unwrap());
+            assert_eq!(computer.reserve(0).unwrap().generation, 0);
+            computer.open().unwrap();
+            computer
         }
 
         fn reserve(&mut self, target: u32) -> Result<Place, Errno> {
@@ -355,7 +355,7 @@ mod tests {
 
     #[test]
     fn a_program_replaces_another_one_in_its_group() {
-        let mut m = Machine::running();
+        let mut m = Computer::running();
         let (pid, one) = (m.f.pid, m.pages());
         for _ in 0..3 {
             m.f.target(&grouped(3));
@@ -403,7 +403,7 @@ mod tests {
 
     #[test]
     fn a_place_that_is_not_needed_goes_back() {
-        let mut m = Machine::running();
+        let mut m = Computer::running();
         let (counts, pages) = (m.counts(), m.pages());
         let target = m.f.target(&grouped(3));
         for _ in 0..2 {
@@ -421,7 +421,7 @@ mod tests {
 
     #[test]
     fn a_full_group_waits_for_programs_that_have_ended() {
-        let mut m = Machine::running();
+        let mut m = Computer::running();
         for generation in 1..4 {
             let target = m.f.target(&grouped(3));
             assert_eq!(m.reserve(target).unwrap().generation, generation);
@@ -450,7 +450,7 @@ mod tests {
 
     #[test]
     fn a_commit_needs_a_place_for_just_that_program() {
-        let mut m = Machine::running();
+        let mut m = Computer::running();
         let (target, other) = (m.f.target(&grouped(3)), m.f.target(&grouped(3)));
         let generation = m.reserve(other).unwrap().generation;
         assert_eq!(m.commit(target), Err(Errno::EBUSY));
@@ -463,7 +463,7 @@ mod tests {
 
     #[test]
     fn a_program_from_outside_joins_the_group_and_one_without_a_build_leaves_it() {
-        let mut m = Machine::new();
+        let mut m = Computer::new();
         let pid = m.f.pid;
         let target = m.f.target(&grouped(3));
         m.reserve(target).unwrap();
@@ -487,7 +487,7 @@ mod tests {
 
     #[test]
     fn a_place_outlives_its_process() {
-        let mut m = Machine::running();
+        let mut m = Computer::running();
         let (pid, group) = (m.f.pid, m.group);
         let tid = m.f.table.create_thread(pid, pid, 0x8000, 0, 0).unwrap();
         let thread = m.f.table.memory_group_task(pid, tid).unwrap().unwrap();
@@ -513,7 +513,7 @@ mod tests {
     fn stopping_clears_the_run_word_of_every_worker() {
         use crate::process::HostIO;
         use wasm_posix_shared::program_extensions::memory_group_v3::REPLICA_RUN;
-        let mut m = Machine::running();
+        let mut m = Computer::running();
         let pid = m.f.pid;
         let main = m.f.table.memory_group_task(pid, pid).unwrap().unwrap();
         let main = m.f.table.memory_groups().storage_descriptor(main).unwrap();
@@ -523,7 +523,7 @@ mod tests {
         groups.prepare_storage_thread(thread, &mut m.host).unwrap();
         groups.start(thread).unwrap();
         let thread = groups.publish_storage(thread).unwrap();
-        let run = |m: &Machine, replica: &ReplicaDescriptor| {
+        let run = |m: &Computer, replica: &ReplicaDescriptor| {
             m.host.group_memory_atomic_load(main.resource, replica.replica + REPLICA_RUN).unwrap()
         };
         assert_eq!((run(&m, &main), run(&m, &thread)), (1, 1));
@@ -538,7 +538,7 @@ mod tests {
     fn a_group_that_is_busy_asks_to_be_asked_again() {
         use crate::process::HostIO;
         use wasm_posix_shared::program_extensions::memory_group_v3::{CONTROL, WAIT_HEADER};
-        let mut m = Machine::running();
+        let mut m = Computer::running();
         let (pid, counts) = (m.f.pid, m.counts());
         let resource = m.f.table.memory_groups().storage_resource(m.group).unwrap();
         let target = m.f.target(&grouped(3));
@@ -556,7 +556,7 @@ mod tests {
 
     #[test]
     fn pages_that_a_worker_may_still_use_are_never_used_again() {
-        let mut m = Machine::running();
+        let mut m = Computer::running();
         let (counts, pages) = (m.counts(), m.pages());
         m.exit();
         assert_eq!(m.release(0, Gone::Perhaps), Ok(false));
@@ -566,7 +566,7 @@ mod tests {
 
     #[test]
     fn a_group_without_room_refuses_and_keeps_nothing() {
-        let mut m = Machine::running();
+        let mut m = Computer::running();
         let pid = m.f.pid;
         let target = m.f.target(&grouped(3));
         // Metadata of the kernel itself.
@@ -602,7 +602,7 @@ mod tests {
 
     #[test]
     fn a_thread_that_execs_becomes_the_main_thread_of_the_new_program() {
-        let mut m = Machine::running();
+        let mut m = Computer::running();
         let pid = m.f.pid;
         let tid = m.f.table.create_thread(pid, pid, 0x8000, 0, 0).unwrap();
         let thread = m.f.table.memory_group_task(pid, tid).unwrap().unwrap();

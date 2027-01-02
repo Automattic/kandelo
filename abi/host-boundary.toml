@@ -42,12 +42,12 @@ host_monotonic_ns = { signature = "() -> (f64)", why = "Reads the monotonic cloc
 host_getrandom = { signature = "(i32,i32) -> (i32)", why = "Fills a buffer with secure random bytes." }
 
 [[group]]
-name = "The machine's memory and load"
-needs = "Only the platform knows what the machine under Kandelo has and does."
+name = "The computer's memory and load"
+needs = "Only the platform knows what the host system has and does."
 without = "Fails with ENOSYS. The kernel then reports the memory that programs may have together, and works out the load from their CPU time."
 
 [group.imports]
-host_machine_usage = { signature = "(i32) -> (i32)", why = "Writes total and free memory and three load averages." }
+host_computer_usage = { signature = "(i32) -> (i32)", why = "Writes total and free memory and three load averages." }
 
 [[group]]
 name = "Later work"
@@ -107,7 +107,7 @@ host_group_memory_wait = { signature = "(i64,i32,i32,i32,i64) -> (i32)", why = "
 
 [[group]]
 name = "Open files and the console"
-needs = "The bytes are the platform's: a file of the computer in a mounted directory, a program that the host started, or the output of the host itself."
+needs = "The bytes are the platform's: a file of the host system in a mounted directory, a program that the host started, or the output of the host itself."
 without = "Fails with EBADF for a handle that it did not give out."
 
 [group.imports]
@@ -116,7 +116,7 @@ host_read = { signature = "(i64,i32,i32) -> (i32)", why = "Reads the host's inpu
 host_write = { signature = "(i64,i32,i32) -> (i32)", why = "Writes the host's standard output or error." }
 host_pread = { signature = "(i64,i32,i32,i32,i32) -> (i32)", why = "Reads a file at a position." }
 host_pwrite = { signature = "(i64,i32,i32,i32,i32) -> (i32)", why = "Writes a file at a position." }
-host_append = { signature = "(i64,i32,i32) -> (i32)", why = "Writes at the end of a file, which other programs of the computer can move." }
+host_append = { signature = "(i64,i32,i32) -> (i32)", why = "Writes at the end of a file, which programs outside Kandelo can move." }
 host_fstat = { signature = "(i64,i32) -> (i32)", why = "Describes an open file." }
 host_ftruncate = { signature = "(i64,i64) -> (i32)", why = "Changes a file's length." }
 host_fsync = { signature = "(i64) -> (i32)", why = "Makes a file durable." }
@@ -124,8 +124,8 @@ host_fchmod = { signature = "(i64,i32) -> (i32)", why = "Changes the mode of an 
 host_close = { signature = "(i64) -> (i32)", why = "Closes a handle." }
 
 [[group]]
-name = "Directories of the computer"
-needs = "Only the platform can look up names in a directory of the computer. It gets one name and an open directory at a time: paths, `..` and symbolic links are the kernel's."
+name = "Directories of the host system"
+needs = "Only the platform can look up names in a directory of the host system. It gets one name and an open directory at a time: paths, `..` and symbolic links are the kernel's."
 without = "Mounts no directory, as in a browser, and the kernel calls none of these."
 
 [group.imports]
@@ -146,7 +146,7 @@ host_fpathconf = { signature = "(i64,i32,i32) -> (i32)", why = "Says what limits
 
 [[group]]
 name = "The image and files it only names"
-needs = "The image that a machine starts from, and files that it names by address, are wherever the host keeps them: on a disk, on the network or in a cache."
+needs = "The image that a computer starts from, and files that it names by address, are wherever the host keeps them: on a disk, on the network or in a cache."
 without = "Fails with ENOSYS, or ENOTSUP for an address that cannot be shared. Programs get an error when they read such a file."
 
 [group.imports]
@@ -190,7 +190,7 @@ host_disk_done = { signature = "(i32,i32,i32,i32,i32) -> ()", why = "Reports tha
 [[group]]
 name = "Connections to the outside"
 needs = "Only the platform can reach a network. The kernel has the sockets, their data and their state."
-without = "Connecting fails with ECONNREFUSED, a name is not found (ENOENT), and a port is open only within the machine."
+without = "Connecting fails with ECONNREFUSED, a name is not found (ENOENT), and a port is open only within the computer."
 
 [group.imports]
 host_net_connect = { signature = "(i32,i32,i32,i32,i32,i32,i32) -> (i32)", why = "Begins a connection." }
@@ -201,13 +201,13 @@ host_net_recv = { signature = "(i32,i32,i32) -> (i32)", why = "Takes what has ar
 host_net_shutdown = { signature = "(i32,i32) -> (i32)", why = "Ends one direction." }
 host_net_close = { signature = "(i32,i32) -> (i32)", why = "Ends a connection." }
 host_net_local_endpoint = { signature = "(i32) -> (i64)", why = "Says which address and port the platform gave it." }
-host_net_port = { signature = "(i32,i32,i32,i32) -> ()", why = "Opens or closes a port on the computer." }
+host_net_port = { signature = "(i32,i32,i32,i32) -> ()", why = "Opens or closes a port on the host system." }
 host_getaddrinfo = { signature = "(i32,i32,i32,i32) -> (i32)", why = "Looks up a name." }
 
 [[group]]
 name = "Datagrams to the outside"
-needs = "Only the platform or the network that the machine belongs to can carry them."
-without = "The host says at the start that it takes no datagrams, and the kernel calls none of these. Sending beyond the machine fails."
+needs = "Only the platform or the network that the computer belongs to can carry them."
+without = "The host says at the start that it takes no datagrams, and the kernel calls none of these. Sending beyond the computer fails."
 
 [group.imports]
 host_udp_bind = { signature = "(i32,i32) -> (i32)", why = "Tells it of a socket that can send and hear." }
@@ -215,9 +215,9 @@ host_udp_unbind = { signature = "(i32) -> (i32)", why = "The socket is gone." }
 host_udp_send = { signature = "(i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)", why = "Sends a datagram." }
 
 [[group]]
-name = "Links to other machines"
+name = "Links to other computers"
 needs = "A link is a WebRTC channel, a `MessagePort` or a socket, which only the host can open. What goes over it is the kernel's."
-without = "Offers no link, so the machine is in no session and the kernel calls neither."
+without = "Offers no link, so the computer is in no session and the kernel calls neither."
 
 [group.imports]
 host_link_send = { signature = "(i32,i32,i32,i32) -> (i32)", why = "Sends a frame, or says that the link is full." }

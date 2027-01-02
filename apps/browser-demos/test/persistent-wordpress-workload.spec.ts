@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type Page, type TestInfo } from "../playwright-test";
 import { tryResolveBinary } from "../../../host/src/shared/binary-resolver";
-import { gotoInPreview, machineAppPrefix, machineUrl, previewFrame } from "./support/kandelo-machine";
+import { gotoInPreview, computerAppPrefix, computerUrl, previewFrame } from "./support/kandelo-computer";
 import { runTerminalCommand } from "./support/terminal-command";
 import { persistentFailureInventory, planPersistentFailureCapture } from "./support/persistent-failure-inventory";
 import { capturePersistentServiceLogs } from "./support/persistent-service-diagnostics";
@@ -13,7 +13,7 @@ import { startPersistentImageSource, type PersistentImageSource } from "./suppor
 import { loginToWordPress, wordPressRestNonce } from "./support/wordpress-login";
 import { parseFilesystemMemory, validateFilesystemMemoryBounds } from "../../../host/test/fixtures/filesystem-memory";
 
-const machineTitle = "WordPress MariaDB";
+const computerTitle = "WordPress MariaDB";
 const workloadRoot = "/home/projects/persistence-workload";
 const blobBytes = 8 * 1024 * 1024;
 const hash = createHash("sha256");
@@ -97,7 +97,7 @@ async function upload(page: Page, prefix: string, nonce: string, name: string, c
     if (!response.ok) throw new Error(`WordPress upload: ${response.status} ${text.slice(0, 500)}`);
     const media = JSON.parse(text) as { id: number; source_url: string };
     const sourcePath = new URL(media.source_url).pathname;
-    if (!sourcePath.startsWith(prefix)) throw new Error(`upload escaped machine prefix: ${sourcePath}`);
+    if (!sourcePath.startsWith(prefix)) throw new Error(`upload escaped computer prefix: ${sourcePath}`);
     return { id: media.id, path: sourcePath.slice(prefix.length), bytes };
   }, { prefix, nonce, name, color });
 }
@@ -147,7 +147,7 @@ printf 'WORDPRESS_WORKLOAD_VERIFIED\n'`, "WORDPRESS_WORKLOAD_VERIFIED");
 }
 
 test("MariaDB updates, media deletion and 32 MiB guest files survive source-free reload", async ({ playwright, browserName }, testInfo) => {
-  test.skip(process.env.KANDELO_TEST_MACHINE_URLS === undefined && !tryResolveBinary("programs/wasm32/lamp.kandelo-disk"),
+  test.skip(process.env.KANDELO_TEST_COMPUTER_URLS === undefined && !tryResolveBinary("programs/wasm32/lamp.kandelo-disk"),
     "ABI-matched WordPress MariaDB product is required");
   test.setTimeout(600_000);
   const projectUse = testInfo.project.use as {
@@ -189,11 +189,11 @@ test("MariaDB updates, media deletion and 32 MiB guest files survive source-free
       page.on("pageerror", error => {
         if (diagnostics.length < 200) diagnostics.push(`pageerror: ${error.stack ?? error.message}`);
       });
-      const targetUrl = new URL(await machineUrl(page, "wordpress-mariadb", { search: {
+      const targetUrl = new URL(await computerUrl(page, "wordpress-mariadb", { search: {
         experimentalPersistence: `wordpress-workload-${crypto.randomUUID()}`,
       } }), projectUse.baseURL);
       const originalImage = targetUrl.searchParams.get("vfs");
-      if (!originalImage) throw new Error("WordPress machine URL has no image");
+      if (!originalImage) throw new Error("WordPress computer URL has no image");
       // Serve the app and its image from a test-owned origin, so the
       // recovery passes can refuse the image where every engine's request
       // reaches it. Playwright routing cannot do that: the service worker's
@@ -209,9 +209,9 @@ test("MariaDB updates, media deletion and 32 MiB guest files survive source-free
       const target = targetOnSource.href;
       await testInfo.attach("persistent-computer-url", { body: target, contentType: "text/plain" });
       await page.goto(target, { waitUntil: "domcontentloaded" });
-      const frame = previewFrame(page, machineTitle);
+      const frame = previewFrame(page, computerTitle);
       await expect(frame.locator("body")).toContainText(/WordPress on Kandelo|Hello world/i, { timeout: 240_000 });
-      const prefix = await machineAppPrefix(page, machineTitle);
+      const prefix = await computerAppPrefix(page, computerTitle);
       await loginToWordPress(frame, prefix);
       await gotoInPreview(frame, prefix, "wp-admin/post-new.php");
       await expect(frame.locator("body.wp-admin")).toBeVisible({ timeout: 180_000 });
@@ -260,7 +260,7 @@ printf 'WORDPRESS_WORKLOAD_CREATED\n'`, "WORDPRESS_WORKLOAD_CREATED");
       await observeMemory();
       const verifyApplication = async () => {
         await page.getByRole("button", { name: "Web", exact: true }).click();
-        const currentPrefix = await machineAppPrefix(page, machineTitle);
+        const currentPrefix = await computerAppPrefix(page, computerTitle);
         const savedPost = await requestJson(page, currentPrefix, `posts/${post.id}`);
         expect(savedPost.title.rendered).toBe(title);
         expect(savedPost.content.rendered).toContain("Database update survived");
@@ -283,7 +283,7 @@ printf 'WORDPRESS_WORKLOAD_CREATED\n'`, "WORDPRESS_WORKLOAD_CREATED");
         const started = Date.now();
         enterPhase(`source-blocked reload ${pass}/${recoveryPasses}`);
         await page.reload({ waitUntil: "domcontentloaded" });
-        await expect(previewFrame(page, machineTitle).locator("body")).toContainText(/WordPress on Kandelo|Hello world/i, { timeout: 240_000 });
+        await expect(previewFrame(page, computerTitle).locator("body")).toContainText(/WordPress on Kandelo|Hello world/i, { timeout: 240_000 });
         const applicationReadyMs = Date.now() - started;
         enterPhase(`source-blocked WordPress verification ${pass}/${recoveryPasses}`);
         await verifyApplication();

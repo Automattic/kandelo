@@ -1,18 +1,18 @@
 // The raylib computer: raylib-gallery and an upstream example, both
 // OpenGL ES 3.0 programs on the Rust GL driver, presenting through the
-// GPU worker on a kgpu display machine. The gallery takes keyboard input,
+// GPU worker on a kgpu display computer. The gallery takes keyboard input,
 // runs the selected example as its own process, and returns when the
 // example exits on Escape.
 //
 // What proves OpenGL ES 3.0 here: raylib logs the context's own GL_VERSION
-// at InitWindow (rlgl's device information), and the machine's terminal
+// at InitWindow (rlgl's device information), and the computer's terminal
 // shows that output. An OpenGL ES 2.0 context reports "OpenGL ES 2.0
 // kandelo-gl" and fails the check.
 import { kmsSurface, sinkCanvas } from "./support/kms-geometry";
 import { setInternalsOpen } from "./support/dock";
 import { expect, type Locator, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
-import { gotoMachine } from "./support/kandelo-machine";
+import { gotoComputer } from "./support/kandelo-computer";
 import { terminalHistoryMatching } from "./support/terminal-history";
 
 // Each raylib window logs these in order: InitWindow's first line, then
@@ -38,7 +38,7 @@ const showGraphics = (page: Page) => showView(page, "Graphics");
 /** Lines that must appear in this order, with anything between them. */
 const sequence = (...lines: RegExp[]) => new RegExp(lines.map(line => line.source).join("[\\s\\S]*"));
 
-/** The machine's terminal history, scrollback included, read until the
+/** The computer's terminal history, scrollback included, read until the
  * pattern matches or to its top: an example prints enough to scroll
  * earlier lines out of the visible rows. Reading pages through the
  * terminal's keyboard focuses it, so the display takes the keyboard back
@@ -94,7 +94,7 @@ test("raylib gallery runs an example on OpenGL ES 3.0 and returns", async ({ pag
       errors.push(message.text());
     }
   });
-  await gotoMachine(page, "raylib");
+  await gotoComputer(page, "raylib");
   await showGraphics(page);
 
   // The gallery presents on the kgpu presenter.

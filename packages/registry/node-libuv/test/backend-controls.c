@@ -469,9 +469,9 @@ int main(int argc, char** argv) {
     CHECK(uv_resident_set_memory(&resident) == 0);
     CHECK(resident == (size_t) kib * 1024);
   }
-  struct sysinfo machine;
-  CHECK(sysinfo(&machine) == 0 && machine.totalram > 0);
-  CHECK(uv_get_total_memory() == (uint64_t) machine.totalram * machine.mem_unit);
+  struct sysinfo computer;
+  CHECK(sysinfo(&computer) == 0 && computer.totalram > 0);
+  CHECK(uv_get_total_memory() == (uint64_t) computer.totalram * computer.mem_unit);
   CHECK(uv_get_free_memory() > 0 && uv_get_free_memory() <= uv_get_total_memory());
   CHECK(uv_get_available_memory() > 0 && uv_get_available_memory() <= uv_get_total_memory());
   uv_rusage_t usage;

@@ -1,5 +1,5 @@
-/** The kernel's imports for the network outside of the machine: connections,
- * datagrams, names, and links to other machines. */
+/** The kernel's imports for the network outside of the computer: connections,
+ * datagrams, names, and links to other computers. */
 import { ERRNO } from "../generated/abi";
 import { negErrno } from "../program/host-file-records";
 import type { KernelCallbacks } from "./instance";

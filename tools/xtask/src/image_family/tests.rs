@@ -30,13 +30,13 @@ fn image_family_supervises_a_syslog_daemon_without_letting_it_block_boot() {
     assert!(service.contains(" -F"));
     assert!(service.contains("restart = true\n"));
 
-    // waits-for, not depends-on: a machine whose logging failed should still
+    // waits-for, not depends-on: a computer whose logging failed should still
     // serve its pages.
     assert_eq!(
-        artifact(&artifacts, "machine"),
+        artifact(&artifacts, "computer"),
         "type = internal\nrestart = false\nwaits-for = syslogd\n"
     );
-    // Each activity waits for it too, not just `machine`.
+    // Each activity waits for it too, not just `computer`.
     assert_eq!(
         artifact(&artifacts, "web-php"),
         "type = internal\nwaits-for = syslogd\n"
@@ -71,7 +71,7 @@ fn image_family_separates_current_service_state_from_boot_enablement() {
     assert!(
         files
             .init
-            .contains("/sbin/dinit --container -p /run/kandelo-services/dinitctl machine")
+            .contains("/sbin/dinit --container -p /run/kandelo-services/dinitctl computer")
     );
     for expected in [
         "control stop --ignore-unstarted",
@@ -127,10 +127,10 @@ fn image_family_reports_supervisor_transitions_failure_and_unloaded_activities()
         .and_then(|rest| rest.split("\n    }'").next())
         .expect("the list parser");
     let program = format!("{parser}\n    }}");
-    let awk = |machine: bool, snapshot: &str| {
+    let awk = |computer: bool, snapshot: &str| {
         let mut command = Command::new("awk");
-        if machine {
-            command.args(["-v", "machine=1"]);
+        if computer {
+            command.args(["-v", "computer=1"]);
         }
         let mut child = command
             .args(["-v", "targets=web-php", "-v", "enabled=web-php", &program])
@@ -160,7 +160,7 @@ fn image_family_reports_supervisor_transitions_failure_and_unloaded_activities()
         ("[   >>{ }] web-php", "stopping"),
         ("[     {-}] web-php", "stopped"),
         ("[     {X}] web-php", "failed"),
-        ("[[+]     ] machine", "not-loaded"),
+        ("[[+]     ] computer", "not-loaded"),
     ] {
         let human = awk(false, snapshot);
         let row = human.lines().nth(1).unwrap_or_default();
@@ -214,7 +214,7 @@ fn image_family_requires_a_rendered_service_for_each_activity() {
     assert_eq!(error, "Missing service configuration for web-php");
     let colliding = vec![
         ("web-php".to_owned(), String::new()),
-        ("machine".to_owned(), String::new()),
+        ("computer".to_owned(), String::new()),
     ];
     assert!(family_artifacts(colliding, &web_php(), "").is_err());
 }

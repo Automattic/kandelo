@@ -1,6 +1,6 @@
 import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
-import { gotoMachine } from "./support/kandelo-machine";
+import { gotoComputer } from "./support/kandelo-computer";
 import { runTerminalCommand } from "./support/terminal-command";
 test.use({ actionTimeout: 30_000 });
 const running = async (p: Page) => {
@@ -40,7 +40,7 @@ test.beforeEach(async ({ context, browserName, page }) => {
   test.skip(browserName !== "chromium", "the local WebRTC fixture needs Chromium loopback candidates");
   await context.grantPermissions(["microphone"]);
 });
-// Each machine comes from an image family, which owns its website offer.
+// Each computer comes from an image family, which owns its website offer.
 for (const [profile, pkg, title, marker, joinTitle = "website"] of [
   ["nginx", "web-stack-vfs", "nginx website", "nginx"],
   ["nginx-php", "web-stack-vfs", "nginx and PHP website", "Database schema"],
@@ -51,7 +51,7 @@ for (const [profile, pkg, title, marker, joinTitle = "website"] of [
 ]) {
   test(`${title} invites a separate client without starting another service`, async ({ page, browser }) => {
     test.setTimeout(480_000);
-    await gotoMachine(page, profile);
+    await gotoComputer(page, profile);
     const link = await share(page, pkg);
     const context = await browser.newContext({ permissions: ["microphone"] });
     const guest = await context.newPage();
@@ -91,7 +91,7 @@ for (const [profile, pkg, title, marker, joinTitle = "website"] of [
 }
 test("Redis voting board shares real Redis data with a separate web client", async ({ page, browser }) => {
   test.setTimeout(480_000);
-  await gotoMachine(page, "redis");
+  await gotoComputer(page, "redis");
   await running(page);
   const hostBoard = page.frameLocator("iframe.kweb-frame");
   // The kernel is running while the website still resolves PHP and starts FPM.
@@ -182,7 +182,7 @@ test("Redis voting board shares real Redis data with a separate web client", asy
 
 test("WordPress MySQL connection opens a real interactive client on the website database", async ({ page, browser }) => {
   test.setTimeout(480_000);
-  await gotoMachine(page, "wordpress-mariadb");
+  await gotoComputer(page, "wordpress-mariadb");
   const link = await share(page, "wordpress-family-vfs", "database");
   const context = await browser.newContext({ permissions: ["microphone"] });
   const guest = await context.newPage();

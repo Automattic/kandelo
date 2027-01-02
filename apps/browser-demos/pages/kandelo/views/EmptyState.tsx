@@ -1,5 +1,5 @@
 // First-run / empty state. Rendered when host.getStatus() === 'idle' and
-// view === 'machine'.
+// view === 'computer'.
 //
 // Three doors: pick a preset, paste a Kandelo URL, upload a VFS image.
 // Featured presets row pulls from the same host.galleryQuery('presets')

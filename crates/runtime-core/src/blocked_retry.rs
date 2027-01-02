@@ -161,7 +161,7 @@ pub fn result_needs_target(syscall: u32, errno: u32) -> bool {
             && (errno == Errno::EINPROGRESS as u32 || errno == Errno::EALREADY as u32))
 }
 
-/// Exact process-local OFD slot plus its non-reusable machine identity.
+/// Exact process-local OFD slot plus its non-reusable computer identity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct StableOfdTarget {
     pub original_fd: i32,
@@ -729,7 +729,7 @@ impl BlockingRetryState {
         }
         // insert_prepared rejects a second binding for the same TID. Returning
         // the one owned value directly keeps thread-exit cleanup allocation
-        // free even when the machine is already out of memory.
+        // free even when the computer is already out of memory.
         self.bindings
             .iter()
             .position(|binding| binding.tid == tid)

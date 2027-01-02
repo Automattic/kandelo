@@ -192,9 +192,9 @@ test("BrowserComputer session supervises one real login lifecycle per logical PT
       });
       const spawns: Array<{ path: string; argv: string[]; pid: number }> = [];
       const terminalTexts = new Map<string, () => string>();
-      const machine = internals(kernel);
-      const originalSpawnFromVfs = machine.spawn.bind(machine);
-      machine.spawn = async (
+      const computer = internals(kernel);
+      const originalSpawnFromVfs = computer.spawn.bind(computer);
+      computer.spawn = async (
         path: string,
         argv: string[],
         options?: Parameters<typeof originalSpawnFromVfs>[2],
@@ -237,7 +237,7 @@ test("BrowserComputer session supervises one real login lifecycle per logical PT
       try {
         await kernel.start({ from: image, kernel: kernelWasm });
         const host = new ActiveComputer({
-          kernel: machine,
+          kernel: computer,
           status: "running",
         });
         host.setTerminalSessionPolicy(experimentalTerminalSessionPolicy(

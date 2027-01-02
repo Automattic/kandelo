@@ -112,7 +112,7 @@ async function waitFor(
 
 const count = (text: string, needle: string) => text.split(needle).length - 1;
 
-/** A machine whose /etc/sway/config is `config`, with sh, the test client,
+/** A computer whose /etc/sway/config is `config`, with sh, the test client,
  *  sway's programs on PATH and a monospace font for swaybar and swaynag. */
 async function startSway(config: string) {
   const out = { value: "" };

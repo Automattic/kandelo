@@ -18,7 +18,7 @@ describe("KMS display owner notifications through Node's stats handle", () => {
 
   it.each(["drop", "exit", "terminate"])("publishes release on %s, preserving ownership across child exit", async mode => {
     let stdout = "", stderr = "", pid = 0;
-    // Every machine is a kgpu display machine, whose kernel worker
+    // Every computer has a kgpu display, whose kernel worker
     // publishes the master pid to the stats at once (slot 8).
     const host = new NodeComputer({
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
@@ -75,7 +75,7 @@ describe("KMS modes through the Node guest ioctl channel", () => {
 
   it("preserves explicit producer bounds across host display setup and guest modesets", async () => {
     let stdout = "", stderr = "";
-    // The fixture allocates a dumb buffer, which on a kgpu display machine
+    // The fixture allocates a dumb buffer, which on a kgpu display computer
     // belongs to a memory-group process: it runs grouped.
     const host = new NodeComputer({
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },

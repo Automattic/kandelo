@@ -1,14 +1,14 @@
 import { test } from './support/persistent-page';
 import { expect } from '../playwright-test';
-import { gotoMachine } from './support/kandelo-machine';
+import { gotoComputer } from './support/kandelo-computer';
 import { configureNewComputer } from './support/computer-library';
 
 test.use({ headless: true, actionTimeout: 10_000 });
 
-test('computer Library configures another machine after a real display click', async ({ page, browserName }, info) => {
+test('computer Library configures another computer after a real display click', async ({ page, browserName }, info) => {
   test.setTimeout(300_000);
-  await gotoMachine(page, 'cage');
-  const canvas = page.locator('.kmachine-primary-slot:not(.is-hidden) .kmodeset-canvas').first();
+  await gotoComputer(page, 'cage');
+  const canvas = page.locator('.kcomputer-view-primary-slot:not(.is-hidden) .kmodeset-canvas').first();
   await expect(canvas).toBeVisible({ timeout: 120_000 });
   // J12 (slice 7 Task 3): the renderer label is kgpu, the GPU worker's presenter, where it was webgl2-gl, the kernel worker's.
   await expect.poll(() => page.locator('.kdemo-surface-controls').allTextContents()

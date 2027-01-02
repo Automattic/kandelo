@@ -8,7 +8,7 @@ beforeAll(() => {
   }
 }, 120_000);
 afterAll(() => { for (const fixture of fixtures.values()) fixture.cleanup(); });
-// wasm32 only, grouped: a dumb buffer on a display machine is memory-group
+// wasm32 only, grouped: a dumb buffer on a display computer is memory-group
 // storage, and memory groups are memory32 only, so a wasm64 program (always
 // ordinary) gets EOPNOTSUPP for its first BO. gbm-file-aliases.test.ts pins
 // that wasm64 refusal.

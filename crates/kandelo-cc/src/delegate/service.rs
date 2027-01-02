@@ -1,7 +1,7 @@
-//! `kandelo-cc delegate --service`: one machine's delegation service.
+//! `kandelo-cc delegate --service`: one computer's delegation service.
 //!
 //! The Node host (`host/src/owner/sdk-tool-delegation.ts`) starts one of these per
-//! machine. It gives this program what only the host has, the guest's files
+//! computer. It gives this program what only the host has, the guest's files
 //! and connections, and this program does the rest: it prepares a native copy
 //! of the guest's SDK, starts a supervisor for each connection, reports what
 //! each decided, and cleans up.
@@ -361,7 +361,7 @@ fn prepare(files: &impl GuestFiles, config: &Config, work: &Path) -> Result<Vec<
     }
 
     // Links reuse the SDK glue objects an earlier link compiled
-    // (glue_cache.rs). The cache holds only what this machine's links
+    // (glue_cache.rs). The cache holds only what this computer's links
     // compiled and goes with the service.
     let (tmp, glue_cache) = (work.join("tmp"), work.join("glue-cache"));
     for directory in [&tmp, &glue_cache] {
@@ -527,7 +527,7 @@ impl Service {
             }
             let mut running = self.running.lock().unwrap();
             if running.closed {
-                return Err("the machine is going away".into());
+                return Err("the computer is going away".into());
             }
             let child = command.spawn().map_err(text)?;
             running.groups.insert(child.id() as i32, None);

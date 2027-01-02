@@ -222,7 +222,7 @@ describe("linux-run broker", () => {
   });
 });
 
-it("cancels boot when a machine closes, including a VM that finishes booting late", async () => {
+it("cancels boot when a computer closes, including a VM that finishes booting late", async () => {
   const entered = Promise.withResolvers<AbortSignal>();
   const launched = Promise.withResolvers<LinuxInstance>();
   const exited = Promise.withResolvers<void>();

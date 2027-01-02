@@ -217,7 +217,7 @@ export async function startGpuWorker(message: unknown, report: (report: GpuWorke
     init.port.onmessage = (event: MessageEvent) => shell.message(event.data);
     report({ type: GPU_WORKER_READY });
     // Records forwarded before the worker was listening are already queued.
-    // On a display machine the pump also starts the vblank clock once the
+    // On a display computer the pump also starts the vblank clock once the
     // executor wants it (`ge_clock`).
     shell.pump();
   } catch (error) {
@@ -240,7 +240,7 @@ export async function startGpuReplay(message: GpuReplayInit): Promise<void> {
   };
   try {
     if (!(message.replay instanceof ArrayBuffer)) throw new Error("replay init carries no replay bytes");
-    // A display machine's shell with no kernel: its rings stay empty and
+    // A display computer's shell with no kernel: its rings stay empty and
     // its group backing is the replay's (`ReplayBacking`).
     const init: GpuWorkerInit = {
       type: GPU_WORKER_INIT,
@@ -665,7 +665,7 @@ export class GpuShell {
   /** Run the display's vblank clock (Task 8a) as the executor says: it decides
    * whether the clock runs (the kernel's `DisplayOp::Clock`, or a display record
    * still to apply; review M4) and which frame or timer is a vblank. A display
-   * machine whose CRTC is dark therefore costs no call per frame. */
+   * computer whose CRTC is dark therefore costs no call per frame. */
   #syncClock(): void {
     const wanted = this.init.display === true && this.init.testHooks?.stopVblanks !== true;
     let at = wanted ? this.#exports!.ge_clock(performance.now(), this.#frames ? 1 : 0) : -1;

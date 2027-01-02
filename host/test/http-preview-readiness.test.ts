@@ -100,7 +100,7 @@ async function deadline<T>(operation: Promise<T>, message: string): Promise<T> {
 
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
-describe("machine-owned HTTP preview readiness", () => {
+describe("computer-owned HTTP preview readiness", () => {
   it("actual consumer cancels its real outgoing fetch before bridge disposal and preserves the successor", async () => {
     let response!: ServerResponse, observed!: () => void, closed!: () => void;
     const started = new Promise<void>(resolve => { observed = resolve; });

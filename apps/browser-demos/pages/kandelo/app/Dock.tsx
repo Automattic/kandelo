@@ -1,7 +1,7 @@
 import * as React from "react";
 import { flushSync } from "react-dom";
 import markUrl from "../assets/kandelo-mark.png";
-import type { MachineStatus } from "../../../../../web-libs/kandelo-session/src/kernel-host";
+import type { ComputerStatus } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import { useProgramsOfOtherVersion } from "../kernel-host/react";
 import type { SessionPhase } from "../../../lib/network-session";
 import { CommunityLinks } from "./CommunityLinks";
@@ -116,7 +116,7 @@ export type DockLayoutState = {
 };
 
 export const Dock: React.FC<{
-  /** Open the file picker that sends files to the machine (Kandelo exchange). */
+  /** Open the file picker that sends files to the computer (Kandelo exchange). */
   onSendFiles?: () => void;
   networkPhase?: SessionPhase;
   onOpenNetwork?: () => void;
@@ -133,8 +133,8 @@ export const Dock: React.FC<{
   internalsOpen: boolean;
   themeOpen: boolean;
   shareAvailable: boolean;
-  status: MachineStatus;
-  machineTitle?: string;
+  status: ComputerStatus;
+  computerTitle?: string;
   temporary?: boolean;
   onKeepComputer?: () => void;
   onShowPersistenceWarning?: () => void;
@@ -174,7 +174,7 @@ export const Dock: React.FC<{
   themeOpen,
   shareAvailable,
   status,
-  machineTitle,
+  computerTitle,
   temporary = false,
   onKeepComputer,
   onShowPersistenceWarning,
@@ -231,8 +231,8 @@ export const Dock: React.FC<{
   const moreAnchor = useDockPopoverAnchor(moreOpen, true, shellRef, moreButtonRef, 260);
   // Its programs cannot start (OtherVersionNotice.tsx), but its files can be read.
   const filesOnly = useProgramsOfOtherVersion() && status === "running";
-  const statusLabel = filesOnly ? "Files only" : formatMachineStatus(status);
-  const title = machineTitle || "Kandelo computer";
+  const statusLabel = filesOnly ? "Files only" : formatComputerStatus(status);
+  const title = computerTitle || "Kandelo computer";
 
   const clampDockCenter = React.useCallback((center: number, width?: number): number => {
     const viewportWidth = window.innerWidth;
@@ -475,8 +475,8 @@ export const Dock: React.FC<{
                 <button
                   type="button"
                   className="kdock-header-btn kexchange-send-button"
-                  aria-label="Send files to this machine"
-                  title="Send files to this machine"
+                  aria-label="Send files to this computer"
+                  title="Send files to this computer"
                   data-testid="exchange-send-files"
                   onClick={onSendFiles}
                 >
@@ -779,7 +779,7 @@ function popoverStyle(anchor: DockPopoverAnchor | null, width: number): DockPopo
   };
 }
 
-function formatMachineStatus(status: MachineStatus): string {
+function formatComputerStatus(status: ComputerStatus): string {
   switch (status) {
     case "idle":
       return "No computer";

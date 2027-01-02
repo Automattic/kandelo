@@ -29,7 +29,7 @@
 //! renderer reports lost, or one it cannot make, faults every live context
 //! (and every destroyed one with work pending) with `EIO`.
 //!
-//! Display records (slice 5 Task 8a, kgpu display machines): the kernel
+//! Display records (slice 5 Task 8a, kgpu display computers): the kernel
 //! queues each KMS effect (`DisplayOp`) in the same ring as GPU work, so a
 //! flip follows the rendering it shows. The executor answers none of them
 //! at once; it checks each against the device (its BO, its buffer entry,
@@ -2639,7 +2639,7 @@ impl<B: Backend> Executor<B> {
     /// the kernel says it needs vblanks (`DisplayOp::Clock`, decided from
     /// the CRTC being lit or a commit pending), or a received display
     /// record still waits for the vblank that applies it. Otherwise a
-    /// display machine with a dark CRTC (a GL-only program) pays nothing
+    /// display computer with a dark CRTC (a GL-only program) pays nothing
     /// per frame.
     pub fn clock_wanted(&self) -> bool {
         self.display.clock || !self.display_pending.is_empty()

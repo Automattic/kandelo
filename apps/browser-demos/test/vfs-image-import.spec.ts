@@ -2,7 +2,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { zstdCompressSync } from "node:zlib";
 import { expect, type Page } from "../playwright-test";
 import { currentComputerMetadata } from "./support/computer-library";
-import { appUrl } from "./support/kandelo-machine";
+import { appUrl } from "./support/kandelo-computer";
 import { test } from "./support/persistent-page";
 import { runTerminalCommand } from "./support/terminal-command";
 

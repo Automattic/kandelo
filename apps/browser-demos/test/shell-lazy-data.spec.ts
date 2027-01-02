@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { expect } from "../playwright-test";
 import { test } from "./support/persistent-page";
-import { gotoMachineOrSkip } from "./support/kandelo-machine";
+import { gotoComputerOrSkip } from "./support/kandelo-computer";
 import { runTerminalCommand } from "./support/terminal-command";
 
 test("shell trust roots, speech, file-type and desktop data download only on first use", async ({ page }) => {
@@ -21,7 +21,7 @@ test("shell trust roots, speech, file-type and desktop data download only on fir
       }
     }
   });
-  await gotoMachineOrSkip(page, "shell");
+  await gotoComputerOrSkip(page, "shell");
   await expect.poll(() => page.locator(".xterm-rows").first().textContent(), {
     timeout: 120_000,
   }).toMatch(/maker@[^:\s]+:[^\r\n]*\$ ?/);

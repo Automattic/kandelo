@@ -11,7 +11,7 @@ import { parseExperimentalTerminalSession } from "../../web-libs/kandelo-session
  *
  * Everything else in this branch tests a piece: the kernel routes datagrams,
  * musl's syslog(3) reaches a bound socket, the helper generates a service.
- * None of it showed that a machine, booted the way the browser boots it,
+ * None of it showed that a computer, booted the way the browser boots it,
  * ends up with a daemon running and a message in /var/log/messages.
  *
  * That gap let a real mistake ship. The boot program was changed in the

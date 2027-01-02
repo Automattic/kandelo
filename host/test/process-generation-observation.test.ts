@@ -186,7 +186,7 @@ it("the main listener records the exact worker's terminal message", () => {
 });
 
 it("a host subscribes only for an embedder that listens", () => {
-  const host = readFileSync(new URL("../src/owner/machine.ts", import.meta.url), "utf8");
+  const host = readFileSync(new URL("../src/owner/computer-internals.ts", import.meta.url), "utf8");
   expect(host).toContain('observeProcessGenerations: typeof options.onProcessGenerationEvent === "function"');
 });
 

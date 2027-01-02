@@ -27,7 +27,7 @@ import type {
   ExchangeRangeMessage, ExchangeRangeRequestMessage,
 } from "../shared/exchange-host";
 import type { HostDiagnosticMessage } from "../shared/host-diagnostic";
-import type { MachineAnswerMessage, MachineRequestEndMessage, MachineRequestMessage } from "../shared/request-record";
+import type { ComputerAnswerMessage, ComputerRequestEndMessage, ComputerRequestMessage } from "../shared/request-record";
 import type { SharedPortMessage } from "../networking/host-tcp-service";
 
 export type { HttpRequest, HttpResponse };
@@ -163,12 +163,12 @@ export interface TerminateProcessMessage {
   status: number;
 }
 
-/** Run a program for the machine's owner. The answer is the number of its
+/** Run a program for the computer's owner. The answer is the number of its
  * process, once it is about to run. */
 export interface RunProgramMessage {
   type: "run_program";
   requestId: number;
-  /** A file of the machine, or the program itself. */
+  /** A file of the computer, or the program itself. */
   program: string | ArrayBuffer;
   /** How to run it, for the kernel (`encodeOwnerProgram`). */
   order: Uint8Array;
@@ -230,8 +230,8 @@ export interface RemoteNetworkSnapshotMessage {
   requestId: number;
 }
 
-/** Start a network session with this machine as the forwarding host.
- *  Responds with the machine's session address. */
+/** Start a network session with this computer as the forwarding host.
+ *  Responds with the computer's session address. */
 export interface RemoteNetworkHostMessage {
   type: "remote_network_host";
   requestId: number;
@@ -251,7 +251,7 @@ export interface RemoteNetworkLeaveMessage {
   requestId: number;
 }
 
-/** Connect to the server on `port` of the machine, over `stream`
+/** Connect to the server on `port` of the computer, over `stream`
  *  (networking/host-tcp-service.ts). Responds once the kernel has queued the
  *  connection, or with an error if no program listens. */
 export interface GuestTcpConnectMessage {
@@ -323,10 +323,10 @@ export interface DestroyProgressMessage {
   event: DestroyProgressEvent;
 }
 
-/** What a page or an embedder can ask of a machine on either host. */
+/** What a page or an embedder can ask of a computer on either host. */
 export type SharedToWorker =
-  | MachineRequestMessage
-  | MachineRequestEndMessage
+  | ComputerRequestMessage
+  | ComputerRequestEndMessage
   | ExchangeRangeMessage
   | AttachRemotePeerMessage
   | RemoteNetworkSnapshotMessage
@@ -352,7 +352,7 @@ export type SharedToWorker =
   | HttpRequestMessage
   | KmsAttachStatsMessage;
 
-/** What both hosts do the same with: `Machine.handleSharedMessage`. */
+/** What both hosts do the same with: `Computer.handleSharedMessage`. */
 export type SharedToOwner =
   | StdoutMessage
   | StderrMessage
@@ -363,7 +363,7 @@ export type SharedToOwner =
   | SharedPortMessage
   | ExchangeRangeRequestMessage
   | ResponseMessage
-  | MachineAnswerMessage
+  | ComputerAnswerMessage
   | ProcessGenerationEventMessage
   | ProcEventMessage
   | HostDiagnosticMessage

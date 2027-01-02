@@ -7,11 +7,11 @@ import {
 } from '../generated/abi';
 
 /**
- * The machine's memory-group budget. The embedder provisions this the way a
+ * The computer's memory-group budget. The embedder provisions this the way a
  * virtual machine is given its RAM size; the kernel creates every group and
  * charges it against the total.
  */
-export interface MemoryGroupMachineOptions {
+export interface MemoryGroupComputerOptions {
   /** Bytes all groups together may reserve. */
   readonly totalBytes: number;
   /** Most groups that may exist at once. */
@@ -29,14 +29,14 @@ export interface MemoryGroupAttributes {
   readonly maximumProcesses?: number;
   /** Most member tasks at once. Omitted: no quota of its own. */
   readonly maximumTasks?: number;
-  /** The machine's GPU device serves this group. At most one group. */
+  /** The computer's GPU device serves this group. At most one group. */
   readonly gpu?: boolean;
   /** Permission bits, `0o700` style. Default `0o700`: same owner only. */
   readonly mode?: number;
 }
 
 /**
- * Which memory group a root that the host launches starts in. A machine's
+ * Which memory group a root that the host launches starts in. A computer's
  * first process has no guest parent to run `kandelo-memgroup` for it, so the
  * host relays the request: the kernel creates the group with the root's own
  * credentials, or checks that those credentials may join the named one, and

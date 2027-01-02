@@ -1,7 +1,7 @@
 import { expect } from "../playwright-test";
 import { test } from "./support/persistent-page";
 import { runTerminalCommand } from "./support/terminal-command";
-import { gotoMachineOrSkip } from "./support/kandelo-machine";
+import { gotoComputerOrSkip } from "./support/kandelo-computer";
 
 // The shell's build systems work in the browser as they do on the Node host
 // (host/test/guest-autotools, guest-cmake and guest-meson): one C project, a
@@ -55,12 +55,12 @@ function step(name: string, log: string, command: string): string {
 }
 
 test("CMake, Meson and autotools build and run a project in the shell @slow", async ({ page }) => {
-  // Every tool runs inside the machine: cmake, the SDK compiler (about eight
+  // Every tool runs inside the computer: cmake, the SDK compiler (about eight
   // clang processes per link), Meson on Python, Perl's autoconf and
   // automake, and configure's own compile-and-run checks.
   test.setTimeout(2_400_000);
-  await gotoMachineOrSkip(page, "shell");
-  // The machine can be running while its terminal is still attaching and
+  await gotoComputerOrSkip(page, "shell");
+  // The computer can be running while its terminal is still attaching and
   // logging in. Submit the build only after the interactive shell is ready.
   await expect(page.locator(".kshell-host:visible .xterm-rows").first())
     .toContainText(/maker@[^:\s]+:[^\r\n]*\$\s*$/, { timeout: 180_000 });

@@ -4,7 +4,7 @@
 # The prepared source tree is mounted at /build and ncurses at
 # /deps/ncurses. Everything here runs on the wasm32 target: the generators
 # (makedefs, dgn_comp, lev_comp, dlb) are compiled with the guest compiler
-# and run in the same machine, so the headers and data files they write
+# and run in the same computer, so the headers and data files they write
 # describe the target the game runs on.
 set -eu
 

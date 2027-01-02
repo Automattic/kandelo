@@ -1,6 +1,6 @@
 import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
-import { gotoMachineOrSkip } from "./support/kandelo-machine";
+import { gotoComputerOrSkip } from "./support/kandelo-computer";
 import { configureNewComputer } from "./support/computer-library";
 import { runTerminalCommand } from "./support/terminal-command";
 
@@ -49,7 +49,7 @@ test("Kandelo shell demo boots and accepts terminal input in WebKit", async ({
   test.skip(browserName !== "webkit", "WebKit-only Safari compatibility smoke");
   test.setTimeout(240_000);
 
-  await gotoMachineOrSkip(page, "shell");
+  await gotoComputerOrSkip(page, "shell");
   await waitForReady(page);
   await expect(page.locator(".xterm-rows").first()).toBeVisible({ timeout: 120_000 });
   await waitForPrompt(page);
@@ -80,7 +80,7 @@ test("Kandelo WebKit tears down Node before launching another demo", async ({
   });
   page.on("pageerror", (err) => runtimeErrors.push(`pageerror: ${err.message}`));
 
-  await gotoMachineOrSkip(page, "node");
+  await gotoComputerOrSkip(page, "node");
   await waitForReady(page, 240_000);
   await runTerminalCommand(page, `node <<'NODE'
 const { Worker } = require('node:worker_threads');
@@ -142,7 +142,7 @@ test("Kandelo WordPress SQLite renders in WebKit without COEP redirect failures"
     }
   });
 
-  await gotoMachineOrSkip(page, "wordpress-sqlite");
+  await gotoComputerOrSkip(page, "wordpress-sqlite");
   await page.waitForSelector('iframe[title="WordPress SQLite"]', { timeout: 240_000 });
   const frame = page.frameLocator('iframe[title="WordPress SQLite"]');
   await expect(frame.locator("body")).toContainText(/WordPress on Kandelo|Hello world/i, {

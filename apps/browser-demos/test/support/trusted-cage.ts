@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import { expect, type Page, type TestInfo } from "../../playwright-test";
 import { cageFootPromptRows } from "../fixtures/cage-foot-prompt";
 import { setInternalsOpen } from "./dock";
-import { gotoMachine, waitForMachineBootInput } from "./kandelo-machine";
+import { gotoComputer, waitForComputerBootInput } from "./kandelo-computer";
 import { typePhysicalText } from "./physical-typing";
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from "./browser-memory-boundary";
 
@@ -54,8 +54,8 @@ export class CageSession {
   private shell!: GuestProcess;
 
   constructor(readonly page: Page, readonly info: TestInfo) {
-    this.canvas = page.locator(".kmachine-primary-slot:not(.is-hidden) .kmodeset-canvas");
-    this.surface = page.locator(".kmachine-primary .kmodeset-surface");
+    this.canvas = page.locator(".kcomputer-view-primary-slot:not(.is-hidden) .kmodeset-canvas");
+    this.surface = page.locator(".kcomputer-view-primary .kmodeset-surface");
     page.on("request", request => {
       if (new URL(request.url()).pathname.endsWith("-shared.zip")) this.preparedProgramRequests.push(request.url());
     });
@@ -129,10 +129,10 @@ export class CageSession {
   async boot() {
     this.record({ stage: "boot" });
     await installBrowserMemoryBoundaryProbe(this.page);
-    this.record({ imageSource: process.env.KANDELO_TEST_MACHINE_URLS
+    this.record({ imageSource: process.env.KANDELO_TEST_COMPUTER_URLS
       ? "explicit prepared shell-image selection" : "canonical browser-main-shell product" });
-    await gotoMachine(this.page, "cage");
-    await waitForMachineBootInput(this.page);
+    await gotoComputer(this.page, "cage");
+    await waitForComputerBootInput(this.page);
     await setInternalsOpen(this.page, true);
     await expect.poll(async () => (await this.page.locator(".ksys-line").allInnerTexts()).join("\n"),
       { timeout: 180_000 }).toMatch(/running .*\/usr\/bin\/cage/);
@@ -269,7 +269,7 @@ export class CageSession {
     await this.waitForPrompt();
     await this.screenshot("returned-foot");
 
-    // Relaunch in the same machine after the ZIP's game assets have loaded.
+    // Relaunch in the same computer after the ZIP's game assets have loaded.
     this.record({ stage: "second-client" });
     await typePhysicalText(this.page, "freeciv > /tmp/trusted-cage-second.log 2>&1\n", { delay: 8 });
     await expect.poll(async () => {

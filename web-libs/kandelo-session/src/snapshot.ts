@@ -45,7 +45,7 @@ export async function takeSnapshot(
   opts: SnapshotOptions = {},
 ): Promise<Snapshot> {
   // Find an inline-overlay mount so we can measure it; many descriptors
-  // won't have one (preset machines) and that's fine.
+  // won't have one (preset computers) and that's fine.
   const overlay = descriptor.mounts.find((m) => m.source === "inline-overlay");
   const overlayBytes = typeof overlay?.data === "string" ? overlay.data.length : 0;
 

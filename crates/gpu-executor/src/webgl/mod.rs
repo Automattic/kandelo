@@ -44,7 +44,7 @@
 //!
 //! Until `open` there is no renderer: every context is refused with `ENODEV`,
 //! and a present is a frame with no picture, so the frame path (skips, relay,
-//! sink, acknowledgements) runs on a machine with nothing to draw on.
+//! sink, acknowledgements) runs on a computer with nothing to draw on.
 
 mod consts;
 mod copies;
@@ -149,7 +149,7 @@ impl WebglBackend {
     }
 
     /// The shell has a WebGL 2 context for this renderer. On a `display`
-    /// machine the present program starts compiling at once, not at the first
+    /// computer the present program starts compiling at once, not at the first
     /// frame.
     pub fn open(&mut self, display: bool) {
         self.opened = true;
@@ -1493,7 +1493,7 @@ impl Backend for WebglBackend {
     }
 
     fn bo_create(&mut self, bo: u32, width: u32, height: u32, rgb_only: bool) -> Result<(), i32> {
-        // A display machine has BOs without a renderer; there is no storage to
+        // A display computer has BOs without a renderer; there is no storage to
         // keep, and nothing ever draws into it.
         if !self.opened {
             return Ok(());

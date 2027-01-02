@@ -68,7 +68,7 @@ export function constructProcessMemory(request: ProcessMemoryAllocationRequest):
 /**
  * How much ended processes' memory builds up before a host that can run its
  * collector does. A collection takes about 9 ms in the kernel worker of a
- * full machine, so this is 1-2% of the time of a build that starts Ruby or a
+ * full computer, so this is 1-2% of the time of a build that starts Ruby or a
  * compiler for each step.
  * Evidence: docs/measurements/2026-12-25-process-memory-collection.md.
  */
@@ -82,7 +82,7 @@ export const COLLECTION_RETIRED_BYTES = 256 * 1024 * 1024;
  * WHY: a process also leaves the compiled code of its program and libraries,
  * which is in no count of its memory. Rust's compiler uses little memory to
  * print its version and leaves 0.3 GB of code. V8 does not collect while a
- * machine is idle, so that stayed until enough other processes had ended.
+ * computer is idle, so that stayed until enough other processes had ended.
  */
 export const COLLECTION_DELAY_MS = 35_000;
 

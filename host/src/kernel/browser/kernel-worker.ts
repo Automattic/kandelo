@@ -8,7 +8,7 @@ import type { StagedRootfsImageStorage } from "../../vfs/staged-rootfs-image";
 import { BrowserPcmMirror } from "../../audio/browser-pcm-mirror";
 import { BrowserFramebufferMirrors } from "../../framebuffer/browser-mirror";
 import { markPcmFatalError, pcmControlWords, snapshotPcmTransport } from "../../audio/pcm-transport";
-import { isAbsent, MACHINE_REQUEST, MachineRequestError } from "../../shared/request-record";
+import { isAbsent, COMPUTER_REQUEST, ComputerRequestError } from "../../shared/request-record";
 import { formatHostErrorDiagnostic } from "../../shared/host-diagnostic";
 import { BrowserProcessMemoryFactory } from "./process-memory-factory";
 import { isJavaScriptCoreUserAgent, runtimeMemoryProfileSignals } from "../../shared/runtime-memory-profile";
@@ -16,7 +16,7 @@ import { installBrowserSetImmediatePolyfill } from "./immediate-polyfill";
 import { workerEventLoopTurns } from "../../program/worker-event-loop-turns";
 
 installBrowserSetImmediatePolyfill();
-// [RUNTIME-WORKAROUND: WEBKIT-WORKER-OVERDUE-TIMER-STALL] A machine with no
+// [RUNTIME-WORKAROUND: WEBKIT-WORKER-OVERDUE-TIMER-STALL] A computer with no
 // process has no other timer here, and its next launch takes this Worker
 // several messages. While guests make requests, WaitAsyncDeliveryBound's timer
 // keeps the event loop turning instead, and it counts as an activity here when
@@ -194,12 +194,12 @@ async function installBrowserCa(kernel: KernelDriver, caCertPem: string, saved: 
   if (!kernel.root.inKernel) return;
   try {
     if (saved) {
-      await kernel.requests.ask(MACHINE_REQUEST.removeFile, BROWSER_MITM_CA_BUNDLE_PATH)
+      await kernel.requests.ask(COMPUTER_REQUEST.removeFile, BROWSER_MITM_CA_BUNDLE_PATH)
         .catch((error: unknown) => { if (!isAbsent(error)) throw error; });
     }
     const bundle = new TextEncoder().encode(caCertPem);
     await kernel.requests.ask(
-      MACHINE_REQUEST.writeFile, BROWSER_MITM_CA_BUNDLE_PATH, [0o644, bundle.byteLength], bundle);
+      COMPUTER_REQUEST.writeFile, BROWSER_MITM_CA_BUNDLE_PATH, [0o644, bundle.byteLength], bundle);
   } catch (error) {
     if (isAbsent(error)) return;
     console.error(
@@ -208,7 +208,7 @@ async function installBrowserCa(kernel: KernelDriver, caCertPem: string, saved: 
       error,
     );
     if (saved) {
-      if (!(error instanceof MachineRequestError)
+      if (!(error instanceof ComputerRequestError)
         || (error.errno !== ERRNO.ENOMEM && error.errno !== ERRNO.ENOSPC)) throw error;
       try { kernel.root.sync(); }
       catch { throw error; }
@@ -277,7 +277,7 @@ function forwardFramebuffers(kernel: KernelDriver): void {
 /** The page plays the computer's sound, through a port that it gets from here. */
 function connectSound(): MessagePort {
   pcmMirror = new BrowserPcmMirror(computer.kernel.pcmTransport(), () => computer.kernel.soundPlayed());
-  // The page is told once that this machine makes sound. A program that speaks
+  // The page is told once that this computer makes sound. A program that speaks
   // one sentence into a sink the user never enabled keeps the hint up after it
   // exits, which is when losing it would cost the user most.
   let heard = false;
@@ -351,7 +351,7 @@ async function prepare({ config, lazyFiles, platform, savedComputer, supervisorP
       sound: PcmTransportMode.SharedClock,
       // The logical processors the browser may run workers on.
       cpuCount: navigator.hardwareConcurrency || undefined,
-      // The kgpu GPU worker: every machine is a kgpu display machine, with a
+      // The kgpu GPU worker: every computer has a kgpu display, with a
       // renderer only with an executor URL and OffscreenCanvas
       // (kgpu/browser/start.ts).
       kgpu: browserKgpuConfig(platform.gpuExecutorUrl, platform.gpuTestHooks, platform.displayPort),
@@ -412,7 +412,7 @@ async function prepare({ config, lazyFiles, platform, savedComputer, supervisorP
 async function writeNewFile<Result>(
   { file: target }: ExportRootfsImageToFileMessage, write: (storage: StagedRootfsImageStorage) => Promise<Result>,
 ): Promise<Result> {
-  if (typeof target === "string") throw new Error("a page has no paths of the computer that it runs on");
+  if (typeof target === "string") throw new Error("a page has no paths of the host system");
   const file = await OpfsOverlayStorageFile.openHandle(await openOpfsFileReference(target), storageCloseLedger);
   try {
     if (file.len() !== 0) throw new Error("rootfs export requires an empty OPFS staging file");
@@ -441,10 +441,10 @@ async function closePlatform(): Promise<void> {
   try {
     // An image that failed early can leave no kernel to ask.
     if (computer.kernel?.canReportPrograms) {
-      await computer.kernel.requests.ask(MACHINE_REQUEST.soundEnd, "", [PCM_DESTROY_DRAIN_TIMEOUT_MS]);
+      await computer.kernel.requests.ask(COMPUTER_REQUEST.soundEnd, "", [PCM_DESTROY_DRAIN_TIMEOUT_MS]);
     }
   } catch (error) {
-    if (!(error instanceof MachineRequestError && error.errno === ERRNO.ETIMEDOUT)) {
+    if (!(error instanceof ComputerRequestError && error.errno === ERRNO.ETIMEDOUT)) {
       console.error(`waiting for the end of the sound failed: ${formatHostErrorDiagnostic(error)}`);
     } else {
       computer.post({
@@ -452,7 +452,7 @@ async function closePlatform(): Promise<void> {
         pid: 0,
         source: "browser PCM output",
         message:
-          "Audio clock did not consume the queued close tail before machine teardown; the remaining tail was discarded.",
+          "Audio clock did not consume the queued close tail before computer teardown; the remaining tail was discarded.",
       });
     }
   }

@@ -264,7 +264,7 @@ describe("canonical demo login image policy", () => {
 
   it("refuses a login program whose bytes are not in the image", () => {
     // A setuid login program that is DEFERRED is not a configured login: the
-    // machine boots, the program is a stub, and the first authentication
+    // computer boots, the program is a stub, and the first authentication
     // depends on a fetch. Nothing exercised that branch, so both halves of the
     // eagerness union could be deleted and this file stayed green.
     const stage = (deferLogin: boolean) => {

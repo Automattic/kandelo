@@ -26,7 +26,7 @@ The intended first consumer is Sway with compatible graphical clients.
 
 > **Group members must trust one another.** Translation enforces supported
 > program semantics; it is not a security boundary against a malicious
-> participant with access to the common physical backing. A machine can
+> participant with access to the common physical backing. A computer can
 > have several groups, and a program in one cannot reach another's memory.
 > Every GL program joins the one group that has the GPU, because kgpu
 > serves only that group's members
@@ -64,9 +64,9 @@ kandelo-memgroup --kill desktop
 **Attributes.** The creator chooses them and they are fixed for the group's
 life: a memory budget in bytes (`--memory`, with `K`, `M` or `G` for powers
 of 1024; the utility asks for 64 MiB when none is given), optional process
-and task quotas, an optional name, permission bits, and whether the machine's
+and task quotas, an optional name, permission bits, and whether the computer's
 GPU serves the group. The kernel rounds the budget up to its 64 KiB granule
-and reserves all of it against the machine's total, so a request that does
+and reserves all of it against the computer's total, so a request that does
 not fit fails with `ENOMEM` at creation, and a count quota that is exceeded
 later refuses the new member with `EAGAIN`. A group reports the size it
 reserved.
@@ -98,7 +98,7 @@ like a file's: `x` allows starting a program in it, `w` allows stopping it,
 and `r` allows listing its members and reading its counters. The default mode
 is `0700`. The creator's descriptor carries every right; an opened one
 carries what the mode grants the opener. Any user may create a group; the
-machine's total and group count bound them all.
+computer's total and group count bound them all.
 
 **Lifetime.** A group ends when it has no member, no image and no holder (an
 open descriptor, or a process whose exec memory group it is). The kernel then
@@ -121,7 +121,7 @@ against the device's restart limit.
 
 | Path | Contents |
 | --- | --- |
-| `/proc/kandelo/memgroups/machine` | The machine's total and reserved bytes and its group count and limit. |
+| `/proc/kandelo/memgroups/machine` | The computer's total and reserved bytes and its group count and limit. |
 | `/proc/kandelo/memgroups/<id>/status` | One group's name, owner, mode, state, budget, allocated bytes, and process and task counts and quotas. |
 | `/proc/kandelo/memgroups/<id>/procs` | The group's member PIDs, one per line. Needs the read right. |
 | `/proc/<pid>/memgroup` | The id of the group that process's image runs in, or `0`. |
@@ -129,7 +129,7 @@ against the device's restart limit.
 A group is listed by id because a name is optional and can be reused; the id
 is what a descriptor and these paths agree on.
 
-**The machine budget.** The embedder provisions one total, the way a virtual
+**The computer budget.** The embedder provisions one total, the way a virtual
 machine is given its RAM size, and the kernel charges every group against it:
 
 ```ts
@@ -147,7 +147,7 @@ granule and grows. A reservation the engine has not yet collected can make a
 new group's construction fail with `ENOMEM` on WebKit even though the kernel
 has returned the old group's budget.
 
-**Launches the host starts.** A machine's first process has no guest parent
+**Launches the host starts.** A computer's first process has no guest parent
 to run the utility for it, so `spawn` accepts a relay of
 the same operations, performed with the root's own credentials:
 
@@ -280,7 +280,7 @@ acknowledges cancellation; a failed attempt is not an absence or stop proof.
 The embedding launcher explicitly selects a group through the normal host
 contract. A caller cannot join an unrelated group by guessing an identifier.
 The initial preview does not expose a guest syscall for arbitrary membership
-changes. Two groups in one machine must have distinct identities and backing
+changes. Two groups in one computer must have distinct identities and backing
 ownership, with no accidental cross-group attachment. A failed admission must
 roll back both kernel and host reservations exactly once.
 
@@ -354,7 +354,7 @@ accounting as exit. Unsupported transitions must fail before replacement,
 leaving the old image usable. No implicit cross-group copy or attachment may
 silently change shared-pointer semantics.
 
-Exit, cancellation, exec, SIGKILL, construction failure and machine destruction
+Exit, cancellation, exec, SIGKILL, construction failure and computer destruction
 must retire all affected Workers, including threads in native atomic waits or
 syscall-free loops. A peer waiting on the same physical word must remain live.
 A parent can learn of an exit before those Workers have stopped, as with any
@@ -373,9 +373,9 @@ physical capacity monotonically when the released pages are reusable.
 
 The shell image carries ordinary executables at their normal paths and SDK-prepared alternatives under `/usr/libexec/kandelo/memory-group/<source-sha256>/program.wasm`, using normal producer-owned lazy package archives. When the kernel names a group for a launch, the host looks the candidate up by the retained executable's content, and the kernel validates and binds the exact source and implementation descriptors. Ordinary shell launches keep ordinary execution. A launch through `kandelo-memgroup` selects the alternative for the program it starts; compatible descendants stay in the kernel-owned group, and a descendant with no alternative runs ordinary. Starting a program with no alternative in a group fails before commit.
 
-The Cage, Sway and Sway/SFWBar shell profiles declare their group in image-owned runtime metadata (`runtime.memoryGroup`: a name, a size and whether it has the GPU), and the session starts each grouped launch by having the terminal's own shell run `kandelo-memgroup --name NAME --create ...`, so whichever launch comes first creates the group and the others join it. A computer booted from a profile that declares no group still offers the image's KMS Activities and `--display=kms` terminals: those use the one group the image's other profiles declare, when they all declare the same one, and are refused otherwise. The declaration grants nothing: the kernel charges the group against the machine budget the embedder provisions and applies the group's permission bits like any other. Every terminal is an ordinary login shell. A desktop Activity gets a fresh one, and the session writes its command there as `kandelo-memgroup ... -- /bin/sh -c 'COMMAND'`, so the command and what it starts run in the group while the shell that ran it stays ordinary. ScummVM inside a desktop runs `scummvm` grouped, loading its engine plugins through their grouped variants.
+The Cage, Sway and Sway/SFWBar shell profiles declare their group in image-owned runtime metadata (`runtime.memoryGroup`: a name, a size and whether it has the GPU), and the session starts each grouped launch by having the terminal's own shell run `kandelo-memgroup --name NAME --create ...`, so whichever launch comes first creates the group and the others join it. A computer booted from a profile that declares no group still offers the image's KMS Activities and `--display=kms` terminals: those use the one group the image's other profiles declare, when they all declare the same one, and are refused otherwise. The declaration grants nothing: the kernel charges the group against the computer budget the embedder provisions and applies the group's permission bits like any other. Every terminal is an ordinary login shell. A desktop Activity gets a fresh one, and the session writes its command there as `kandelo-memgroup ... -- /bin/sh -c 'COMMAND'`, so the command and what it starts run in the group while the shell that ran it stays ordinary. ScummVM inside a desktop runs `scummvm` grouped, loading its engine plugins through their grouped variants.
 
-Every computer is a kgpu display machine (the Rust GPU switch). Its KMS display is drawn by the kernel's GPU worker, and every program that draws there links the Rust GL driver from the SDK sysroot, which serves only processes in the memory group that has the GPU ([architecture](architecture.md#kernel-gpu-execution-kgpu)). So every profile with `kms` declares a group with the GPU: the Freeciv, ScummVM, SDL2, modeset, LÖVE and FFmpeg video computers since Rust GPU slices 6 and 7, and the Sway, Cage and Sway/SFWBar desktops, where Freeciv and ScummVM started from Foot draw through the same driver. The GPU worker starts at the first kick and a group's backing is allocated at the first grouped launch, so a computer that never draws pays for neither. The ScummVM computer runs the plugin `scummvm` (since slice 7 Task 9); a game dropped on any computer or fetched from the ScummVM dock starts grouped, and its engine plugin loads through its grouped variant. On a `kms` computer every terminal is ordinary, including the one a user lands in after the computer's command exits, so packages without a grouped output work there; the command, the dock actions, Activities and `kandelo-page-terminal --display=kms` requests start grouped in their own right (maintainer ruling 2026-12-02). A GL program typed in an ordinary terminal fails with the driver's one diagnostic, because a plain exec stays outside every group. `kandelo-memgroup -n NAME -- PROGRAM` in that terminal starts it in the display group for a user the group's mode lets join. The session's grouped launches are lines it writes to a terminal after `login` has changed user, so the logged-in user creates the display group and owns it, with the default mode `0700`. That user can therefore join it by name from any of their terminals, for example `kandelo-memgroup -n display -- glmark2-es2-drm` while a desktop is running; another user is refused with `EACCES`. The line the session writes is what the terminal shows and the shell's history keeps, and typing it again does the same thing.
+Every computer has a kgpu display (the Rust GPU switch). Its KMS display is drawn by the kernel's GPU worker, and every program that draws there links the Rust GL driver from the SDK sysroot, which serves only processes in the memory group that has the GPU ([architecture](architecture.md#kernel-gpu-execution-kgpu)). So every profile with `kms` declares a group with the GPU: the Freeciv, ScummVM, SDL2, modeset, LÖVE and FFmpeg video computers since Rust GPU slices 6 and 7, and the Sway, Cage and Sway/SFWBar desktops, where Freeciv and ScummVM started from Foot draw through the same driver. The GPU worker starts at the first kick and a group's backing is allocated at the first grouped launch, so a computer that never draws pays for neither. The ScummVM computer runs the plugin `scummvm` (since slice 7 Task 9); a game dropped on any computer or fetched from the ScummVM dock starts grouped, and its engine plugin loads through its grouped variant. On a `kms` computer every terminal is ordinary, including the one a user lands in after the computer's command exits, so packages without a grouped output work there; the command, the dock actions, Activities and `kandelo-page-terminal --display=kms` requests start grouped in their own right (maintainer ruling 2026-12-02). A GL program typed in an ordinary terminal fails with the driver's one diagnostic, because a plain exec stays outside every group. `kandelo-memgroup -n NAME -- PROGRAM` in that terminal starts it in the display group for a user the group's mode lets join. The session's grouped launches are lines it writes to a terminal after `login` has changed user, so the logged-in user creates the display group and owns it, with the default mode `0700`. That user can therefore join it by name from any of their terminals, for example `kandelo-memgroup -n display -- glmark2-es2-drm` while a desktop is running; another user is refused with `EACCES`. The line the session writes is what the terminal shows and the shell's history keeps, and typing it again does the same thing.
 
 Filesystem persistence is independent of the process memory backend. Normal shell storage policy remains applicable to ordinary files; persistent writable shared mappings and changing shared-object sizes remain unsupported. As with ordinary computers, use `fsync` or `sync` before relying on an abrupt browser reload to preserve file data. These integration changes require same-image ordinary/grouped Node and browser evidence before delivery.
 
@@ -502,10 +502,10 @@ consumers, not prerequisites for the desktop milestone.
 
 ## Desktop-first opt-in
 
-`BrowserMachine` and `NodeMachine` provision one machine budget,
+`BrowserComputerInternals` and `NodeComputerInternals` provision one computer budget,
 `memoryGroups: { totalBytes, maximumGroups }`, which has a default from the
 runtime memory profile
-([the machine budget](#creating-joining-and-ending-groups)). The kernel
+([the computer budget](#creating-joining-and-ending-groups)). The kernel
 creates each group, with the attributes its creator chose. Tasks counted
 against a group's quotas include each process's main execution, pthreads,
 pending admissions and executions awaiting exact retirement. The kernel
@@ -516,7 +516,7 @@ resources.
 
 The Node/browser host method `getMemoryGroupUsage()` returns a copied scalar
 snapshot of every live group, one record per group in id order, and an empty
-list when the machine has none. A group that ended is not listed.
+list when the computer has none. A group that ended is not listed.
 Reading does not create a group or reserve backing. Each record's admission
 and backing counters are collected under one kernel entry; they describe
 different owners and need not have identical image counts during preparation
@@ -529,8 +529,8 @@ live group. Opening or refreshing that view
 requests a new snapshot through `ActiveComputer.getKernelState()`; it creates no
 group. Inspection does not start programs in a group. Every size is in
 bytes, and a `backing` value of `unallocated` means the group has no backing yet.
-A machine replacement during inspection rejects the old response rather than
-showing another machine's counters. Errors remain visible in the Inspector.
+A computer replacement during inspection rejects the old response rather than
+showing another computer's counters. Errors remain visible in the Inspector.
 If a guest holds the allocator lock, the call rejects with `EAGAIN` instead of
 blocking the kernel Worker. The caller can request a fresh snapshot later.
 A guest reads the same ledger from `/proc/kandelo/memgroups`.
@@ -541,7 +541,7 @@ exists; otherwise it reports allocator, shared-object, replica, native-observer
 and mapping-staging counters. It also reports `devicePinnedBytes`: the memory
 device pins still hold (`kernel_device_pinned_frames`), which a kgpu device may
 still read or write and the allocator will not reuse. The kernel counts it over
-every group, so each record repeats the machine's one number; only the group
+every group, so each record repeats the computer's one number; only the group
 that has the GPU can hold such pins. Every size in these records is in bytes.
 The kernel accounts in 64 KiB granules, so each is a multiple of 65,536, but
 the granule is not part of the record. `allocatedBytes` counts live pool
@@ -688,7 +688,7 @@ flag:
 scripts/dev-shell.sh bash -c '
   export WASM_POSIX_RESOLUTION_POLICY=source-only-v1
   export WASM_POSIX_SOURCE_ONLY_BINARY_ROOT="$PWD/local-binaries/source-only-v1"
-  unset KANDELO_TEST_MACHINE_URLS KANDELO_TEST_PARTIAL_LIBRARY_MANIFEST
+  unset KANDELO_TEST_COMPUTER_URLS KANDELO_TEST_PARTIAL_LIBRARY_MANIFEST
   cd apps/browser-demos
   npx playwright test --config playwright.shell-shared-desktop.config.ts --project chromium --project firefox --project webkit
   npx playwright test --config playwright.canonical-shared-desktop.config.ts --project chromium

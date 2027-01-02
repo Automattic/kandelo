@@ -1,8 +1,8 @@
 //! The TLS end of a guest's HTTPS connections.
 //!
-//! A browser machine answers HTTPS itself, so it needs certificates that its
+//! A browser computer answers HTTPS itself, so it needs certificates that its
 //! programs trust: an [`Authority`] is made at each start and installed in
-//! the machine's trust store. [`Server`] is one connection's server side.
+//! the computer's trust store. [`Server`] is one connection's server side.
 //! The records and the handshake are rustls's; this module gives it the
 //! cryptography.
 //!
@@ -53,7 +53,7 @@ use crate::certificate;
 /// Fills a buffer with random bytes.
 pub type Random = fn(&mut [u8]);
 
-/// The certificates of one machine.
+/// The certificates of one computer.
 pub struct Authority {
     provider: Arc<CryptoProvider>,
     name: &'static str,
@@ -271,7 +271,7 @@ fn grow(out: &mut Vec<u8>, mut write: impl FnMut(&mut [u8]) -> Result<usize, Opt
 // What rustls needs of a cryptography library.
 
 fn provider(random: Random) -> CryptoProvider {
-    // They live as long as the machine, whose one authority this is.
+    // They live as long as the computer, whose one authority this is.
     let random: &'static Entropy = Box::leak(Box::new(Entropy(random)));
     CryptoProvider {
         cipher_suites: vec![

@@ -15,7 +15,7 @@
 //! of them reach the thread through its wake word (`sleepq`). A park would add
 //! only costs: the kernel Worker's timer, which cannot fire in less than a
 //! millisecond on some engines, would have to cover the deadline, and every
-//! pipe write in the machine would wake that Worker while anyone slept.
+//! pipe write in the computer would wake that Worker while anyone slept.
 //!
 //! The sleeper decides signals for its own thread alone. It must not run
 //! `wait_park`'s sweep: that sweep covers every process, and consumes the mark

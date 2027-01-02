@@ -1,7 +1,7 @@
 import { test } from "./support/persistent-page";
 import { setInternalsOpen } from "./support/dock";
 import { expect, type Page } from "../playwright-test";
-import { gotoMachineOrSkip } from "./support/kandelo-machine";
+import { gotoComputerOrSkip } from "./support/kandelo-computer";
 import { typePhysicalText } from "./support/physical-typing";
 import { terminalHistoryMatching } from "./support/terminal-history";
 import { kmsDisplaySettled, kmsGeometry, modePixels } from "./support/kms-geometry";
@@ -45,12 +45,12 @@ test("Kandelo sdl2 demo (editor left + shader right, ESC quits)", async ({ page 
     };
   }, HOST_INPUT_WIRE);
   await armReplayCapture(page);
-  await gotoMachineOrSkip(page, "sdl2");
+  await gotoComputerOrSkip(page, "sdl2");
 
   await openInternals(page);
   await expect
     .poll(() => syslogText(page), { timeout: 90_000 })
-    // The image's `init.shellCommand` is what launches this machine's
+    // The image's `init.shellCommand` is what launches this computer's
     // program now, so the host logs the command it ran rather than an
     // app-side demo name.
     .toMatch(/running \/usr\/bin\/sdl2/);
@@ -60,7 +60,7 @@ test("Kandelo sdl2 demo (editor left + shader right, ESC quits)", async ({ page 
   await setInternalsOpen(page, false);
   const graphics = page.getByLabel("Computer views").getByRole("button", { name: "Graphics", exact: true });
   if (await graphics.getAttribute("aria-current") !== "true") await graphics.click();
-  const surface = page.locator(".kmachine-primary-slot:not(.is-hidden) .kmodeset-surface").first();
+  const surface = page.locator(".kcomputer-view-primary-slot:not(.is-hidden) .kmodeset-surface").first();
   const canvas = surface.locator(".kmodeset-canvas").first();
   await expect(canvas).toBeVisible({ timeout: 30_000 });
   const kmsState = () => page.locator(".kmodeset-surface").evaluateAll(elements => ({
@@ -217,7 +217,7 @@ test("Kandelo sdl2 demo (editor left + shader right, ESC quits)", async ({ page 
 });
 
 // The maintainer's own case (slice 7 round 8): a person types an SDL
-// program's command in the terminal of a kgpu display machine (not a Wayland
+// program's command in the terminal of a kgpu display computer (not a Wayland
 // session), and its keys arrive. The playground's launcher sets no
 // SDL_EVDEV_DEVICES, so SDL finds the keyboard through libudev
 // (/usr/lib/libudev.so.1, a lazy file the page fetches on first read). The
@@ -225,8 +225,8 @@ test("Kandelo sdl2 demo (editor left + shader right, ESC quits)", async ({ page 
 // grouped through a display terminal, as the Freeciv relaunch case does.
 test("an SDL program started from the terminal reads its keys through udev", async ({ page }) => {
   test.setTimeout(240_000);
-  await gotoMachineOrSkip(page, "sdl2");
-  const display = page.locator(".kmachine-primary-slot:not(.is-hidden) .kmodeset-surface").first();
+  await gotoComputerOrSkip(page, "sdl2");
+  const display = page.locator(".kcomputer-view-primary-slot:not(.is-hidden) .kmodeset-surface").first();
   const canvas = display.locator(".kmodeset-canvas").first();
   const presents = async () => Number(await display.getAttribute("data-kms-present-count"));
   const views = page.getByLabel("Computer views");
@@ -277,7 +277,7 @@ test("an SDL program started from the terminal reads its keys through udev", asy
 
 test("KMS primary scanout stays opaque between shader page flips and vblank", async ({ page }) => {
   test.setTimeout(180_000);
-  await gotoMachineOrSkip(page, "sdl2");
+  await gotoComputerOrSkip(page, "sdl2");
   const canvas = page.locator(".kmodeset-canvas").first();
   await expect(canvas).toBeVisible({ timeout: 90_000 });
   await expect(page.getByText(/Waiting for PAGE_FLIP on CRTC/)).toBeHidden({ timeout: 90_000 });
@@ -328,12 +328,12 @@ test("KMS primary scanout stays opaque between shader page flips and vblank", as
 test("SDL's default cursor follows the pointer on the kgpu display", async ({ page, browserName }) => {
   test.skip(browserName !== "chromium", "cursor plane acceptance targets Chromium");
   test.setTimeout(180_000);
-  await gotoMachineOrSkip(page, "sdl2");
+  await gotoComputerOrSkip(page, "sdl2");
   const canvas = page.locator(".kmodeset-canvas").first();
   await expect(canvas).toBeVisible({ timeout: 90_000 });
   await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 90_000 });
-  // Display-path facts (Rust GPU slice 6 ruling H4): the sdl2 computer is a
-  // kgpu display machine, so the GPU worker's presenter draws the frame
+  // Display-path facts (Rust GPU slice 6 ruling H4): the sdl2 computer has a
+  // kgpu display, so the GPU worker's presenter draws the frame
   // (label kgpu, not webgl2-gl) and composites SDL's cursor plane into it.
   // There is no kernel-worker cursor canvas to probe; the cursor is
   // observed in the sink canvas's own pixels at the pointer.
@@ -411,7 +411,7 @@ test("SDL's default cursor follows the pointer on the kgpu display", async ({ pa
 // Play-through (Rust GPU slice 7 Task 6): a person cycles the shipped
 // shader presets with the audio on. Each image preset is compiled by
 // kandelo-gl's GLSL front end and drawn; each sound preset is rendered by
-// the GPU into the PCM the machine plays through /dev/dsp. Ctrl+L loads
+// the GPU into the PCM the computer plays through /dev/dsp. Ctrl+L loads
 // the next preset of the active mode (programs/sdl2/main.c preset_cycle)
 // and logs "sdl2: preset load=NAME" after its recompile line.
 test("shader presets switch while the playground's audio plays", async ({ page }) => {
@@ -436,8 +436,8 @@ test("shader presets switch while the playground's audio plays", async ({ page }
       }
     };
   });
-  await gotoMachineOrSkip(page, "sdl2");
-  const canvas = page.locator(".kmachine-primary-slot:not(.is-hidden) .kmodeset-canvas").first();
+  await gotoComputerOrSkip(page, "sdl2");
+  const canvas = page.locator(".kcomputer-view-primary-slot:not(.is-hidden) .kmodeset-canvas").first();
   await expect(canvas).toBeVisible({ timeout: 90_000 });
   await expect(page.getByText(/Waiting for PAGE_FLIP on CRTC/)).toBeHidden({ timeout: 90_000 });
   const audio = () => page.evaluate(() => {
@@ -445,14 +445,14 @@ test("shader presets switch while the playground's audio plays", async ({ page }
     return { state: probe?.context.state, peak: probe?.peak ?? 0 };
   });
   const resetPeak = () => page.evaluate(() => { const probe = (globalThis as any).__sdl2Audio; if (probe) probe.peak = 0; });
-  // A trusted click in the editor activates the machine's real AudioContext.
+  // A trusted click in the editor activates the computer's real AudioContext.
   const box = (await canvas.boundingBox())!;
   await page.mouse.click(box.x + box.width * 0.25, box.y + box.height * 0.5);
   await expect.poll(async () => (await audio()).state, { timeout: 30_000 }).toBe("running");
   await expect.poll(async () => (await audio()).peak, { timeout: 30_000 }).toBeGreaterThan(0.01);
   // Each load is paced by the program's own log (6b-8 review I5): it prints
   // "sdl2: preset load=NAME" after the recompile line. The log goes to the
-  // machine's terminal, which is hidden while the display runs, so the case
+  // computer's terminal, which is hidden while the display runs, so the case
   // opens the Terminal view, reads the terminal history (scrollback
   // included) until the loads so far appear in order, and returns to the
   // display. The program keeps running meanwhile.

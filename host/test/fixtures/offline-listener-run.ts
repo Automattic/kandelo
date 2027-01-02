@@ -11,12 +11,12 @@ await new Promise<void>((resolve, reject) => {
 });
 const port = (guard.address() as import("node:net").AddressInfo).port;
 const bytes = new Uint8Array(readFileSync(new URL("./offline-listener.wasm", import.meta.url))).buffer;
-const machines: NodeComputer[] = [];
+const computers: NodeComputer[] = [];
 const exits: Promise<number>[] = [];
 const pids: number[] = [];
 try {
   // Both guest listeners remain live at the readiness barrier, even though
-  // a completely different machine (this Node process) owns the host port.
+  // a program outside Kandelo (this Node process) owns the host port.
   for (let index = 0; index < 2; index++) {
     let ready!: () => void;
     const listening = new Promise<void>(resolve => { ready = resolve; });
@@ -35,7 +35,7 @@ try {
         if (output.includes("READY\n")) ready();
       },
     }, { offlineEgressLink: process.argv[2] === "offline" });
-    machines.push(host);
+    computers.push(host);
     await host.start({ from: "host" });
     const exit = host.spawn(bytes.slice(0), ["offline-listener", String(port)], {
       stdin: "open",
@@ -43,11 +43,11 @@ try {
     exits.push(exit);
     await Promise.race([listening, exit.then(code => { throw new Error(`exited before listen: ${code}`); })]);
   }
-  machines.forEach((host, index) => host.setStdinData(pids[index], new Uint8Array([1])));
+  computers.forEach((host, index) => host.setStdinData(pids[index], new Uint8Array([1])));
   const codes = await Promise.all(exits);
   if (codes.some(code => code !== 0)) throw new Error(`guest exits: ${codes}`);
   console.log(JSON.stringify({ listeners: 2, overlapping: true, guestPort: port, exits: codes }));
 } finally {
-  await Promise.all(machines.map(host => host.destroy()));
+  await Promise.all(computers.map(host => host.destroy()));
   await new Promise<void>(resolve => guard.close(() => resolve()));
 }

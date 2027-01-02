@@ -16,8 +16,8 @@
  *     client's wl_shm pool by mapping its PRIME fd;
  *   - cage forks and execs the client, and exits with its status.
  *
- * cage and the client run grouped (memory-group): every machine is a kgpu
- * display machine, which gives dumb buffers only to grouped processes.
+ * cage and the client run grouped (memory-group): every computer has a kgpu
+ * display, which gives dumb buffers only to grouped processes.
  *
  * The client (programs/wlcompositor/wlclient-test.c) proves the path from
  * its side: it gets a configure, a frame callback and a presentation

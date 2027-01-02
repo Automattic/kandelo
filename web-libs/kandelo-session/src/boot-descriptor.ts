@@ -759,7 +759,7 @@ export function buildShareUrl(
 ): string {
   const host = opts.host ?? "kandelo.dev";
   const mode = opts.mode ?? "preset";
-  const pid = opts.presetId || descriptor.id || "machine";
+  const pid = opts.presetId || descriptor.id || "computer";
   switch (mode) {
     case "preset":
       return `https://${host}/c/${pid}`;

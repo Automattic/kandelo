@@ -33,7 +33,7 @@ describe("tracked demo-config checker", () => {
   });
 
   // Review Focus 3: a typo'd block is tolerated as an unknown key, so the
-  // machine would boot with defaults and no diagnostic. This is the only
+  // computer would boot with defaults and no diagnostic. This is the only
   // place that can catch it.
   it("flags a near-miss key", () => {
     expect(nearMissKeys({ runtimee: {}, init: {} }))
@@ -58,7 +58,7 @@ describe("tracked demo-config checker", () => {
     ).toThrow(/fixture\.json profiles\.node has key "runtimee" — did you mean "runtime"/);
   });
 
-  // The schema is profile-only: a machine block at the top level is rejected
+  // The schema is profile-only: a computer block at the top level is rejected
   // by validateKandeloDemoConfig itself (web-libs/kandelo-session), so this
   // checker scans one shape — profiles — instead of the same key set twice.
   it("scans profiles only, not the top level", () => {

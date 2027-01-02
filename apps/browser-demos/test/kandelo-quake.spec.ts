@@ -1,12 +1,12 @@
 import { setInternalsOpen } from "./support/dock";
 import { expect, type Locator, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
-import { gotoMachineOrSkip } from "./support/kandelo-machine";
+import { gotoComputerOrSkip } from "./support/kandelo-computer";
 import { QUAKE_ZIP_URL } from "../../../web-libs/kandelo-session/src/demo-guides";
 
 // The quake demo's launcher opens id's original shareware archive
 // (quake106.zip, ~9 MB), a file of the image that the kernel fetches when it is
-// first read. The machine then extracts id1/pak0.pak from it in-place with real
+// first read. The computer then extracts id1/pak0.pak from it in-place with real
 // tools before the software renderer paints anything. If the archive mirror is
 // unreachable (offline CI), the demo genuinely cannot run, so skip rather than
 // fail — the same policy the doom demo uses for its WAD.
@@ -47,7 +47,7 @@ async function setInternals(page: Page, open: boolean) {
   await setInternalsOpen(page, open);
 }
 
-// Both budgets run the same machine. `memoryProfile` is the dev override that
+// Both budgets run the same computer. `memoryProfile` is the dev override that
 // reproduces a host's address-space budget on any browser
 // (apps/browser-demos/pages/kandelo/kernel-host/live-setup.ts): undefined lets
 // the page detect its own, and "constrained" forces the 256 MiB-per-process
@@ -81,13 +81,13 @@ for (const [budgetLabel, memoryProfile] of BUDGETS) {
     });
     page.on("pageerror", (err) => consoleErrors.push(`pageerror: ${err.message}`));
 
-    await gotoMachineOrSkip(page, "quake", {
+    await gotoComputerOrSkip(page, "quake", {
       search: memoryProfile === undefined ? {} : { memoryProfile },
     });
     await setInternals(page, true);
 
-    // The launch wrapper is what the machine runs; it extracts the pak, then
-    // execs the engine. Confirm the machine launched the demo command.
+    // The launch wrapper is what the computer runs; it extracts the pak, then
+    // execs the engine. Confirm the computer launched the demo command.
     try {
       await expect
         .poll(() => syslogText(page), { timeout: 120_000 })
@@ -109,7 +109,7 @@ for (const [budgetLabel, memoryProfile] of BUDGETS) {
     // Satisfy the browser audio-autoplay gesture and give the framebuffer focus.
     await canvas.click();
 
-    // The real proof: after fetch (~9 MB) + in-machine extraction + engine load,
+    // The real proof: after fetch (~9 MB) + in-computer extraction + engine load,
     // the software renderer paints a colored scene (id logo / menu / level).
     // A blank or single-color canvas means nothing rendered.
     await expect
@@ -130,7 +130,7 @@ for (const [budgetLabel, memoryProfile] of BUDGETS) {
       .poll(() => distinctColors(canvas), { timeout: 30_000 })
       .toBeGreaterThan(8);
 
-    // The machine must not have reported a failed launch or an early exit.
+    // The computer must not have reported a failed launch or an early exit.
     const sys = await syslogText(page);
     expect(sys).not.toMatch(/quake.*failed/i);
     expect(sys).not.toMatch(/quake exited/i);

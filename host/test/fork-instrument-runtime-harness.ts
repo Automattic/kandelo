@@ -1,5 +1,5 @@
 import { FORK_SAVE_BUFFER_SIZE } from "../src/program/process-memory";
-import { ForkCoreMachine, type TestMappings } from "./support/fork-core-fixture";
+import { ForkCoreComputer, type TestMappings } from "./support/fork-core-fixture";
 import {
   buildForkActivationStateImports,
   type ForkActivationExceptionProvider,
@@ -40,7 +40,7 @@ const CHANNEL = 2 * PAGE;
 /** `channel - FORK_SAVE_BUFFER_SIZE`, which the kernel reads too. */
 const ANCHOR = CHANNEL - FORK_SAVE_BUFFER_SIZE;
 
-let machine: ForkCoreMachine | undefined;
+let computer: ForkCoreComputer | undefined;
 
 /** A program's mappings, from the page behind its channel on. */
 class Mappings implements TestMappings {
@@ -97,7 +97,7 @@ export class SingleActivationForkRuntime {
   ) {
     const { memory, label } = options;
     this.mappings = new Mappings(memory, options.refuses ?? (() => false));
-    this.core = (machine ??= new ForkCoreMachine()).thread(memory, label, { channel: CHANNEL, mappings: this.mappings });
+    this.core = (computer ??= new ForkCoreComputer()).thread(memory, label, { channel: CHANNEL, mappings: this.mappings });
     this.registry = new ForkActivationRegistry(`${label}: activation registry`, this.core);
     this.coordinator = new ForkProcessContinuationCoordinator(
       this.core,

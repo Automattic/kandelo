@@ -96,7 +96,7 @@ uses the complete upstream resource-limit helper and the guest's actual
 Those allocation constraints do not measure physical free or resident memory.
 `uv_get_total_memory` and `uv_get_free_memory` report what `sysinfo` says: the
 computer's memory where the host knows it, and in a browser the memory that the
-machine's programs may have together. `uv_get_available_memory` is the free
+computer's programs may have together. `uv_get_available_memory` is the free
 memory.
 Revision 6's `uv_resident_set_memory` returned `UV_ENOSYS` without changing its
 output. Revision 10 is the current reader. A null output pointer returns
@@ -195,7 +195,7 @@ The CPU reader finds one processor per `cpuN` line of `/proc/stat` and its
 model in `/proc/cpuinfo`, which says "unknown" because the host reports none;
 the speed is 0. The load reader
 uses `/proc/loadavg` and preserves the upstream leave-output-unchanged behavior
-when no measurement can be obtained. The kernel divides the machine's CPU time
+when no measurement can be obtained. The kernel divides the computer's CPU time
 evenly among its processors, because the host does not say which one ran a
 thread. This defines real queries and their failure paths; it does
 not qualify statistics, startup, or module conformance.

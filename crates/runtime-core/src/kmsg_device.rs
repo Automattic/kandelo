@@ -2,7 +2,7 @@
 //! per-open cursor.
 //!
 //! `klogctl` ([`crate::klogctl`]) cannot serve two readers at once: action 2
-//! consumes through one machine-global cursor and action 3 is a cursorless
+//! consumes through one computer-global cursor and action 3 is a cursorless
 //! snapshot. A syslog daemon tailing the ring while a person runs `dmesg`
 //! needs each of them to see every record independently, so this device gives
 //! every open its own non-destructive cursor.
@@ -66,7 +66,7 @@
 //! * `pri` is `facility * 8 + level`, as in [`crate::klogctl`]'s `<pri>`.
 //! * `ts_usec` is microseconds since the kernel's first reading of the host's
 //!   `CLOCK_MONOTONIC` (see [`crate::kmsg::KmsgRing::rebase`]), so it is
-//!   machine-relative and identical across hosts. The ring stores
+//!   computer-relative and identical across hosts. The ring stores
 //!   nanoseconds; the conversion truncates.
 //! * `flag` is `-` for a plain record and `t` when the text was truncated at
 //!   [`crate::kmsg::KMSG_MAX_TEXT_BYTES`]. `t` is Kandelo's own choice for a
@@ -231,7 +231,7 @@ pub(crate) fn readable(ofd: &OpenFileDesc) -> bool {
     cursor_of(ofd) < unsafe { crate::kmsg::global_kmsg_ring() }.head_seq()
 }
 
-/// Serializes the tests that touch the machine-global ring.
+/// Serializes the tests that touch the computer-global ring.
 #[cfg(test)]
 pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 

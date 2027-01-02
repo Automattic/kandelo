@@ -214,7 +214,7 @@
     {
       "id": "broken-sword-25",
       "title": "Broken Sword 2.5: The Return of the Templars",
-      "reason": "needs Theora video and Lua, which this ScummVM build leaves out, and its 859 MB archive does not fit the machine's filesystem"
+      "reason": "needs Theora video and Lua, which this ScummVM build leaves out, and its 859 MB archive does not fit the computer's filesystem"
     },
     {
       "id": "helga-deep-in-trouble",

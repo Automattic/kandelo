@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "../playwright-test";
-import { gotoApp, waitForMachineBootInput } from "./support/kandelo-machine";
+import { gotoApp, waitForComputerBootInput } from "./support/kandelo-computer";
 import { footFrame } from "./support/labwc-frame";
 import { typePhysicalText } from "./support/physical-typing";
 import { terminalHistoryMatching } from "./support/terminal-history";
@@ -10,8 +10,8 @@ test.skip(true, "Omarchy desktop is explicitly retired from the supported galler
 
 
 /**
- * Boot the Omarchy machine the way a visitor does: through its gallery row.
- * Machines are declared by the shell image, and the gallery row is the
+ * Boot the Omarchy computer the way a visitor does: through its gallery row.
+ * Computers are declared by the shell image, and the gallery row is the
  * tracked channel that produces `?vfs=<image>&profile=<id>`.
  */
 async function launchOmarchy(page: Page) {
@@ -21,12 +21,12 @@ async function launchOmarchy(page: Page) {
 }
 
 /**
- * Show the Internals syslog, the demo canvas, or the machine's terminal.
+ * Show the Internals syslog, the demo canvas, or the computer's terminal.
  * Internals is an overlay toggle in the dock (aria-pressed); showing the demo
  * or the terminal means closing it and selecting that view.
  */
 async function openSurface(page: Page, label: "Internals" | "Graphics" | "Terminal") {
-  if (label === "Internals") await waitForMachineBootInput(page);
+  if (label === "Internals") await waitForComputerBootInput(page);
   await setInternalsOpen(page, label === "Internals");
   if (label !== "Internals") {
     const view = page
@@ -43,7 +43,7 @@ async function syslogText(page: Page): Promise<string> {
 }
 
 /**
- * The desktop's own output. The image's command runs in the machine's login
+ * The desktop's own output. The image's command runs in the computer's login
  * shell, so the compositor and every client write their markers to that
  * terminal. Only the rows on screen are in the DOM — no scrollback — so every
  * gate below matches a marker while it is visible, and orders events by
@@ -87,7 +87,7 @@ async function expectFootPrompt(page: Page) {
   await expect.poll(async () => {
     const frame = await footFrame(page);
     if (!frame.foot) return 0;
-    const png = await page.locator(".kmachine-primary-slot:not(.is-hidden) canvas").first().screenshot();
+    const png = await page.locator(".kcomputer-view-primary-slot:not(.is-hidden) canvas").first().screenshot();
     return page.evaluate(async ([base64, rect]) => {
       const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
       const bitmap = await createImageBitmap(new Blob([bytes], {type: "image/png"}));
@@ -112,7 +112,7 @@ async function expectFootPrompt(page: Page) {
 /** Return browser keyboard capture without changing the guest pointer seat. */
 async function focusDemo(page: Page) {
   await openSurface(page, "Graphics");
-  const canvas = page.locator(".kmachine-primary-slot:not(.is-hidden) .kmodeset-canvas").first();
+  const canvas = page.locator(".kcomputer-view-primary-slot:not(.is-hidden) .kmodeset-canvas").first();
   await expect(canvas).toBeVisible();
   // The desktop fills (5,5): clicking there opens its exclusive menu and
   // steals the focus this test is checking. DOM focus sends no guest click.
@@ -165,7 +165,7 @@ async function typeUs(page: Page, text: string) {
 }
 
 const canvasLocator = (page: Page) =>
-  page.locator(".kmachine-primary-slot:not(.is-hidden) canvas").first();
+  page.locator(".kcomputer-view-primary-slot:not(.is-hidden) canvas").first();
 
 // A command the host could not run, or the launcher reporting that a desktop
 // service died before binding its socket.
@@ -179,7 +179,7 @@ const DESKTOP_FAILURE = /omarchydesktop: /;
 const OPEN_LAUNCHER = /KBD_FOCUS layer=launcher(?![\s\S]*LAUNCHER_EXIT)/;
 
 /**
- * The Omarchy machine boots the tiling compositor with the desktop shell
+ * The Omarchy computer boots the tiling compositor with the desktop shell
  * Omarchy v4 is made of — one Quickshell process drawing the wallpaper, a
  * layer-shell status bar reserving the top strip, a launcher on Alt/Option+G,
  * notifications, an on-screen display, and a lock screen, over switchable
@@ -444,7 +444,7 @@ const CLIENT_FAILURE =
  * five. The kernel fix tags each ancillary group with the byte-stream offset
  * of its send and caps each recvmsg at the next boundary. This gate hammers
  * eight launches back-to-back and asserts all eight map. (It moved here from
- * the Hyprland machine, which the image no longer carries; Omarchy tiles the
+ * the Hyprland computer, which the image no longer carries; Omarchy tiles the
  * same way.)
  */
 test("Kandelo omarchy survives a rapid 8-window launch storm without SCM_RIGHTS fd loss", async ({ page }) => {
@@ -808,7 +808,7 @@ test("Kandelo omarchy pastes text from the host clipboard into foot", async ({ p
   await focusDemo(page);
   await page.keyboard.press("ControlOrMeta+KeyV");
   await expect(page.getByTestId("kms-paste-error")).toContainText(
-    "Paste failed: the clipboard agent is not running in this machine",
+    "Paste failed: the clipboard agent is not running in this computer",
     { timeout: 30_000 },
   );
   await expect(page.getByTestId("kms-paste-error")).toHaveAttribute("role", "alert");

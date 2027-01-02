@@ -1,11 +1,11 @@
 /**
- * Run a package build inside a Kandelo machine (Node host only).
+ * Run a package build inside a Kandelo computer (Node host only).
  *
  * A cross-compiled build that compiles and runs helper programs runs them on
  * the build machine, so whatever they generate describes the build machine
  * rather than the Kandelo target. This runner lets a recipe run its whole
  * build — configure, make, helpers, compiling and linking — inside a booted
- * Kandelo machine through the guest toolchain instead.
+ * Kandelo computer through the guest toolchain instead.
  *
  * Node-only by design: the browser host has no host-directory mount backend,
  * and package builds run on the Node host. See docs/package-management.md,
@@ -28,7 +28,7 @@ export interface GuestBuildPlan {
 export interface GuestBuildRun {
   /** The kernel Wasm module bytes. */
   kernelWasm: Uint8Array;
-  /** The build image (`.vfs` or `.kandelo-disk`) the machine boots as `/`. */
+  /** The build image (`.vfs` or `.kandelo-disk`) the computer boots as `/`. */
   image: Uint8Array;
   plan: GuestBuildPlan;
   /** Receives guest stdout and stderr, in the order the host sees them. */
@@ -50,7 +50,7 @@ function arrayBufferOf(bytes: Uint8Array): ArrayBuffer {
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
 }
 
-/** Boot a machine, run the plan's command once, and tear the machine down. */
+/** Boot a computer, run the plan's command once, and tear the computer down. */
 export async function runGuestBuild(run: GuestBuildRun): Promise<GuestBuildResult> {
   const { plan } = run;
   const sdkTools = plan.sdkDriver === undefined ? undefined : { native: 0, guest: 0 };

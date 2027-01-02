@@ -108,13 +108,13 @@ with and always use the channel.
 | `mkdir`, `rmdir`, `unlink`, `rename`, `link`, `symlink`, `chmod`, `chown`, `lchown`, their `at` forms, and `utimensat` | the path, or both, name entries of host directories, and no named pipe or bound socket. On a computer that is not saved, `mkdir`, `rmdir`, `unlink` and their `at` forms run here for the rootfs, too. The kernel Worker changes everything else |
 | `ftruncate`, `fchmod`, `fchown` | the descriptor is a file in a host directory |
 | `read`, `write`, `readv`, `writev` | the descriptor is a tmpfs file whose bytes are in kernel memory (not a host-backed exchange file or group storage), a kernel pipe, an eventfd, or a connected stream socket (next row), or a file in a host directory unless a write appends ([Host directories](#host-directories)); `read` and `readv` also for a rootfs file (below), and `write` and `writev` for one of a computer that is not saved |
-| `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg` | the descriptor is a connected stream socket (`AF_UNIX` or TCP), the call has no address, and it neither passes descriptors nor could receive one ([Passing descriptors](#passing-descriptors)). Datagram sockets use the channel: a datagram's arrival pushes no wake record that names its reader. A TCP connection with a peer outside the machine has kernel pipes too, so receiving on it runs here. Sending uses the channel, because the kernel Worker then takes the bytes and hands them to the host in one entry |
+| `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg` | the descriptor is a connected stream socket (`AF_UNIX` or TCP), the call has no address, and it neither passes descriptors nor could receive one ([Passing descriptors](#passing-descriptors)). Datagram sockets use the channel: a datagram's arrival pushes no wake record that names its reader. A TCP connection with a peer outside the computer has kernel pipes too, so receiving on it runs here. Sending uses the channel, because the kernel Worker then takes the bytes and hands them to the host in one entry |
 | `copy_file_range` | the computer is not saved, both descriptors are rootfs files or such tmpfs files, each with a description of its own, and the call has no offsets |
 | `pread`, `pwrite` | the descriptor is such a tmpfs file, or a file in a host directory unless a write appends; `pread` also for a rootfs file, and `pwrite` for one of a computer that is not saved |
 | `fstat`, `lseek` | the descriptor is such a tmpfs file, a file in a host directory, a rootfs file, or a tmpfs or rootfs directory; `fstat` also on a pipe with no name, an eventfd or a stream socket |
 | `getdents64` | the descriptor is a tmpfs or rootfs directory. Directories of `/proc`, `/dev` and `/sys`, and host directories, use the channel |
 | `poll`, `ppoll`, `select`, `pselect`, `epoll_pwait` (musl's `epoll_wait` too) | the call has no signal mask and every descriptor it watches is kernel state ([Waiting for readiness](#waiting-for-readiness)). If one needs the host, the whole call uses the channel. |
-| `accept`, `accept4` | the descriptor is a listening stream socket. A connection from outside the machine is accepted here too; the kernel Worker queued it |
+| `accept`, `accept4` | the descriptor is a listening stream socket. A connection from outside the computer is accepted here too; the kernel Worker queued it |
 | `ioctl` | the request is `TIOCGWINSZ` (which `isatty` uses), `TCGETS`, `TIOCGPGRP`, `FIONBIO`, `FIOCLEX` or `FIONCLEX`, and the descriptor is not a sound stream |
 | `epoll_create`, `epoll_create1`, `epoll_ctl` | always to create a set or remove a registration; to add or change one, when the target is kernel state as for `poll`. The kernel Worker must start watching any other for a thread it has parked on the set |
 | `setsockopt`, `getsockopt`, `getsockname`, `getpeername` | the descriptor is a socket with no host connection |
@@ -142,7 +142,7 @@ belongs to.
 Every call also requires that the process is running (not stopped), that
 its `MAP_SHARED` mappings, if any, are all anonymous (below), that it has no
 attached SysV segment, and that no file has a shared file-backed mapping
-anywhere in the machine. Ordinary processes have separate linear memories, so
+anywhere in the computer. Ordinary processes have separate linear memories, so
 memory they share is a copy in each, and the copies are made to agree at every
 syscall boundary ([shared mapping
 coherence](architecture.md#shared-mapping-coherence)). For files and SysV
@@ -196,7 +196,7 @@ file read never returns short because part of it was not cached.
 | File or archive member still to be downloaded | channel, until the kernel holds all of it |
 | File on a host-backed mount | channel |
 
-- The cache takes at most 32 MiB for the whole machine, a quarter of the
+- The cache takes at most 32 MiB for the whole computer, a quarter of the
   kernel's I/O limit. A kernel with less than the default memory maximum, as
   on iOS, gives it a sixteenth, about 6 MiB there. It grows as pages are read, adds nothing to
   the kernel memory's declared maximum, and ends with the kernel memory. No
@@ -229,7 +229,7 @@ records it once, when it creates the descriptor.
   mapped this way its bytes are in group storage, so reads, writes, `fstat`,
   `lseek` and `close` on it use the channel. A rootfs file keeps its bytes and
   is read as any other. An ordinary process's shared file mapping
-  elsewhere in the machine still sends every call to the channel.
+  elsewhere in the computer still sends every call to the channel.
 - It runs a call here only while its channel is idle: no call captured there
   and no caught signal held for its completion. The call then hands libc a
   caught signal itself, with the dequeue the channel's completion uses.
@@ -278,7 +278,7 @@ And the Worker opens files there, and reads, writes, `fstat`s, truncates and
 closes open ones. It can because file descriptors in Node belong to the
 process: any Worker may use one that another opened. Which descriptor a
 kernel handle means is in a table in shared memory
-(`host/src/vfs/host-file-table.ts`), which every Worker of the machine and
+(`host/src/vfs/host-file-table.ts`), which every Worker of the computer and
 the kernel Worker add to and read.
 
 - An open to append is left to the kernel Worker, and a write that appends
@@ -295,7 +295,7 @@ the kernel Worker add to and read.
   one that starts it has not. The kernel Worker keeps Node's checks: it alone
   closes what it opened, and to close a program's file, as when a program
   exits, it asks the main thread.
-- When the machine ends, the main thread closes what is left in the table.
+- When the computer ends, the main thread closes what is left in the table.
 
 A Worker that cannot do one of these answers `ENOSYS` before it does
 anything, and the kernel leaves the call to the kernel Worker (`in_host_directory`
@@ -396,8 +396,8 @@ of the Worker that has the area, or 0.
 | Kernel stack per thread | 4 KiB (the host may ask for more) |
 | Kernel scratch per thread | 8 KiB: the channel header plus a staged path or record; larger requests fall back |
 | State of a thread's forks | 32 KiB, its stack included, made at the first call that needs it |
-| Shared lock-held stack | 1 MiB, one for the whole machine |
-| Boot stack | 32 KiB, one for the whole machine |
+| Shared lock-held stack | 1 MiB, one for the whole computer |
+| Boot stack | 32 KiB, one for the whole computer |
 
 Everything that runs with the lock held runs on the shared stack, which is
 safe because only the lock holder runs kernel code there and no step sleeps
@@ -418,7 +418,7 @@ A transfer on a kernel pipe, an eventfd or a connected stream socket that
 would block, on a blocking descriptor and without `MSG_DONTWAIT`, sleeps in
 the kernel rather than falling back. Such a socket's two directions are
 kernel pipes, whether it is a Unix socket or TCP to a peer inside or outside
-the machine (`SocketInfo::stream_pipes`), so its sleepers wait on the pipe of
+the computer (`SocketInfo::stream_pipes`), so its sleepers wait on the pipe of
 their direction. An `accept` with no connection queued sleeps the same
 way, on the accept token of its listener, which every connection queued there
 wakes. A transfer or `accept` on a socket with a timeout for its direction
@@ -444,7 +444,7 @@ past the deadline reports it when continued.
    eventfd's counter that a reader or writer can observe, a DRM sync object's
    signal included, goes through `wakeup::push_eventfd_changed`, which wakes
    that eventfd's sleepers. Generating any signal wakes every sleeper in the
-   machine, and each re-checks its own state; signals are rare enough that
+   computer, and each re-checks its own state; signals are rare enough that
    this is cheaper than finding the target's sleepers.
 4. The sleeper takes the lock again and replays the request with its retry
    token. A pending signal returns `EINTR`, and libc runs the handler, whose
@@ -594,7 +594,7 @@ failure (`trapProcessWorker` in `host/src/program/syscall-submit.ts`).
 
 A thread asleep in a direct call when the host ends its process has an idle
 channel too, but it would not look at the status until something woke it. So
-when the host ends a process or destroys the machine, it first asks the kernel
+when the host ends a process or destroys the computer, it first asks the kernel
 to end each such sleep (`kernel_channel_retire`). The kernel marks the
 thread and wakes it. A marked thread makes no more direct calls: it makes the
 call it slept in again on its channel. There the host answers it as it answers
@@ -652,7 +652,7 @@ with a message naming the dead holder's process (and thread).
 
 An in-thread call runs on what its program left of the Worker's native stack.
 No engine lets Wasm code catch a stack overflow, so one inside kernel code
-would poison the lock and stop the machine for the mistake of one program.
+would poison the lock and stop the computer for the mistake of one program.
 
 The kernel therefore makes sure of its room before it takes the lock. Each call
 first enters `kernel_direct_reserve_64k` (or `_32k`), a function whose frame is
@@ -691,11 +691,11 @@ Engines compile a Wasm function, or start interpreting it, when it is first
 called, so the first in-thread call of a kind costs more than later ones.
 Every process Worker runs the module the kernel Worker compiled, and engines
 share its code within one host process or page, so most of the cost falls
-once, on the first program of a machine to make that kind of call.
+once, on the first program of a computer to make that kind of call.
 A process's first write lock, conflict query, replacement and unlock on a
 tmpfs file together took (medians, 2026-12-22, Apple silicon):
 
-| | First program of the machine | Later programs |
+| | First program of the computer | Later programs |
 |---|---|---|
 | Node 24 | 0.34 ms | 0.01 ms |
 | Chromium 160 | 0.28 ms | 0.01 ms |
@@ -709,8 +709,8 @@ The same four calls take about 2 µs once warm.
 Nothing compiles the path ahead of time. No engine ships a standard way to
 ask for it: the WebAssembly compilation-hints proposal is off by default in
 Node 24's V8, and no browser is known to ship it. The other way is to make
-the calls early, which spends the same time at machine start, for every
-machine, whether or not a program ever locks a file.
+the calls early, which spends the same time at computer start, for every
+computer, whether or not a program ever locks a file.
 
 ## Memory cost
 
@@ -724,7 +724,7 @@ memory grew from 10.1 to 12.3 MiB.
 The host uses the direct path when the kernel has the `direct-entry` exports
 and the program imports `kandelo.syscall-submit.v1` or `.v2`; every program
 linked with the current SDK imports version 2. `directSyscalls: false` on
-`NodeMachine` or `BrowserMachine` (`KernelConfig.directSyscalls`) turns it
+`NodeComputerInternals` or `BrowserComputerInternals` (`KernelConfig.directSyscalls`) turns it
 off, and so does `KANDELO_DIRECT_SYSCALLS=0` on Node: each Worker then links the
 submit module's channel export (`DirectKernelAttachment.syscalls` is false).
 
@@ -738,7 +738,7 @@ While the kernel Worker's syscall log (`enableSyscallLog`,
 `KERNEL_SYSCALL_LOG` on Node, or `syscallLogPtrWidth: 4`) covers wasm32
 processes, no Worker runs a call itself, so the log shows every call.
 `getDirectSyscallCounts()` on
-`NodeMachine` and `BrowserMachine` reports, per syscall, how many calls ran
+`NodeComputerInternals` and `BrowserComputerInternals` reports, per syscall, how many calls ran
 directly and how many fell back.
 
 ### Attaching a Worker
@@ -856,7 +856,7 @@ MessageChannel. The browser host starts it from the process Worker entry
 (`program/browser/program-worker.ts`), so it needs no bundle of its own, and the Node
 host from `supervisor/node/supervisor-worker.ts`. Process Workers stay at nesting
 depth 2 (page or host, supervisor, process Worker). If either Worker fails,
-the host fails the machine and ends both; ending the supervisor ends every
+the host fails the computer and ends both; ending the supervisor ends every
 Worker it owns.
 
 - The supervisor owns every process and pthread Worker and the spare pool
@@ -876,7 +876,7 @@ Worker it owns.
   memory keeps the memory's whole maximum (1 GiB for a process memory)
   reserved until it is collected, and the supervisor allocates so little
   that it rarely collects. When it relayed the inits, the memories of ended
-  processes stayed reserved there until a WordPress machine could not
+  processes stayed reserved there until a WordPress computer could not
   construct another process memory while starting. The Worker's own
   messages, and its `error` and `exit`, travel over the one channel to the
   supervisor in the order the supervisor saw them, so a Worker's last
@@ -1048,8 +1048,8 @@ clear. The Worker then fences and drains as above.
 - Programs in memory groups have safe points of their own and get no checks.
 - Other engines run programs as built. They stop a terminated Worker's loop.
 
-Machine destroy asks the supervisor to end its spares (`dispose`) and waits
-for its `disposed` answer, so no spare outlives the machine. On
+Computer destroy asks the supervisor to end its spares (`dispose`) and waits
+for its `disposed` answer, so no spare outlives the computer. On
 JavaScriptCore a retiring spare first drains its prepared kernel instance
 the same way, then answers `spare_retired`.
 
@@ -1057,7 +1057,7 @@ Not closed by the wait alone: a Worker that keeps running (a thread woken
 from a direct sleep, a process whose other threads still make syscalls) can
 take the lock again between the supervisor's check and the engine stopping
 it. It is then stopped inside kernel code, the poison check after
-`terminate()` poisons the lock, and the machine fails naming it; it never
+`terminate()` poisons the lock, and the computer fails naming it; it never
 deadlocks. A thread that traps inside kernel code poisons the lock first
 (`kernel_direct_poison_if_held`), then reports a kernel fault.
 
@@ -1108,7 +1108,7 @@ twice. That cannot happen to `nanosleep`, which stays in the process Worker.
   the sleeper traps.
 - `host/test/worker-supervisor-dead-holder.test.ts`: a process Worker ends
   outright inside a direct syscall, holding the lock, while the kernel
-  Worker sleeps waiting for it; the machine fails naming the process
+  Worker sleeps waiting for it; the computer fails naming the process
   instead of hanging.
 
 - `host/test/stack-exhaustion-in-syscall.test.ts` and the browser spec of the
@@ -1137,7 +1137,7 @@ twice. That cannot happen to `nanosleep`, which stays in the process Worker.
   the channel through signals, stops, shared mappings, exit and exec
   (`direct-syscall-sleep.c`), and that the syscall log keeps every
   call on the channel. `direct-syscall-stream.c` exchanges messages in
-  lockstep over Unix stream sockets, and over TCP within the machine, once
+  lockstep over Unix stream sockets, and over TCP within the computer, once
   with both processes in their Workers and once with one of them on the
   channel, so a wakeup lost in either direction hangs it; it also covers
   signals, `SO_RCVTIMEO`, cancellation, another thread closing the socket,
@@ -1150,7 +1150,7 @@ twice. That cannot happen to `nanosleep`, which stays in the process Worker.
   `direct-syscall-accept.c` accepts connections in lockstep with another
   process and among threads, and covers what ends a waiting `accept`, socket
   options, names, `shutdown` and changes to epoll sets.
-  `direct-syscall-outside.c` is a server whose peer is outside the machine:
+  `direct-syscall-outside.c` is a server whose peer is outside the computer:
   it waits in-thread for connections, bytes and room that the host provides.
   `tcp-peer-closed.c`, which `host/test/tcp-peer-closed.test.ts` runs on Node,
   covers what sending to a closed TCP peer reports and which waits it ends.
@@ -1165,7 +1165,7 @@ twice. That cannot happen to `nanosleep`, which stays in the process Worker.
   `every_registered_change_wakes_an_in_thread_epoll_wait`: each change that
   can end a wait wakes a sleeper registered for it.
 - `apps/browser-demos/test/launch-after-idle.spec.ts`: `fork`, `exec`,
-  `posix_spawn` and `pthread_create` on a machine that has been idle, with
+  `posix_spawn` and `pthread_create` on a computer that has been idle, with
   the in-thread kernel on and off, in the three browsers. It fails if two of
   three launches meet WebKit's one-second stall.
 - `apps/browser-demos/test/bundled-process-churn.spec.ts`: a page built for
@@ -1191,7 +1191,7 @@ twice. That cannot happen to `nanosleep`, which stays in the process Worker.
   direct syscalls on and off, and the counters show which path ran.
 - `host/test/direct-host-files.test.ts`: the same for a program that opens,
   reads, writes, maps and closes files in a host directory, alone, with a
-  child and with a thread; and no descriptor outlives the machine.
+  child and with a thread; and no descriptor outlives the computer.
 - `host/test/direct-host-changes.test.ts`: the same for one that creates,
   renames, links and removes entries and changes their modes, owners and
   times, also named pipes, sockets and what it may not change; and the native
@@ -1234,4 +1234,4 @@ the features. The `vitest` suite runs the glue test on the shipped kernel.
   ([measurements](../tests/runtime-workarounds/JSC-TERMINATE-WASM-LOOP/entry.md#workaround-and-its-cost)).
   A program the host cannot add them to
   still runs, with a console warning; if it is killed while it computes, its
-  Worker runs until the machine is destroyed.
+  Worker runs until the computer is destroyed.

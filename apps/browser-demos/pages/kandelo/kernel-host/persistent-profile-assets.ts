@@ -1,11 +1,11 @@
-import type { BrowserMachine } from "@host/owner/browser/computer";
+import type { BrowserComputerInternals } from "@host/owner/browser/computer";
 import type { DemoAssetConfig } from "../../../../../web-libs/kandelo-session/src/demo-config";
 
 export const MAX_PROFILE_ASSET_BYTES = 32 * 1024 * 1024;
 
 /**
  * Fetch the files that an image's `demo.json` lists under `assets`, unless the
- * machine already has them.
+ * computer already has them.
  *
  * Kandelo's own images have none: they carry such files as deferred files with
  * a web address, which the kernel loads on first use. This is for images from
@@ -13,7 +13,7 @@ export const MAX_PROFILE_ASSET_BYTES = 32 * 1024 * 1024;
  * is mounted, at any boot, and no part of a disk's setup waits for it.
  */
 export async function ensurePersistentProfileAssets(
-  kernel: Pick<BrowserMachine, "statVfsPath" | "prepareVfsDirectory" | "writeFileToVfs" | "unlinkFileFromVfs">,
+  kernel: Pick<BrowserComputerInternals, "statVfsPath" | "prepareVfsDirectory" | "writeFileToVfs" | "unlinkFileFromVfs">,
   assets: DemoAssetConfig[],
   tick: (message: string) => void,
   assertCurrent: () => void,

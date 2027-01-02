@@ -1,8 +1,8 @@
 /** What the saved computer specs do in the page. */
-import { BrowserComputer, type BrowserMachineOptions, type BrowserMachineStartOptions, internals, browserOptions } from "../../../../host/src/owner/browser/computer";
+import { BrowserComputer, type AllBrowserOptions, type InternalBrowserStartOptions, internals, browserOptions } from "../../../../host/src/owner/browser/computer";
 
-type KernelOptions = BrowserMachineOptions;
-type Start = Partial<BrowserMachineStartOptions> & { mustExist?: boolean };
+type KernelOptions = AllBrowserOptions;
+type Start = Partial<InternalBrowserStartOptions> & { mustExist?: boolean };
 export type Fault = { fault: string; close?: "refuse" };
 
 const faultWorker = new URL("./saved-computer-fault-worker.ts", import.meta.url).href;

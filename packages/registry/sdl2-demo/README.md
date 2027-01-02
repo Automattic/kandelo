@@ -22,7 +22,7 @@ checks the linked program.
 - `sdl2-shared` (`sdl2-shared.zip`): its memory-group program
   (`shared_memory_from = "sdl2"`, fork instrumentation disabled).
 
-The SDL2 computer is a kgpu display machine and runs the grouped program.
+The SDL2 computer has a kgpu display and runs the grouped program.
 Outside a memory group the ordinary output's EGL initialization fails with
 one `kandelo-gl` diagnostic (ruling H2). Evidence:
 `host/test/kgpu-demos.test.ts`, `host/test/sdl2.test.ts` and

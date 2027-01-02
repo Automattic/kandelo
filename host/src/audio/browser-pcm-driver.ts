@@ -24,7 +24,7 @@ export interface BrowserPcmDriverOptions {
 }
 
 /**
- * One AudioContext for every machine this page ever boots.
+ * One AudioContext for every computer this page ever boots.
  *
  * [RUNTIME-WORKAROUND: WEBKIT-AUDIOWORKLET-CLOSE-LEAK]
  * Suspected WebKit defect, see the registry entry in
@@ -32,16 +32,16 @@ export interface BrowserPcmDriverOptions {
  * AudioContext that loaded an AudioWorklet module does not reap the
  * worklet's rendering thread. The context reaches "closed" and one
  * "WebCore: AudioWorklet" thread stays in the content process anyway. One
- * machine per context therefore leaked one realtime audio thread per machine
+ * computer per context therefore leaked one realtime audio thread per computer
  * switch, measured 1 -> 2 -> 3 -> 4 threads across three switches with
  * `close()` observed completing each time. V8/Chromium reaps the thread. It
  * stays "suspected" because only a thread listing shows it.
  *
  * Sharing one context sidesteps the leak deterministically: the worklet
- * module is registered once, each machine creates and tears down only its
+ * module is registered once, each computer creates and tears down only its
  * AudioWorkletNode, and the single rendering thread is a fixed cost instead
  * of a per-switch leak. It also preserves the user's audio activation across
- * machine switches, since browser autoplay policy attaches to the context.
+ * computer switches, since browser autoplay policy attaches to the context.
  *
  * `options.createContext` callers (tests, embedders) keep a private context
  * and the old close-the-context behavior.
@@ -68,7 +68,7 @@ const MAX_WORKLET_DETACH_MS = 1000;
 // after trusted input. Its lifecycle is separate from worklet memory retirement.
 const MAX_PENDING_CONTEXT_TRANSITION_MS = 3_000;
 
-/** AudioWorklet-backed physical/default PCM sink for browser machines. */
+/** AudioWorklet-backed physical/default PCM sink for browser computers. */
 export class BrowserPcmDriver {
   private readonly listeners = new Set<(state: PcmOutputState) => void>();
   private context: AudioContext | null = null;
@@ -267,7 +267,7 @@ export class BrowserPcmDriver {
 
   /**
    * Let samples already rendered by the worklet reach the physical output
-   * before machine teardown closes the AudioContext.
+   * before computer teardown closes the AudioContext.
    *
    * The shared consumer cursor advances when the worklet fills a render
    * quantum, before Web Audio's downstream buffers and the output device have
@@ -280,7 +280,7 @@ export class BrowserPcmDriver {
    *
    * This method never resumes a context, so it does not bypass browser user-
    * activation policy. Both suspension and the final wait share a bounded
-   * teardown budget so a broken AudioContext cannot wedge machine destroy.
+   * teardown budget so a broken AudioContext cannot wedge computer destroy.
    */
   async settleOutputPipeline(): Promise<void> {
     if (this.preparing) await this.preparing.catch(() => {});
@@ -386,9 +386,9 @@ export class BrowserPcmDriver {
       if (context && context.state !== "closed") await context.close();
     }
     // A shared context stays open on purpose — closing it is exactly the
-    // engine-bug trigger this driver exists to avoid, and the next machine
+    // engine-bug trigger this driver exists to avoid, and the next computer
     // will reuse it. It is suspended (or was never resumed), so an open idle
-    // context costs one rendering thread total, not one per machine.
+    // context costs one rendering thread total, not one per computer.
     this.setState("closed");
     this.listeners.clear();
     if (failures.length === 0 && contextFailures.length > 0 && !this.ownsContext) {
@@ -545,8 +545,8 @@ export class BrowserPcmDriver {
         if (context && context.state !== "closed") await context.close().catch(() => {});
       } else if (context !== null && sharedAudioContext === context) {
         // A context that failed to prepare must not be handed to the next
-        // machine. Drop the cache; closing it may leak the worklet thread on
-        // WebKit, but a broken context would strand every later machine.
+        // computer. Drop the cache; closing it may leak the worklet thread on
+        // WebKit, but a broken context would strand every later computer.
         sharedAudioContext = null;
         sharedRegisteredWorklets.clear();
         if (context.state !== "closed") await context.close().catch(() => {});

@@ -32,7 +32,7 @@ export type KernelToSupervisorMessage =
   | { type: "create"; id: number; port: MessagePort; direct?: SupervisedWorkerDirect }
   /** Terminate Worker `id` once it holds no kernel lock. */
   | { type: "terminate"; id: number }
-  /** The machine is shutting down: end the spare Workers; answered by `disposed`. */
+  /** The computer is shutting down: end the spare Workers; answered by `disposed`. */
   | { type: "dispose" };
 
 export type SupervisorToKernelMessage =
@@ -89,7 +89,7 @@ export function isInstancesDrainedMessage(value: unknown): value is InstancesDra
  * until each of its objects in every realm is collected, so the memories of
  * processes long ended stayed reserved in the supervisor until no new
  * process memory could be constructed (`fork: Out of memory` while a
- * WordPress machine started). Elsewhere a memory held this way keeps its
+ * WordPress computer started). Elsewhere a memory held this way keeps its
  * pages allocated until the supervisor collects it. Over this channel the
  * supervisor never receives a process memory.
  */

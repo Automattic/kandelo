@@ -42,7 +42,7 @@ number of tries, placed where the code needs something to have happened. A
 fixed wait usually means that the system is under-modeled or
 under-specified. Something has to be true before the code may go on, and
 nothing says what it is or tells the code when it is so. The wait hides that
-gap. It is too short on a loaded machine, too long everywhere else, and it
+gap. It is too short on a busy host system, too long everywhere else, and it
 outlives its reason.
 
 When a delay seems to be needed, or you find one:
@@ -58,7 +58,7 @@ When a delay seems to be needed, or you find one:
    it in one case that turned out slow leaves the gap in all others.
 5. Test the event in each order it can come, and that it may come late. A
    test that sleeps shows only that the sleep was long enough on that
-   machine.
+   host system.
 
 Example: the browser host waited 250 ms after it ended each Worker of a
 threaded program, and every `fork` waited for that. The fact behind it was

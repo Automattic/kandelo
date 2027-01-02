@@ -5,7 +5,7 @@ import { NodeComputer } from "../src/owner/node/computer";
 import type { UdpDatagram } from "../src/shared/types";
 
 // The kernel delivers loopback itself, so only a test hands the gateway a
-// loopback destination: it stands for a server beyond the machine.
+// loopback destination: it stands for a server beyond the computer.
 const SERVER = new Uint8Array([127, 0, 0, 1]);
 const ANY = new Uint8Array(4);
 const EHOSTUNREACH = 113;
@@ -24,7 +24,7 @@ async function serve(onMessage: (text: string, from: dgram.RemoteInfo, server: d
 const send = (network: TcpNetworkBackend, srcPort: number, dstPort: number, text: string, dstAddr = SERVER) =>
   network.sendDatagram({ srcAddr: ANY, srcPort, dstAddr, dstPort, data: new TextEncoder().encode(text) });
 
-describe("UDP beyond the machine on the Node host", () => {
+describe("UDP beyond the computer on the Node host", () => {
   it("sends nothing unless the host turned it on", async () => {
     const seen: string[] = [];
     const port = await serve((text) => { seen.push(text); });
@@ -85,7 +85,7 @@ describe("UDP beyond the machine on the Node host", () => {
     send(network, 4000, port, "hello");
     await vi.waitFor(() => expect(hostPort).toBeGreaterThan(0));
     // Any 127.0.0.0/8 address is the host's own on Linux; macOS has one, so
-    // there the stranger has to be the machine's outside address.
+    // there the stranger has to be the computer's outside address.
     const stranger = dgram.createSocket("udp4");
     servers.push(stranger);
     await new Promise<void>((resolve) => stranger.bind(0, resolve));

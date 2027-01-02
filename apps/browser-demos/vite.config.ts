@@ -361,7 +361,7 @@ function injectBlobIframeInterceptorPlaceholder(content: string): string {
  * `@kandelo-image-module32-wasm` resolves `kandelo_image_module32.wasm`, the
  * image writer pages build their boot images with, through the same resolver
  * tiers as the kernel. `@kandelo-gpu-executor32-wasm` resolves
- * `kandelo_gpu_executor32.wasm`, the kgpu display machines' GPU executor,
+ * `kandelo_gpu_executor32.wasm`, the kgpu display computers' GPU executor,
  * the same way.
  *
  * Resolution is deferred until import time so pages that don't consume
@@ -431,7 +431,7 @@ function resolveKernelArtifactsAlias(access: BinaryDevAccess): Plugin {
         );
       }
       if (pathPart === GPU_EXECUTOR32) {
-        // A kgpu display machine's GPU worker runs this module. A build
+        // A kgpu display computer's GPU worker runs this module. A build
         // without it fails here rather than ship computers that would fail
         // at boot with "this deployment does not serve the executor".
         if (sourceOnlyViteAssets !== null) {

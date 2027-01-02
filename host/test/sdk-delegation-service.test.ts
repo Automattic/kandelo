@@ -1,5 +1,5 @@
 /**
- * The SDK delegation service with a stand-in for the machine: this file plays
+ * The SDK delegation service with a stand-in for the computer: this file plays
  * the guest's filesystem, its `cc` and its rustc wrapper, so it needs the
  * sysroot and the native SDK but no guest compiler. sdk-tool-delegation.test.ts covers real guests.
  */
@@ -47,7 +47,7 @@ beforeAll(() => {
 }, 600_000);
 
 /** The part of the guest's filesystem the service reads. */
-class FakeMachine implements SdkToolDelegationHost {
+class FakeComputer implements SdkToolDelegationHost {
   accept!: (connection: HostTcpConnection) => void;
   reads = 0;
   closed = false;
@@ -138,13 +138,13 @@ class FakeMachine implements SdkToolDelegationHost {
 
 describe("the SDK delegation service", () => {
   let work: string;
-  let machine: FakeMachine;
+  let computer: FakeComputer;
   let decisions: SdkToolDecision[];
   let service: SdkToolDelegationService | undefined;
 
   beforeEach(() => {
     work = realpathSync(mkdtempSync(join(tmpdir(), "kandelo-sdk-service-test-")));
-    machine = new FakeMachine();
+    computer = new FakeComputer();
     decisions = [];
     service = undefined;
   });
@@ -155,7 +155,7 @@ describe("the SDK delegation service", () => {
 
   async function start(options: Partial<SdkToolDelegationOptions> = {}): Promise<void> {
     service = await SdkToolDelegationService.start(
-      machine, { driver, onDecision: (decision) => decisions.push(decision), ...options },
+      computer, { driver, onDecision: (decision) => decisions.push(decision), ...options },
       [{ mountPoint: "/work", hostPath: work }, { mountPoint: work, hostPath: work }],
     );
   }
@@ -167,17 +167,17 @@ describe("the SDK delegation service", () => {
     await expect(start({ programs: [] })).rejects.toThrow(/empty/);
     await expect(start({ programs: ["/bin/sh"] })).rejects.toThrow(/does not name a delegable SDK tool/);
     await expect(start({ programs: ["usr/bin/cc"] })).rejects.toThrow(/absolute guest path/);
-    expect(machine.accept).toBeUndefined();
+    expect(computer.accept).toBeUndefined();
   });
 
   it("compiles on the mount with one copy of the guest's SDK", async () => {
     writeFileSync(join(work, "a.c"), "#include <stdio.h>\nint main(void) { return puts(\"a\"); }\n");
     writeFileSync(join(work, "bad.c"), "int main(void) { return missing; }\n");
     await start();
-    expect(machine.reads).toBe(0);
+    expect(computer.reads).toBe(0);
     const runs = await Promise.all([
-      machine.cc(["a.c", "-o", "a.wasm"]), machine.cc(["-c", "a.c"]), machine.cc(["-c", "bad.c"]),
-      machine.cc(["-c", "/etc/passwd"]),
+      computer.cc(["a.c", "-o", "a.wasm"]), computer.cc(["-c", "a.c"]), computer.cc(["-c", "bad.c"]),
+      computer.cc(["-c", "/etc/passwd"]),
     ]);
     const exits = runs.map(({ answer }) => answer.get(EXIT)?.readUInt32LE(1));
     expect(exits, decisions.map((d) => d.reason).join("\n")).toEqual([0, 0, 1, undefined]);
@@ -191,16 +191,16 @@ describe("the SDK delegation service", () => {
     expect(decisions.map((d) => d.pid)).toEqual([42, 42, 42, 42]);
     expect(decisions.filter((d) => d.delegated).map((d) => d.exit)).toContainEqual({ status: 1 });
 
-    const reads = machine.reads;
-    await machine.cc(["-c", "a.c"]);
-    expect(machine.reads).toBe(reads);
+    const reads = computer.reads;
+    await computer.cc(["-c", "a.c"]);
+    expect(computer.reads).toBe(reads);
   }, 120_000);
 
   it("runs tools in the guest when the SDK cannot be copied", async () => {
-    machine.readFileRangeFromVfs = async () => null;
+    computer.readFileRangeFromVfs = async () => null;
     writeFileSync(join(work, "a.c"), "int a;\n");
     await start();
-    const { answer } = await machine.cc(["-c", "a.c"]);
+    const { answer } = await computer.cc(["-c", "a.c"]);
     expect(answer.get(REFUSE)!.toString()).toMatch(/changed while it was copied/);
     await vi.waitFor(() => expect(decisions).toMatchObject([{ pid: 42, name: "cc", delegated: false }]));
   }, 60_000);
@@ -226,7 +226,7 @@ describe("the SDK delegation service", () => {
       `!<arch>\n${"lib.rmeta/".padEnd(48)}${String(text.length).padEnd(10)}\`\n${text}`);
     core(metadata);
     writeFileSync(join(work, "lib.rs"), "");
-    const rustc = (cwd: string, args: string[], answer?: (request: Buffer) => Uint8Array) => machine.driver([
+    const rustc = (cwd: string, args: string[], answer?: (request: Buffer) => Uint8Array) => computer.driver([
       ["name", "kandelo-rustc-wrapper"], ["program", "/usr/bin/kandelo-rustc-wrapper"], ["cwd", cwd],
       ["rustc", join(guest, "bin/rustc")], ["env", "CRATE=a"], ["env", `TMPDIR=${work}`], ["env", "LD_PRELOAD=/x.so"],
       ...args.map((arg) => ["arg", arg]),
@@ -258,12 +258,12 @@ describe("the SDK delegation service", () => {
   it("runs a compiler in the guest when the build machine has none for it", async () => {
     await start();
     const request = [["name", "kandelo-rustc-wrapper"], ["program", "/usr/bin/kandelo-rustc-wrapper"], ["cwd", "/work"]];
-    expect((await machine.driver(request)).answer.get(REFUSE)!.toString()).toMatch(/no rustc for guests/);
+    expect((await computer.driver(request)).answer.get(REFUSE)!.toString()).toMatch(/no rustc for guests/);
     const go = [["name", "kandelo-go-tool"], ["program", "/usr/bin/clang"], ["cwd", "/work"]];
-    expect((await machine.driver(go)).answer.get(REFUSE)!.toString()).toMatch(/no Go tools for guests/);
+    expect((await computer.driver(go)).answer.get(REFUSE)!.toString()).toMatch(/no Go tools for guests/);
     await service!.close();
     await start({ env: { ...process.env, WASM_POSIX_GUEST_RUSTC: join(work, "none") } });
-    expect((await machine.driver(request)).answer.get(REFUSE)!.toString()).toMatch(/cannot run WASM_POSIX_GUEST_RUSTC/);
+    expect((await computer.driver(request)).answer.get(REFUSE)!.toString()).toMatch(/cannot run WASM_POSIX_GUEST_RUSTC/);
   }, 60_000);
 
   it("runs the Go tools of the guest's release natively", async () => {
@@ -278,7 +278,7 @@ describe("the SDK delegation service", () => {
     `, { mode: 0o755 });
     writeFileSync(join(guest, "VERSION"), "go9.9\ntime 2027-01-01T00:00:00Z\n");
     for (const file of ["a.go", "a.a"]) writeFileSync(join(work, file), "");
-    const go = async (tool: string, args: string[], cwd = work) => (await machine.driver([
+    const go = async (tool: string, args: string[], cwd = work) => (await computer.driver([
       ["name", "kandelo-go-tool"], ["program", "/usr/bin/clang"], ["cwd", cwd], ["env", "GOOS=kandelo"], ["env", "GOARCH=wasm32"],
       ...[join(guest, "pkg/tool/kandelo_wasm32", tool), ...args].map((arg) => ["arg", arg]),
     ])).answer;
@@ -299,21 +299,21 @@ describe("the SDK delegation service", () => {
     expect(await refusal("compile", ["a.go"])).toMatch(/go9\.8, not the build machine's go9\.9/);
   }, 60_000);
 
-  it("kills a tool whose guest is gone, and everything when the machine is", async () => {
+  it("kills a tool whose guest is gone, and everything when the computer is", async () => {
     // Reading a FIFO nobody writes, the compiler waits for ever.
     execFileSync("mkfifo", [join(work, "wait.c")]);
     await start();
     const directory = dirname(service!.socket);
-    await machine.cc(["-c", "wait.c"], { leave: true });
+    await computer.cc(["-c", "wait.c"], { leave: true });
     await vi.waitFor(() => expect(decisions).toMatchObject([{ delegated: true, exit: { signal: "KILL" } }]));
 
-    const pending = machine.cc(["-c", "wait.c"]);
+    const pending = computer.cc(["-c", "wait.c"]);
     const native = () => execFileSync("/bin/ps", ["-axo", "command="], { encoding: "utf8" }).includes(work);
     await vi.waitFor(() => expect(native()).toBe(true), 10_000);
     await service!.close();
     await pending;
     expect(native()).toBe(false);
     expect(existsSync(directory)).toBe(false);
-    expect(machine.closed).toBe(true);
+    expect(computer.closed).toBe(true);
   }, 60_000);
 });

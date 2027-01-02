@@ -1,4 +1,4 @@
-//! The machine's one pointer: what a pointer or wheel event at the host means.
+//! The computer's one pointer: what a pointer or wheel event at the host means.
 //!
 //! A host reports where the pointer is on a screen of a given size, or how far
 //! it moved, with a snapshot of its buttons (`shared::host_input_wire`). This

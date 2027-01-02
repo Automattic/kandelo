@@ -38,7 +38,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use wasm_posix_shared::mode::S_IFIFO;
 use wasm_posix_shared::Errno;
-use wasm_posix_shared::device_notice_wire::KIND_MACHINE_REQUEST;
+use wasm_posix_shared::device_notice_wire::KIND_COMPUTER_REQUEST;
 
 use super::batches::{self, Notification};
 use super::ids::ExchangeId;
@@ -324,7 +324,7 @@ pub fn give_up(request: u32) {
 }
 
 fn go_on(request: u32) {
-    crate::device_notice::push_once(KIND_MACHINE_REQUEST, request);
+    crate::device_notice::push_once(KIND_COMPUTER_REQUEST, request);
 }
 
 /// Look at every stream whose pipe changed. The request that waits for room in

@@ -1,6 +1,6 @@
-// A request from inside the machine to open a terminal running a command.
+// A request from inside the computer to open a terminal running a command.
 //
-// A program in the machine publishes it as a Kandelo exchange output of type
+// A program in the computer publishes it as a Kandelo exchange output of type
 // TERMINAL_REQUEST_MIME (the image's `kandelo-page-terminal` helper does). The
 // browser app opens a new terminal tab for it, as it does for an activity,
 // and types the command at that terminal's prompt: the user sees what ran,
@@ -9,7 +9,7 @@
 //
 // The command runs as the terminal's own login user, the same account a
 // guest publisher already is, so a request grants nothing a program in the
-// machine could not do itself. It is still untrusted input: it is typed into
+// computer could not do itself. It is still untrusted input: it is typed into
 // a shell, so it must be one line with no control characters, and it is shown
 // to the user, so it is bounded.
 
@@ -27,9 +27,9 @@ export interface TerminalRequest {
    * The command draws on a display: whatever holds the display is stopped
    * first and the display view is brought forward, as for a graphical
    * activity. "framebuffer" is `/dev/fb0` (and, on a computer that is not
-   * a kgpu display machine, an old-stack KMS program, whose pane the page
+   * a kgpu display computer, an old-stack KMS program, whose pane the page
    * shows once it takes the display). "kms" is the KMS display of a
-   * computer that has one: on a kgpu display machine the command runs in a
+   * computer that has one: on a kgpu display computer the command runs in a
    * memory group, as a kgpu program must (Rust GPU slice 6 ruling H6), and
    * a computer without a KMS display refuses it.
    */

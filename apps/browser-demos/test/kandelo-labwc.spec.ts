@@ -1,6 +1,6 @@
 import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
-import { gotoMachine, waitForMachineBootInput } from "./support/kandelo-machine";
+import { gotoComputer, waitForComputerBootInput } from "./support/kandelo-computer";
 import { setInternalsOpen } from "./support/dock";
 import { typePhysicalText } from "./support/physical-typing";
 import { footFrame, menuChange, panelStart, type Frame, type Rect } from "./support/labwc-frame";
@@ -11,7 +11,7 @@ test.skip(true, "labwc is retired (maintainer ruling M4): its source is kept, bu
 test.use({ headless: true });
 
 async function openSurface(page: Page, label: "Internals" | "Graphics" | "Terminal") {
-  if (label === "Internals") await waitForMachineBootInput(page);
+  if (label === "Internals") await waitForComputerBootInput(page);
   // Real display clicks capture the browser pointer. Follow the shipped
   // Escape-to-release interaction before selecting controls outside the guest.
   if (await page.evaluate(() => document.pointerLockElement !== null)) {
@@ -27,12 +27,12 @@ async function openSurface(page: Page, label: "Internals" | "Graphics" | "Termin
     if ((await view.getAttribute("aria-current")) !== "true") await view.click();
   }
 }
-const canvas = (page: Page) => page.locator(".kmachine-primary-slot:not(.is-hidden) .kmodeset-canvas").first();
+const canvas = (page: Page) => page.locator(".kcomputer-view-primary-slot:not(.is-hidden) .kmodeset-canvas").first();
 async function chipText(page: Page) {
   return (await page.locator(".kdemo-surface-controls").filter({ hasText: "flips" }).allInnerTexts()).join(" ");
 }
 async function displayOwner(page: Page) {
-  const owner = await page.locator(".kmachine-primary .kmodeset-surface").getAttribute("data-kms-owner-pid");
+  const owner = await page.locator(".kcomputer-view-primary .kmodeset-surface").getAttribute("data-kms-owner-pid");
   return owner === null ? Number.NaN : Number(owner);
 }
 async function terminalText(page: Page) {
@@ -67,7 +67,7 @@ async function footProcesses(page: Page, count: number, returnToDemo = true) {
  */
 test("Kandelo labwc moves decorated foot windows, changes focus and exits cleanly", async ({ page }) => {
   test.setTimeout(480_000);
-  await gotoMachine(page, "labwc");
+  await gotoComputer(page, "labwc");
   await openSurface(page, "Internals");
   await expect.poll(async () => (await page.locator(".ksys-line").allInnerTexts()).join("\n"), { timeout: 180_000 })
     .toMatch(/running .*\/usr\/bin\/labwc/);

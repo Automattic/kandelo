@@ -41,12 +41,12 @@ export function mountDelayedPtyShell(
     getStatus: () => "running",
     subscribeStatus: () => () => {},
     // Shell reads the web preview to decide whether a loopback URL printed in
-    // the terminal is reachable. This fixture has no machine behind it, so
+    // the terminal is reachable. This fixture has no computer behind it, so
     // report no preview rather than omitting the methods — a partial double
     // makes the component throw instead of failing the assertion under test.
     getWebPreview: () => null,
     subscribeWebPreview: () => () => {},
-    // Shell's drop target reads the machine's exchange while rendering. No
+    // Shell's drop target reads the computer's exchange while rendering. No
     // kernel backs this fixture, so give it an exchange attached to none (no
     // consumer) rather than omitting the method.
     getExchange: () => exchange,

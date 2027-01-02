@@ -68,7 +68,7 @@ retirement pace, its collection-pressure hook and its refusal retry all
 compensate with timers and deadlines. Keep ownership and correctness
 independent of collection; let timing decide only when a waiting allocation
 proceeds, and point each timing-based site's WHY comment at that section. The
-machine's filesystem metadata and caches live in the kernel's linear memory
+computer's filesystem metadata and caches live in the kernel's linear memory
 (see `docs/architecture.md`, "Filesystem"). Ephemeral rootfs/tmpfs content
 also remains resident, but experimental persistent image data uses positioned
 host storage and bounded Rust caches; its logical capacity and file lengths
@@ -114,7 +114,7 @@ Before and after host work, ask: "What does this look like on the other host?"
 
 ## Persistent browser realms must not own guest address spaces
 
-Browser main and the page-wide AudioContext outlive individual machines.
+Browser main and the page-wide AudioContext outlive individual computers.
 Never send them a kernel/process `WebAssembly.Memory`, its shared backing,
 or a view into it. A tiny subarray retains the entire backing reservation;
 nulling a field, disconnecting a node, and low RSS do not prove reclamation.
@@ -132,7 +132,7 @@ handlers; a JavaScript-thrown RuntimeError is catchable by Wasm handlers.
 Preserve Rust's exit status and avoid guest deallocators on retired channels.
 
 For ownership, memory-ceiling, audio, framebuffer, graphics-lifecycle, or
-machine-teardown changes, run `./run.sh test browser-memory`. See the
+computer-teardown changes, run `./run.sh test browser-memory`. See the
 [validation contract](validation.md#browser-memory-regression-gate) for its
 scope and native Safari follow-up. A clean merge with another graphics branch
 does not replace rerunning this gate on the combined tree and its artifacts.
@@ -160,7 +160,7 @@ A host reports facts through `ProgramDriver` (`host/src/kernel/program-driver.ts
 and performs the effects it gets back. Do not end a Worker, release a lease or
 detach a process beside it. What one engine does differently belongs in that
 host's `ProgramPlatform` record (`host/src/kernel/program-runtime.ts`). When you change a rule, extend the test
-that runs the machine through every order of events (`tests.rs` there).
+that runs the computer through every order of events (`tests.rs` there).
 
 If a deferred Worker factory throws before returning its backing handle,
 the host has no listener that can receive an ownership fence. Proceed with

@@ -24,7 +24,7 @@ export interface ClipboardPasteFailure {
 }
 
 const CAUSES: Record<ClipboardPasteFailureReason, string> = {
-  "no-agent": "the clipboard agent is not running in this machine",
+  "no-agent": "the clipboard agent is not running in this computer",
   "too-large": "the clipboard holds more than 1 MiB of text",
   "invalid-text": "the clipboard text is not valid UTF-8",
   "agent-error": "the clipboard agent could not set the selection",

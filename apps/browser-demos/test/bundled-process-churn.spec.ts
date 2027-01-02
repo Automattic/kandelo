@@ -14,7 +14,7 @@ import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
 // A shell script starts hundreds of programs, two or three alive at a time.
 // JavaScriptCore charges each process memory's whole 1 GiB maximum against a
-// pool about as large as the machine's physical memory, and gives it back
+// pool about as large as the host system's physical memory, and gives it back
 // only when every Worker that held the memory has ended. If ended processes'
 // Workers stay alive, fork fails with "Out of memory" after a few dozen
 // programs (host/src/program/keep-reachable.ts describes how that happened). A
@@ -30,7 +30,7 @@ const repository = resolve(import.meta.dirname, "../../..");
 const page = resolve(import.meta.dirname, "fixtures/bundled-kernel.html");
 
 /** Each round uses two process memories, the fork child's and exec's: at
- * least four times what a pool of this machine's size holds. */
+ * least four times what a pool of this computer's size holds. */
 const ROUNDS = Math.max(100, Math.ceil((2 * totalmem()) / 2 ** 30));
 
 /** The page passes the kernel and image itself, so the defaults are absent. */

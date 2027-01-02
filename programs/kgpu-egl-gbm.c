@@ -1,5 +1,5 @@
 /*
- * kgpu-egl-gbm: EGL on GBM with kandelo-gl, on a kgpu display machine
+ * kgpu-egl-gbm: EGL on GBM with kandelo-gl, on a kgpu display computer
  * (Rust GPU slice 5 Task 9), for host/test/kgpu-display.test.ts and
  * apps/browser-demos/test/kgpu-egl-gbm.spec.ts.
  *

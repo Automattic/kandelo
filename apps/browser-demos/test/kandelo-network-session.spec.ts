@@ -1,6 +1,6 @@
 import { expect, type Browser, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
-import { gotoMachine, machineUrl } from "./support/kandelo-machine";
+import { gotoComputer, computerUrl } from "./support/kandelo-computer";
 import { runTerminalCommand } from "./support/terminal-command";
 import { configureNewComputer, currentComputerMetadata } from "./support/computer-library";
 import { readFileSync } from "node:fs";
@@ -43,7 +43,7 @@ async function terminalLines(page: Page): Promise<string> {
   if (await demo.isEnabled()) await demo.click();
   return text;
 }
-/** Type a command at the machine's shell prompt, as a person would. */
+/** Type a command at the computer's shell prompt, as a person would. */
 async function typeAtPrompt(page: Page, command: string) {
   await page.getByRole("button", { name: "Terminal", exact: true }).click();
   await page.locator(".kshell-host").first().click();
@@ -54,8 +54,8 @@ const members = (page: Page) => page.getByRole("list", { name: "Computers in thi
 
 test("package activity invitations reject incompatible procedures and do not launch after a failed join", async ({ page, baseURL }) => {
   test.setTimeout(300_000);
-  // An invitation link names the machine image, never a saved computer.
-  const url = new URL(await machineUrl(page, "shell"), baseURL);
+  // An invitation link names the computer image, never a saved computer.
+  const url = new URL(await computerUrl(page, "shell"), baseURL);
   url.searchParams.set("network", "abcdefghijklmnopqrstuvwxyz");
   const bytes = readFileSync(new URL("../../../packages/registry/termchat/sessions.json", import.meta.url));
   const offer: SessionOffer = { version: 1, package: "termchat", packageVersion: "1.3.1", manifestSha256: "f".repeat(64), offer: "chat", values: { name: "alice" } };
@@ -78,7 +78,7 @@ test("package activity invitations reject incompatible procedures and do not lau
 test("package activity invitations join before starting termchat in a fresh terminal", async ({ browser, page, browserName }) => {
   test.skip(browserName !== "chromium", "the local ICE fixture uses Chromium's loopback candidate flag");
   test.setTimeout(480_000);
-  await gotoMachine(page, "shell");
+  await gotoComputer(page, "shell");
   await running(page);
   await page.getByRole("button", { name: "Network session: not connected", exact: true }).click();
   const offer = page.getByRole("form", { name: "Host activity" });
@@ -119,7 +119,7 @@ test("package activity invitations join before starting termchat in a fresh term
 test("an already-running termchat can be offered without restarting it", async ({ browser, page, browserName }) => {
   test.skip(browserName !== "chromium", "the local ICE fixture uses Chromium's loopback candidate flag");
   test.setTimeout(480_000);
-  await gotoMachine(page, "shell");
+  await gotoComputer(page, "shell");
   await running(page);
   await typeAtPrompt(page, "termchat -u alice; echo original_termchat_exit=$?");
   const screen = (target: Page) => target.locator(".kshell-host:visible .xterm-rows").innerText();
@@ -159,7 +159,7 @@ test("an already-running termchat can be offered without restarting it", async (
 });
 
 async function host(page: Page, name: string, profile = "shell"): Promise<string> {
-  await gotoMachine(page, profile);
+  await gotoComputer(page, profile);
   await running(page);
   await page.getByRole("button", { name: "Network session: not connected", exact: true }).click();
   await page.getByLabel("Session name").fill(name);
@@ -181,7 +181,7 @@ async function join(browser: Browser, link: string, expected: string) {
   await page.goto(link, { waitUntil: "domcontentloaded" });
   await running(page);
   // The room token is read into memory and kept out of the address bar, so
-  // Share links and machine switches cannot carry it on.
+  // Share links and computer switches cannot carry it on.
   expect(new URL(page.url()).searchParams.has("network")).toBe(false);
   expect((await currentComputerMetadata(page)).profileId).toBe(new URL(link).searchParams.get("profile"));
   // The link opens the panel but never joins on its own.
@@ -194,7 +194,7 @@ async function join(browser: Browser, link: string, expected: string) {
 test("Doom's package offer acquires a WAD from bare shell and sends it to the player over WebRTC", async ({ browser, page, browserName }) => {
   test.skip(browserName !== "chromium", "the local ICE fixture uses Chromium's loopback candidate flag");
   test.setTimeout(480_000);
-  await gotoMachine(page, "shell");
+  await gotoComputer(page, "shell");
   await running(page);
   expect((await runTerminalCommand(page, "test ! -f /tmp/kandelo-doom.wad")).exitCode).toBe(0);
   await page.getByRole("button", { name: "Network session: not connected", exact: true }).click();
@@ -301,7 +301,7 @@ test("computers join one hosted session from its link and talk over guest TCP", 
   test.setTimeout(480_000);
   const link = await host(page, "LAN party");
   const shared = new URL(link);
-  // The invitation opens the host's machine, and carries no script.
+  // The invitation opens the host's computer, and carries no script.
   expect([...shared.searchParams.keys()].sort()).toEqual(["network", "networkName", "profile", "vfs"]);
   expect(shared.searchParams.get("profile")).toBe("shell");
   const hostImage = rootImage(await currentComputerMetadata(page));
@@ -312,7 +312,7 @@ test("computers join one hosted session from its link and talk over guest TCP", 
   const first = await join(browser, link, "10.89.0.2");
   const second = await join(browser, link, "10.89.0.3");
   try {
-    // A joiner boots the machine the host set the session up on.
+    // A joiner boots the computer the host set the session up on.
     expect(rootImage(await currentComputerMetadata(first.page))).toBe(hostImage);
     await expect(members(page)).toHaveCount(3);
     await expect(members(first.page)).toHaveCount(3);
@@ -424,7 +424,7 @@ test("a link to a session that does not exist fails visibly", async ({ page }) =
 test("a joiner can pick a different computer before joining", async ({ browser, page, browserName }) => {
   test.skip(browserName !== "chromium", "the local ICE fixture uses Chromium's loopback candidate flag");
   test.setTimeout(480_000);
-  const link = await host(page, "Mixed machines");
+  const link = await host(page, "Mixed computers");
   const context = await browser.newContext(localIceContextOptions);
   const joiner = await context.newPage();
   try {
@@ -489,7 +489,7 @@ test("Quake's own multiplayer menu hosts a game another computer finds and joins
 
 test("one invitation form creates a plain invite, preserves or replaces the room, and leaves", async ({ page }) => {
   test.setTimeout(300_000);
-  await gotoMachine(page, "shell"); await running(page);
+  await gotoComputer(page, "shell"); await running(page);
   await page.getByRole("button", { name: "Network session: not connected", exact: true }).click();
   const form = page.getByRole("form", { name: "Host activity" });
   await expect(page.getByRole("button", { name: "Create session", exact: true })).toHaveCount(0);
@@ -536,7 +536,7 @@ for (const dependencyMode of ["known hint", "uploaded hint", "uploaded peer"] as
     const manifest = JSON.parse(readFileSync(new URL("../../../packages/registry/fbdoom/sessions.json", import.meta.url), "utf8"));
     const source = manifest.dependencies[0].sources[0];
     const file = dependencyMode.startsWith("uploaded") ? await (await request.get(source.url)).body() : null;
-    await gotoMachine(page, "shell"); await running(page);
+    await gotoComputer(page, "shell"); await running(page);
     await page.getByRole("button", { name: "Network session: not connected", exact: true }).click();
     const form = page.getByRole("form", { name: "Host activity" });
     await form.getByLabel("Activity", { exact: true }).selectOption("fbdoom/game");

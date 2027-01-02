@@ -1,6 +1,6 @@
 // Mounts the boot screen over a real ActiveComputer so a test can drive the
 // VFS image progress channel directly. Nothing here stubs the UI: the bar
-// under test is the one the Kandelo page renders while a machine boots.
+// under test is the one the Kandelo page renders while a computer boots.
 
 import * as React from "react";
 import * as ReactDOM from "react-dom/client";
@@ -12,14 +12,14 @@ import "../../pages/kandelo/styles.css";
 
 import { ActiveComputerProvider } from "../../pages/kandelo/kernel-host/react";
 import { Shell } from "../../pages/kandelo/panes/Shell";
-import { MachineProgressOverlay } from "../../pages/kandelo/panes/MachineProgressOverlay";
+import { ComputerProgressOverlay } from "../../pages/kandelo/panes/ComputerProgressOverlay";
 import {
   ActiveComputer,
-  type MachineProgress,
+  type ComputerProgress,
 } from "../../../../web-libs/kandelo-session/src/kernel-host";
 
 export interface BootProgressFixture {
-  setProgress(progress: MachineProgress | null): void;
+  setProgress(progress: ComputerProgress | null): void;
   finishBoot(): void;
   unmount(): void;
 }
@@ -31,13 +31,13 @@ export function mountBootScreen(container: HTMLElement): BootProgressFixture {
     React.createElement(
       ActiveComputerProvider,
       { host },
-      React.createElement(MachineProgressOverlay, {}),
+      React.createElement(ComputerProgressOverlay, {}),
       React.createElement(Shell, {}),
     ),
   );
   return {
     setProgress(progress) {
-      host.setMachineProgress(progress);
+      host.setComputerProgress(progress);
     },
     finishBoot() {
       host.setStatus("running");

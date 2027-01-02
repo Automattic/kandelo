@@ -3,7 +3,7 @@
 import { expect, test, type Page, type Worker } from '../../apps/browser-demos/node_modules/@playwright/test/index.mjs';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { gotoMachine } from '../../apps/browser-demos/test/support/kandelo-machine';
+import { gotoComputer } from '../../apps/browser-demos/test/support/kandelo-computer';
 import { typePhysicalText } from '../../apps/browser-demos/test/support/physical-typing';
 import { painted, isLauncher } from '../../apps/browser-demos/test/support/scummvm-paint';
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from '../../apps/browser-demos/test/support/browser-memory-boundary';
@@ -19,7 +19,7 @@ const viewportMatch = /^(\d+)x(\d+)$/.exec(viewportText);
 if (!viewportMatch) throw new Error('Fixed desktop probe viewport must be WIDTHxHEIGHT');
 const viewport = { width: Number(viewportMatch[1]), height: Number(viewportMatch[2]) };
 test.use({ headless: !native, viewport, deviceScaleFactor: 1 });
-const canvas = (page: Page) => page.locator('.kmachine-primary-slot:not(.is-hidden) canvas.kmodeset-canvas').first();
+const canvas = (page: Page) => page.locator('.kcomputer-view-primary-slot:not(.is-hidden) canvas.kmodeset-canvas').first();
 type Process = { pid: number; comm: string; state: string; cmdline: string };
 const processes = (worker: Worker): Promise<Process[]> => worker.evaluate(() => (globalThis as any).__kperf.procs());
 
@@ -29,7 +29,7 @@ test('desktop cursor pixel method on real Foot and ScummVM', async ({ page, brow
   expect(out && matcher && (!native || process.env.KPERF_NATIVE_CAPTURE_BIN), 'Private output and compiled shared matcher are required').toBeTruthy();
   const errors: string[] = []; page.on('pageerror', e => errors.push(e.message));
   await installBrowserMemoryBoundaryProbe(page);
-  await gotoMachine(page, 'sway');
+  await gotoComputer(page, 'sway');
   let worker: Worker | undefined;
   await expect.poll(async () => {
     for (const w of page.workers().filter(w => w.url().includes('kernel-worker'))) {

@@ -1,6 +1,6 @@
 import { expect } from "../playwright-test";
 import { test } from "./support/persistent-page";
-import { gotoApp } from "./support/kandelo-machine";
+import { gotoApp } from "./support/kandelo-computer";
 import { runTerminalCommand } from "./support/terminal-command";
 
 test("the shell loads a script font on first use and reuses it", async ({ page }) => {

@@ -3,7 +3,7 @@ import { test } from "./support/persistent-page";
 import { encodeBootDescriptor } from "../../../web-libs/kandelo-session/src/boot-descriptor";
 import { createInlineBootInput } from "../../../web-libs/kandelo-session/src/boot-inputs";
 import type { BootDescriptor, BootInput } from "../../../web-libs/kandelo-session/src/kernel-host";
-import { gotoMachine } from "./support/kandelo-machine";
+import { gotoComputer } from "./support/kandelo-computer";
 import { clickDockTool } from "./support/dock";
 import { terminalHistoryMatching } from "./support/terminal-history";
 
@@ -71,7 +71,7 @@ test("a #k1= boot link runs its script in the initial shell @slow", async ({ pag
       bytes: new Uint8Array(),
     })],
   );
-  await gotoMachine(page, "shell", { hash: fragment });
+  await gotoComputer(page, "shell", { hash: fragment });
   await expect(page.locator(".xterm-rows").first()).toBeVisible({
     timeout: 180_000,
   });
@@ -107,7 +107,7 @@ test("a #k1= boot link script sees the visible terminal's size @slow", async ({ 
   // runner reaches the PTY without a terminal of its own; it must not shrink
   // the winsize the visible terminal set, or the editor draws in a corner.
   const fragment = await scriptFragment('echo "winsize:$(stty size)"\n');
-  await gotoMachine(page, "shell", { hash: fragment });
+  await gotoComputer(page, "shell", { hash: fragment });
   await expect(page.locator(".xterm-rows").first()).toBeVisible({
     timeout: 180_000,
   });
@@ -120,7 +120,7 @@ test("a #k1= boot link script sees the visible terminal's size @slow", async ({ 
 });
 
 test("a malformed #k1= fragment fails loudly instead of booting", async ({ page }) => {
-  await gotoMachine(page, "shell", { hash: "k1=!!!not-base64url!!!" });
+  await gotoComputer(page, "shell", { hash: "k1=!!!not-base64url!!!" });
   await expect(
     page.getByText("Rejected #k1= boot link fragment", { exact: false }),
   ).toBeVisible({ timeout: 30_000 });
@@ -128,7 +128,7 @@ test("a malformed #k1= fragment fails loudly instead of booting", async ({ page 
 });
 
 test("gallery navigation drops a boot-link fragment", async ({ page }) => {
-  await gotoMachine(page, "shell");
+  await gotoComputer(page, "shell");
   const next = await page.evaluate(async () => {
     const { galleryItemUrl } = await import("/pages/kandelo/url-state.ts");
     return galleryItemUrl(
@@ -149,7 +149,7 @@ test("gallery navigation drops a boot-link fragment", async ({ page }) => {
 
 test("share dialog authors a script link that runs on open @slow", async ({ page, context }) => {
   test.setTimeout(300_000);
-  await gotoMachine(page, "shell");
+  await gotoComputer(page, "shell");
   await expect(page.locator(".xterm-rows").first()).toBeVisible({
     timeout: 180_000,
   });

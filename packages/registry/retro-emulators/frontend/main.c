@@ -276,7 +276,7 @@ static void dsp_open(double sample_rate)
  * terminal, after asking it for key codes instead of characters (KDSKBMODE).
  * Started any other way (a Kandelo exchange handler runs it for a dropped
  * ROM, with stdin on /dev/null), there is no terminal to read, so it reads
- * the machine's keyboard device instead, as a Linux kiosk program would.
+ * the computer's keyboard device instead, as a Linux kiosk program would.
  * Only one source is read: the view feeds both, and reading both would see
  * every key twice. */
 #define KEYBOARD_DEVICE "/dev/input/event0"

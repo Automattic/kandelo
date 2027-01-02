@@ -1,17 +1,17 @@
 import webStackSource from "../../../../../packages/registry/web-stack-vfs/demo.json?raw";
 import wordpressFamilySource from "../../../../../packages/registry/wordpress-family-vfs/demo.json?raw";
-// The gallery LISTING's view of every first-party machine, aggregated from
+// The gallery LISTING's view of every first-party computer, aggregated from
 // the tracked `*-demo.json` sources rather than from built images.
 //
 // Two rules this module exists to keep:
 //
-// 1. **Listing only, never boot.** `bootProfile` reads the machine it is
+// 1. **Listing only, never boot.** `bootProfile` reads the computer it is
 //    about to run from that image's own baked `/etc/kandelo/demo.json` and
 //    from nothing else. This aggregate feeds the gallery's title/summary/
 //    accent/glyph and nothing that decides what runs, so the two cannot
 //    disagree in a way that changes behavior.
 // 2. **A fresh worktree has zero `.kandelo-disk` files.** Aggregating the tracked
-//    SOURCES is what lets the gallery list a machine whose image has not
+//    SOURCES is what lets the gallery list a computer whose image has not
 //    been built yet (see gallery-roster.ts's availability model), instead of
 //    silently dropping the entry or throwing at boot time.
 //
@@ -68,10 +68,10 @@ function shellListingConfig(
 }
 
 /**
- * Tracked machine metadata by VFS product id — the same ids the gallery
+ * Tracked computer metadata by VFS product id — the same ids the gallery
  * roster names. A product missing from this map simply has no tracked
  * listing content; `resolveEntryAvailability` reports that as an
- * unresolvable product rather than the caller inventing a machine.
+ * unresolvable product rather than the caller inventing a computer.
  */
 export const TRACKED_DEMO_CONFIG_BY_PRODUCT: Readonly<
   Record<string, KandeloDemoConfig>

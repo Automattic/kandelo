@@ -17,7 +17,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { gotoApp, gotoMachineOrSkip, waitForMachineBootInput } from "./support/kandelo-machine";
+import { gotoApp, gotoComputerOrSkip, waitForComputerBootInput } from "./support/kandelo-computer";
 import { kmsGeometry, modePixelToClient, modePixels, sinkCanvas } from "./support/kms-geometry";
 import { armReplayCapture, markReplayCapture, recordingReplays } from "./support/kgpu-replay-capture";
 import { isLauncher, painted } from "./support/scummvm-paint";
@@ -51,12 +51,12 @@ test.afterAll(() => {
 });
 
 /**
- * Show the Internals syslog, the demo canvas, or the machine's terminal.
+ * Show the Internals syslog, the demo canvas, or the computer's terminal.
  * Internals is an overlay toggle in the dock (aria-pressed); showing the demo
  * or the terminal means closing it and selecting that view.
  */
 async function openSurface(page: Page, label: "Internals" | "Graphics" | "Terminal") {
-  if (label === "Internals") await waitForMachineBootInput(page);
+  if (label === "Internals") await waitForComputerBootInput(page);
   await setInternalsOpen(page, label === "Internals");
   if (label !== "Internals") {
     const view = page
@@ -72,17 +72,17 @@ async function syslogText(page: Page): Promise<string> {
 }
 
 const canvasLocator = (page: Page) =>
-  page.locator(".kmachine-primary-slot:not(.is-hidden) canvas").first();
+  page.locator(".kcomputer-view-primary-slot:not(.is-hidden) canvas").first();
 
 /**
- * Boot the ScummVM machine the way a visitor does: through its gallery row.
- * The image declares /usr/bin/scummvm as the machine's command, which
+ * Boot the ScummVM computer the way a visitor does: through its gallery row.
+ * The image declares /usr/bin/scummvm as the computer's command, which
  * execs the engine once SDL's environment and the user's config are set. It
  * runs grouped on the computer's kgpu display, and loads each engine plugin
  * through its grouped variant (Rust GPU slice 7 Task 9).
  */
 async function bootScummvm(page: Page) {
-  await gotoMachineOrSkip(page, "scummvm");
+  await gotoComputerOrSkip(page, "scummvm");
 
   await openSurface(page, "Internals");
   await expect
@@ -158,14 +158,14 @@ function marker(prefix: string, suffix: string): string {
 
 /**
  * Run one command in a shell of its own and resolve with the screen text.
- * The machine's terminal is running ScummVM in the foreground, so the probes
+ * The computer's terminal is running ScummVM in the foreground, so the probes
  * open a second terminal ("New terminal" in the dock) the first time.
  */
 let probeTerminalOpen = false;
 async function runInShell(page: Page, command: string): Promise<string> {
   await openSurface(page, "Terminal");
   if (!probeTerminalOpen) {
-    // The new tab becomes active while the machine's terminal remains
+    // The new tab becomes active while the computer's terminal remains
     // mounted but hidden. Wait for the active tab's own login prompt.
     await page.getByRole("button", { name: "New terminal", exact: true }).click();
     await expect
@@ -245,7 +245,7 @@ test("Load game data preserves an unrecognized archive as a download", async ({ 
 });
 
 // The freeware menu's Beneath a Steel Sky: stop its actual display owner,
-// and the in-machine `scummvm-play` fetches the game through the guest's
+// and the in-computer `scummvm-play` fetches the game through the guest's
 // normal HTTPS path (the CORS proxy in a browser), verifies its pinned
 // SHA-256, and starts it, loading the Sky engine plugin. @slow: it downloads
 // 69 MB from downloads.scummvm.org through the proxy.
@@ -270,7 +270,7 @@ test("Beneath a Steel Sky from the freeware menu fetches the game and starts it 
     .toMatch(/scummvm-play: Downloading Beneath a Steel Sky[\s\S]*\d+%/);
   await expectReplacementDisplay(page, previousOwner);
 
-  // The machine's own terminal carries the script's progress.
+  // The computer's own terminal carries the script's progress.
   await openSurface(page, "Terminal");
   await expect
     .poll(() => terminalText(page), { timeout: 300_000 })
@@ -310,7 +310,7 @@ test("Beneath a Steel Sky from the freeware menu fetches the game and starts it 
 test("Flight of the Amazon Queen runs from its single MP3 talkie ZIP @slow", async ({ page }) => {
   test.setTimeout(600_000);
   await page.addInitScript(() => {
-    // The machine's PCM node reaches the output through a volume node, so
+    // The computer's PCM node reaches the output through a volume node, so
     // listen to whichever node is connected to the output.
     const connect = AudioNode.prototype.connect;
     Object.defineProperty(AudioNode.prototype, "connect", {
@@ -372,7 +372,7 @@ test("Flight of the Amazon Queen runs from its single MP3 talkie ZIP @slow", asy
   }, { timeout: 180_000, intervals: [2_000, 5_000] }).toBeGreaterThan(50);
 });
 
-// The freeware menu lists the image's catalog: every game the machine can
+// The freeware menu lists the image's catalog: every game the computer can
 // fetch, plus the ones this build cannot run, disabled with the reason.
 test("the freeware menu lists the catalog and marks unrunnable games", async ({ page }) => {
   test.setTimeout(300_000);

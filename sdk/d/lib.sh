@@ -158,12 +158,12 @@ kandelo_d_build_host_sdk() {
     kandelo_d_build_host_runtime "$sdk"
 }
 
-# Rebuild DRuntime and Phobos inside a Kandelo machine with <guest-ldc2>
+# Rebuild DRuntime and Phobos inside a Kandelo computer with <guest-ldc2>
 # (from kandelo_d_prepare_guest_ldc) and replace the archives in
 # <sdk>/runtime-build/lib with the results. The guest compiler's `real` is
 # the target's binary128, so compile-time values come out the same on any
 # build machine. <workspace> must be a new directory below
-# WASM_POSIX_DEP_WORK_DIR; the machine mounts it at /build.
+# WASM_POSIX_DEP_WORK_DIR; the computer mounts it at /build.
 #
 # The runtime's CMake project, configured and built on the build machine by
 # kandelo_d_build_host_runtime, chooses the sources and flags. CMake and

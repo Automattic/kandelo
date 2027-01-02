@@ -8,7 +8,7 @@ inputs = [
   "scripts/install-package-man-pages.sh",
   "scripts/package-build-roots.sh",
   "scripts/package-source-metadata.py",
-  # DRuntime and Phobos build inside a Kandelo machine: the runner and the
+  # DRuntime and Phobos build inside a Kandelo computer: the runner and the
   # host runtime it boots are part of the output's identity
   # (docs/package-management.md, "Building inside Kandelo").
   "scripts/guest-build.sh",

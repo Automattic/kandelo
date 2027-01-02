@@ -49,10 +49,10 @@ OpenSSL and the CA bundle at `/etc/ssl/certs/ca-certificates.crt`), which
 bundled libuv, libarchive, liblzma, bzip2, zstd and RHash; the `libzstd`
 package decompresses only, and `cpack` compresses.
 
-Downloads need a machine with a network. With the Node host's TCP network
+Downloads need a computer with a network. With the Node host's TCP network
 enabled (`enableTcpNetwork`), `file(DOWNLOAD)` fetches `http://` and
 `https://` URLs; without it, name lookup fails and CMake reports
-`6;"Could not resolve hostname"`, the truthful answer for a machine with
+`6;"Could not resolve hostname"`, the truthful answer for a computer with
 no network. `runGuestBuild`, which the guest tests use, runs builds
 without a network.
 

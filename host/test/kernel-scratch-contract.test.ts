@@ -107,7 +107,7 @@ const kernelSpawnSource = readFileSync(
   new URL("../../crates/runtime-core/src/spawn.rs", import.meta.url),
   "utf8",
 );
-const kernelWasmApiSource = ["wasm_api.rs", "wasm_api/channel_request.rs", "wasm_api/group_place.rs", "wasm_api/guest_call.rs", "wasm_api/machine_request.rs", "wasm_api/program_launch.rs", "wasm_api/run_program.rs"].map((path) =>
+const kernelWasmApiSource = ["wasm_api.rs", "wasm_api/channel_request.rs", "wasm_api/group_place.rs", "wasm_api/guest_call.rs", "wasm_api/computer_request.rs", "wasm_api/program_launch.rs", "wasm_api/run_program.rs"].map((path) =>
   readFileSync(new URL(`../../crates/kernel/src/${path}`, import.meta.url), "utf8")).join("\n");
 const legacySyscallImportsSource = readFileSync(
   new URL("../../libc/glue/syscall_imports.h", import.meta.url),
@@ -772,7 +772,7 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/vfs/root-files.ts::RootFiles.sync::kernel-export-direct-use::(instance.exports.kernel_rootfs_sync_persistence as () => number)()",
   ),
   // Same read as the sibling above, from the single-process teardown path
-  // added with the Safari/iOS machine-switch fix (PR #1410): a pid in, an
+  // added with the Safari/iOS computer-switch fix (PR #1410): a pid in, an
   // exit-status scalar out, so the kernel can skip a process it already
   // marked Exited.
   // Kernel-owned waits (wait_park): no arguments, a relative deadline in
@@ -860,9 +860,9 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/direct/direct-workers.ts::DirectWorkers.listen::kernel-export-direct-use::(instance.exports.kernel_direct_doorbell_addr as () => number)()",
   ),
-  // kernel_machine_request_end is (i32)->(): the number of a request.
+  // kernel_computer_request_end is (i32)->(): the number of a request.
   reviewedScalarKernelExportCall(
-    "host/src/kernel/owner-requests.ts::OwnerRequests.end::kernel-export-direct-use::(instance.exports.kernel_machine_request_end as (id: number) => void)(id)",
+    "host/src/kernel/owner-requests.ts::OwnerRequests.end::kernel-export-direct-use::(instance.exports.kernel_computer_request_end as (id: number) => void)(id)",
   ),
   // kernel_exchange_source_answered is ()->().
   reviewedScalarKernelExportCall(
@@ -2197,7 +2197,7 @@ const auditAllowances: AuditAllowance[] = [
     key: "tests/runtime-workarounds/JSC-GROUP-MUTEX-STORE-STALL/repro/owner.js::<module>::wasm-memory-authority::new WebAssembly.Memory({initial:8192,maximum:8192,shared:true})",
     disposition: "non-kernel",
     authorityOwner: "shared-memory",
-    why: "Standalone reproduction with no Kandelo code: this bounded 512 MiB probe backing belongs only to disposable test Workers, never a running Kandelo machine or persistent UI realm.",
+    why: "Standalone reproduction with no Kandelo code: this bounded 512 MiB probe backing belongs only to disposable test Workers, never a running Kandelo computer or persistent UI realm.",
   },
   {
     key: "host/src/program/process-trap.ts::buildTrap::wasm-instance-authority::new WebAssembly.Instance(new WebAssembly.Module(bytes))",

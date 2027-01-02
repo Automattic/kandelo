@@ -22,7 +22,7 @@ use mixer::{
     VoiceState,
 };
 use alloc::vec::Vec;
-use wasm_posix_shared::device_notice_wire::{KIND_AUDIO_STATE, KIND_MACHINE_REQUEST};
+use wasm_posix_shared::device_notice_wire::{KIND_AUDIO_STATE, KIND_COMPUTER_REQUEST};
 use wasm_posix_shared::{Errno, pcm};
 
 use crate::wait_queue::MonotonicNs;
@@ -327,7 +327,7 @@ struct EndWaiter {
 
 impl EndWaiter {
     fn tell(&self) {
-        crate::device_notice::push_once(KIND_MACHINE_REQUEST, self.request);
+        crate::device_notice::push_once(KIND_COMPUTER_REQUEST, self.request);
     }
 }
 
@@ -889,7 +889,7 @@ fn silent_clock() -> &'static mut SilentClock {
     unsafe { &mut *SILENT_CLOCK.0.get() }
 }
 
-/// When [`expire`] has something to do. An idle machine sleeps.
+/// When [`expire`] has something to do. An idle computer sleeps.
 pub fn next_deadline() -> Option<MonotonicNs> {
     let end = with_end_waiters(|waiters| waiters.iter().map(|waiter| waiter.deadline).min());
     next_silent_period().into_iter().chain(end).min()
@@ -1376,7 +1376,7 @@ mod tests {
         let (_guard, handle) = fresh();
         claim_transport(pcm::PCM_TRANSPORT_SILENT).unwrap();
         let told = || crate::device_notice::take(usize::MAX).into_iter()
-            .filter(|notice| notice.kind == KIND_MACHINE_REQUEST).map(|notice| notice.id).collect::<Vec<_>>();
+            .filter(|notice| notice.kind == KIND_COMPUTER_REQUEST).map(|notice| notice.id).collect::<Vec<_>>();
         assert_eq!(await_end(7, 0, 50), Ok(()), "nothing was written");
         // The stream stays open, as those of a computer that is taken down do.
         write(handle, &[1; 480 * 4], false).unwrap();

@@ -44,7 +44,7 @@
 /* An operation futex does not support: its own handler answers ENOSYS. */
 #define NO_SUCH_FUTEX_OP 99
 
-/* The ring holds 128 KiB; a fresh machine's log is a few hundred bytes. READ_ALL
+/* The ring holds 128 KiB; a fresh computer's log is a few hundred bytes. READ_ALL
  * returns the newest whole records that fit, which is every record that
  * matters here. */
 static char log[32768];

@@ -6,10 +6,10 @@
  * network.
  *
  * WHY a host service and not a member of a network session: a browser host
- * has no raw TCP, and a session member would turn the user's machine into
- * a session host (the Network panel would show it, and the machine could no
+ * has no raw TCP, and a session member would turn the user's computer
+ * into a session host (the Network panel would show it, and the computer could no
  * longer join someone else's session). A service is reachable only from
- * this machine's own guests, never from a session's other members.
+ * this computer's own guests, never from a session's other members.
  *
  * A service has one MessagePort to the kernel's Worker. Its connections share
  * it: each end has a `ServiceStream`, which says how much it still takes, so
@@ -287,13 +287,13 @@ export class HostTcpServiceLink implements NetworkStreams {
     this.#port.settle(stream);
   }
 
-  /** Close the service from the kernel's side (the machine is going away). */
-  dispose(): void { this.#port.close("the machine closed the host TCP service"); }
+  /** Close the service from the kernel's side (the computer is going away). */
+  dispose(): void { this.#port.close("the computer closed the host TCP service"); }
 }
 
 /**
  * The kernel Worker's end of the connections that the embedder opens to
- * servers in the machine, each with a MessagePort of its own.
+ * servers in the computer, each with a MessagePort of its own.
  */
 export class EmbedderConnections implements NetworkStreams {
   readonly #connections = new Map<number, { port: ServicePort; stream: ServiceStream }>();
@@ -366,7 +366,7 @@ export interface GuestTcpConnection {
   abort(): void;
 }
 
-/** The embedder's end of a connection that it opens to a server in the machine. */
+/** The embedder's end of a connection that it opens to a server in the computer. */
 export function embedderConnection(messages: SegmentPort): GuestTcpConnection {
   const port = new ServicePort(messages);
   const connection = webStreams(port, 1, () => port.close("the embedder closed the connection"));

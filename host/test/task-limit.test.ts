@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { NodeMachine } from "../src/owner/node/computer";
+import { NodeComputerInternals } from "../src/owner/node/computer";
 import { mostTasksOf } from "../src/shared/browser/most-tasks";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
@@ -17,19 +17,19 @@ it("a program hears that the host can run no more processes and threads", async 
   for (const directory of ["/bin", "/tmp"]) fs.mkdir(directory, 0o755);
   fs.writeFile("/bin/probe", readFileSync(program.programPath), 0o755);
   let output = "";
-  const machine = new NodeMachine({ mostTasks: 1, onStdout: (_pid, bytes) => { output += new TextDecoder().decode(bytes); } });
-  await machine.start({ from: fs.exportImage() });
+  const computer = new NodeComputerInternals({ mostTasks: 1, onStdout: (_pid, bytes) => { output += new TextDecoder().decode(bytes); } });
+  await computer.start({ from: fs.exportImage() });
   try {
     const run = async (how: string) => {
       output = "";
-      const { exit } = await machine.spawn("/bin/probe", ["/bin/probe", how], { stdin: new Uint8Array([10]) });
+      const { exit } = await computer.spawn("/bin/probe", ["/bin/probe", how], { stdin: new Uint8Array([10]) });
       return `${await exit} ${output.replace("ready\n", "").trim()}`.trim();
     };
     for (const how of ["fork", "vfork", "spawn", "thread"]) expect(await run(how), how).toBe("0 Resource temporarily unavailable");
     // It replaces the program, which is no second one.
     expect(await run("exec")).toBe("7");
   } finally {
-    await machine.destroy();
+    await computer.destroy();
   }
 }, 60_000);
 

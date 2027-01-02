@@ -4,10 +4,10 @@
  * The first guest shim of a container starts it, with only
  * `KANDELO_GUEST_SOCKET` in its environment; everything else comes from the
  * configuration file the image carries (`KANDELO_GUEST_CONFIG`, default
- * `/etc/opt/kandelo/guest-daemon.json`). It boots one machine, then serves
+ * `/etc/opt/kandelo/guest-daemon.json`). It boots one computer, then serves
  * shims on the socket until it is stopped.
  *
- * `--seed` boots the machine and stops it again. Booting creates each
+ * `--seed` boots the computer and stops it again. Booting creates each
  * missing `seedFromImage` mount from the image, so a Dockerfile `RUN` of
  * `kandelo-guest-daemon --seed` puts the guest's `/usr/local` in the image
  * layer.

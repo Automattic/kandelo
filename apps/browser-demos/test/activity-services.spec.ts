@@ -1,12 +1,12 @@
 import { expect } from "../playwright-test";
 import { test } from "./support/persistent-page";
-import { machineUrl } from "./support/kandelo-machine";
+import { computerUrl } from "./support/kandelo-computer";
 import { runTerminalCommand } from "./support/terminal-command";
 import { currentComputerMetadata } from "./support/computer-library";
 
 test("group web servers reuse their network and replace only the conflicting port while preserving the shell and disk", async ({ page }) => {
   test.setTimeout(360_000);
-  await page.goto(await machineUrl(page, "shell"));
+  await page.goto(await computerUrl(page, "shell"));
   await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 180_000 });
   const original = await currentComputerMetadata(page);
   await runTerminalCommand(page, "printf 'activity-endpoint\\n' > /home/projects/index.html; printf '%s\\n' \"$PPID\" > /home/projects/server-shell-pid; printf '%s%s\\n' SERVER_FILE_ READY", "SERVER_FILE_READY");

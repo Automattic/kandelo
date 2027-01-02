@@ -10,7 +10,7 @@ import { join, resolve } from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { resolveBinary } from "../src/shared/binary-resolver";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
-import { SharedLibraryMachine } from "./support/shared-library-machine";
+import { SharedLibraryComputer } from "./support/shared-library-computer";
 
 const root = resolve(__dirname, "../..");
 const fixtures = join(__dirname, "fixtures/libc-shared");
@@ -29,7 +29,7 @@ function build(name: string, source: string, ...flags: string[]): string {
 describe("a library that needs libc functions the program lacks", () => {
   let libc: Uint8Array;
   let files: Record<string, string>;
-  let machine: SharedLibraryMachine | undefined;
+  let computer: SharedLibraryComputer | undefined;
 
   beforeAll(() => {
     // The check in CI has built it alone (scripts/ci-pr-check.sh).
@@ -51,57 +51,57 @@ describe("a library that needs libc functions the program lacks", () => {
       "/usr/lib/library-threads.so": build("library-threads.so", "library.c", "-DTHREADS", "-shared", "-fPIC"),
     };
   }, 120_000);
-  afterEach(() => machine?.destroy());
+  afterEach(() => computer?.destroy());
 
   const output = (extra = "") => "123 1.25 No such file or directory\n1970-01-01 1 C 2.5\nfile\n" +
     `${extra}written at exit\natexit\n`;
 
   it("takes them from libc.so and shares the program's libc state", { timeout: 30_000 }, async () => {
-    machine = await SharedLibraryMachine.boot({ ...files, [libcPath]: libc });
-    expect(await machine.run("/usr/bin/host", ["host", "/usr/lib/library.so"])).toEqual({
+    computer = await SharedLibraryComputer.boot({ ...files, [libcPath]: libc });
+    expect(await computer.run("/usr/bin/host", ["host", "/usr/lib/library.so"])).toEqual({
       exitCode: 0, stdout: output(), stderr: "symbol not found: no_such_function\n",
     });
-    expect(await machine.run("/usr/bin/host-threads", ["host", "/usr/lib/library-threads.so"])).toEqual({
+    expect(await computer.run("/usr/bin/host-threads", ["host", "/usr/lib/library-threads.so"])).toEqual({
       exitCode: 0, stdout: output("thread 5 7\n"), stderr: "symbol not found: no_such_function\n",
     });
   });
 
   it("can start threads in a program linked with -pthread, -ldl or a library that opens libraries", { timeout: 30_000 }, async () => {
-    machine = await SharedLibraryMachine.boot({ ...files, [libcPath]: libc });
+    computer = await SharedLibraryComputer.boot({ ...files, [libcPath]: libc });
     for (const program of ["host-pthread", "host-ldl", "host-opener"])
-      expect(await machine.run(`/usr/bin/${program}`, ["host", "/usr/lib/library-threads.so"]), program).toEqual({
+      expect(await computer.run(`/usr/bin/${program}`, ["host", "/usr/lib/library-threads.so"]), program).toEqual({
         exitCode: 0, stdout: output("thread 5 7\n"), stderr: "symbol not found: no_such_function\n",
       });
-    expect(await machine.run("/usr/bin/host", ["host", "/usr/lib/library-threads.so"])).toMatchObject({
+    expect(await computer.run("/usr/bin/host", ["host", "/usr/lib/library-threads.so"])).toMatchObject({
       exitCode: 1, stdout: "", stderr: expect.stringContaining("pthread_create"),
     });
   });
 
   it("can fork in every way in a program that forks or is linked with -ldl", { timeout: 30_000 }, async () => {
-    machine = await SharedLibraryMachine.boot({ ...files, [libcPath]: libc });
+    computer = await SharedLibraryComputer.boot({ ...files, [libcPath]: libc });
     for (const program of ["host-forks", "host-ldl"])
-      expect(await machine.run(`/usr/bin/${program}`, ["host", "/usr/lib/library-forks.so"]), program).toEqual({
+      expect(await computer.run(`/usr/bin/${program}`, ["host", "/usr/lib/library-forks.so"]), program).toEqual({
         exitCode: 0, stdout: output("forked\n"), stderr: "symbol not found: no_such_function\n",
       });
     // Elsewhere the library loads too, and its vfork() fails.
-    expect(await machine.run("/usr/bin/host", ["host", "/usr/lib/library-forks.so"])).toMatchObject({
+    expect(await computer.run("/usr/bin/host", ["host", "/usr/lib/library-forks.so"])).toMatchObject({
       exitCode: 1, stderr: "wrong result\n",
     });
   });
 
   it("fails to load where libc.so is missing or belongs to another libc", { timeout: 30_000 }, async () => {
-    machine = await SharedLibraryMachine.boot(files);
-    expect(await machine.run("/usr/bin/host", ["host", "/usr/lib/library.so"])).toMatchObject({
+    computer = await SharedLibraryComputer.boot(files);
+    expect(await computer.run("/usr/bin/host", ["host", "/usr/lib/library.so"])).toMatchObject({
       exitCode: 1, stdout: "", stderr: expect.stringContaining("unresolved side module binding"),
     });
-    await machine.destroy();
+    await computer.destroy();
 
     const other = Buffer.from(libc);
     const prefix = Buffer.from("__kandelo_libc_");
     for (let at = other.indexOf(prefix); at >= 0; at = other.indexOf(prefix, at + 1))
       if (/^[0-9a-f]{16}$/.test(other.toString("latin1", at + 15, at + 31))) other.write("0".repeat(16), at + 15);
-    machine = await SharedLibraryMachine.boot({ ...files, [libcPath]: new Uint8Array(other) });
-    expect(await machine.run("/usr/bin/host", ["host", "/usr/lib/library.so"])).toMatchObject({
+    computer = await SharedLibraryComputer.boot({ ...files, [libcPath]: new Uint8Array(other) });
+    expect(await computer.run("/usr/bin/host", ["host", "/usr/lib/library.so"])).toMatchObject({
       exitCode: 1, stdout: "", stderr: `the program was built with another libc than ${libcPath}\n`,
     });
   });

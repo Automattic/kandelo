@@ -9,7 +9,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { tryResolveBinary } from "../src/shared/binary-resolver";
-import { SharedLibraryMachine } from "./support/shared-library-machine";
+import { SharedLibraryComputer } from "./support/shared-library-computer";
 import { internals } from "../src/owner/internals";
 
 const ready = tryResolveBinary("kernel.wasm") !== null
@@ -17,18 +17,18 @@ const ready = tryResolveBinary("kernel.wasm") !== null
 
 it.skipIf(!ready)("tells what a computer changed from what came with its image", async () => {
   const text = (value: string) => new TextEncoder().encode(value);
-  const machine = await SharedLibraryMachine.boot({ "/home/kept": text("a"), "/home/written": text("b"), "/srv/old": text("c") });
+  const computer = await SharedLibraryComputer.boot({ "/home/kept": text("a"), "/home/written": text("b"), "/srv/old": text("c") });
   const changed = async (path: string, madeAt?: number) =>
-    Object.fromEntries((await internals(machine.host).readDirFromVfs(path, madeAt))!.map((entry) => [entry.name, entry.changed]));
+    Object.fromEntries((await internals(computer.host).readDirFromVfs(path, madeAt))!.map((entry) => [entry.name, entry.changed]));
   try {
     expect(await changed("/home")).toEqual({ kept: false, written: false });
-    await machine.host.writeFileToVfs("/home/written", text("b"));
-    await machine.host.writeFileToVfs("/home/new", text("d"));
+    await computer.host.writeFileToVfs("/home/written", text("b"));
+    await computer.host.writeFileToVfs("/home/new", text("d"));
     expect(await changed("/home")).toEqual({ kept: false, written: true, new: true });
     expect(await changed("/")).toMatchObject({ home: true, srv: false });
     // This disk says itself what the image had, so the time does not matter.
     expect(await changed("/home", Date.now() + 3_600_000)).toEqual({ kept: false, written: true, new: true });
   } finally {
-    await machine.destroy();
+    await computer.destroy();
   }
 });

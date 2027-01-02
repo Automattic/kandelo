@@ -349,7 +349,7 @@ impl RootfsState {
     ///
     /// WHY a limit: the members are copies the kernel can decode again, but
     /// they share its memory with everything programs write. Without one, a
-    /// machine that ran several large programs from archives filled its
+    /// computer that ran several large programs from archives filled its
     /// memory with programs it no longer ran, and the next read failed.
     ///
     /// WHY a quarter of the memory (twice the I/O limit, which the host sets
@@ -557,7 +557,7 @@ pub fn image_length() -> Option<u64> {
 /// The kernel's boot identity is written here, beside the rootfs identity,
 /// because the kernel has no boot step of its own: it runs only when the host
 /// calls an export, and loading `/` is the first call that carries something
-/// worth recording. A machine started with no `/` image therefore gets no
+/// worth recording. A computer started with no `/` image therefore gets no
 /// boot record, which is a gap in the log and not something to paper over with
 /// a record written at some unrelated call.
 ///
@@ -3037,7 +3037,7 @@ where
 
 /// Write `buf` at `offset` to the rootfs file named by `path`, creating it if
 /// absent. When `truncate` is set the file is first emptied and its mode set to
-/// `mode` ("replace this whole file", as `machine_request` does);
+/// `mode` ("replace this whole file", as `computer_request` does);
 /// otherwise an existing file's mode is preserved and the bytes land at
 /// `offset` (chunked continuation). A deferred file is fetched first (via
 /// `byte_source`) so a partial write keeps the untouched bytes.

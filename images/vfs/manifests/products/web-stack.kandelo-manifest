@@ -1,4 +1,4 @@
-# The web-stack family image: one shell-derived machine that runs the nginx,
+# The web-stack family image: one shell-derived computer that runs the nginx,
 # nginx + PHP, nginx + Python, Ruby and Redis web activities, one at a time,
 # on port 8080. images/vfs/scripts/build-image-family.sh builds it on the
 # shell. The `php` and `python` sections are also the inputs of the two

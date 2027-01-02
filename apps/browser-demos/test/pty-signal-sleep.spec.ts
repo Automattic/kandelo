@@ -116,7 +116,7 @@ test("closing a terminal ends its shell and the shell's jobs, but not a disowned
 });
 
 test("PTY Ctrl-C interrupts a foreground kernel sleep with status 130", async ({ page, baseURL }) => {
-  // Booting bash can take tens of seconds on a loaded machine; only the
+  // Booting bash can take tens of seconds on a busy host system; only the
   // Ctrl-C response below is timed strictly.
   test.setTimeout(180_000);
   const image = KandeloImageFs.create();

@@ -10,7 +10,7 @@ import { Session as InspectorSession } from "node:inspector";
 import { type StagedRootfsImageStorage, type TemporaryImageStorage } from "../../vfs/staged-rootfs-image";
 import { getHeapStatistics } from "node:v8";
 import { readSyscallCounts } from "../../owner/process-answers";
-import { MACHINE_REQUEST, readTexts } from "../../shared/request-record";
+import { COMPUTER_REQUEST, readTexts } from "../../shared/request-record";
 import { parentPort } from "node:worker_threads";
 import {
   closeSync,
@@ -54,7 +54,7 @@ import { nodeKgpuConfig } from "../../kgpu/node/start";
 import { createNodeForkResumeServiceWorker } from "./fork-resume-service";
 import { createProcessMemoryRetirementPressureHook } from "../../program/process-memory";
 import { v8Collector } from "../v8-collector";
-import type { MachineUsage, PlatformIO } from "../../shared/types";
+import type { ComputerUsage, PlatformIO } from "../../shared/types";
 import type {
   MainToKernelMessage,
   KernelToMainMessage,
@@ -159,7 +159,7 @@ function openTemporaryStorage(): TemporaryImageStorage {
   }
 }
 
-/** The host directories of a machine whose kernel serves `/`. */
+/** The host directories of a computer whose kernel serves `/`. */
 function mountHostDirectories(platform: NodePlatform): HostDirectories {
   const trees = platform.sessionSeedTrees ?? [];
   // Only for these: a process that is killed cannot remove it.
@@ -220,13 +220,13 @@ async function acquireRootfsStorageLock(path: string): Promise<import("node:sqli
 }
 
 /**
- * The `KernelConfig.machineUsage` source for an init message's
- * `machineUsage`: this host's current figures for `"host"`, fixed figures,
+ * The `KernelConfig.computerUsage` source for an init message's
+ * `computerUsage`: this host's current figures for `"host"`, fixed figures,
  * or none.
  */
-function nodeMachineUsage(
-  setting: NodePlatform["machineUsage"],
-): (() => MachineUsage) | undefined {
+function nodeComputerUsage(
+  setting: NodePlatform["computerUsage"],
+): (() => ComputerUsage) | undefined {
   if (setting === undefined) return undefined;
   if (setting !== "host") return () => setting;
   return () => {
@@ -249,7 +249,7 @@ async function prepare({ lazyFiles, platform, savedComputer, supervisorPort }: I
     : bytes && { read: imageReadFromContainer(bytes), length: bytes.byteLength };
   if (image === undefined && (platform.sessionSeedTrees?.length ?? 0) > 0) throw new Error("sessionSeedTrees needs an image");
   if (platform.enableTcpNetwork && platform.offlineEgressLink) {
-    throw new Error("enableTcpNetwork and offlineEgressLink are exclusive: a machine has one egress link");
+    throw new Error("enableTcpNetwork and offlineEgressLink are exclusive: a computer has one egress link");
   }
   const io: PlatformIO = image === undefined ? new NodePlatformIO(programFiles(platform)) : mountHostDirectories(platform);
   if (platform.enableTcpNetwork) io.network = new TcpNetworkBackend({ udp: platform.enableUdpNetwork });
@@ -269,7 +269,7 @@ async function prepare({ lazyFiles, platform, savedComputer, supervisorPort }: I
       publishTcpListeners: platform.publishTcpListeners,
       imageBuildDeterminism: platform.imageBuildDeterminism,
       cpuCount: platform.cpuCount,
-      machineUsage: nodeMachineUsage(platform.machineUsage),
+      computerUsage: nodeComputerUsage(platform.computerUsage),
       // The kgpu GPU worker: renderer "null" unless the embedder supplied a
       // WebGL 2 factory (kgpu/node/start.ts).
       kgpu: nodeKgpuConfig(platform.kgpuWebGL2Factory, platform.displayPort),
@@ -293,7 +293,7 @@ async function prepare({ lazyFiles, platform, savedComputer, supervisorPort }: I
       // Freshness checking still starts only on the first lazy read, off-thread.
       // A volume's own names are resolved one by one, as they are read.
       const names = savedComputer !== undefined ? []
-        : readTexts(await kernel.requests.ask(MACHINE_REQUEST.listDownloads, ""));
+        : readTexts(await kernel.requests.ask(COMPUTER_REQUEST.listDownloads, ""));
       repoLazyAssetResolver = new NodeLazyAssetResolver(names.filter((url) => !/^[a-z][a-z0-9+.-]*:/i.test(url)));
     },
   };
@@ -341,7 +341,7 @@ async function reportMemory(): Promise<void> {
   if (process.env.KANDELO_MEMORY_REPORT !== "1" || !kernel) return;
   console.error(`[memory] kernel-linear-bytes=${kernel.kernelMemoryBytes} kernel-worker-heap-peak-bytes=${kernelWorkerHeapPeak}`);
   const direct = kernel.directStats();
-  const counts = readSyscallCounts(await kernel.requests.ask(MACHINE_REQUEST.syscallCounts, ""));
+  const counts = readSyscallCounts(await kernel.requests.ask(COMPUTER_REQUEST.syscallCounts, ""));
   for (const { nr, direct: served, fallback } of counts) {
     console.error(`[direct] syscall=${nr} direct=${served} fallback=${fallback}`);
   }

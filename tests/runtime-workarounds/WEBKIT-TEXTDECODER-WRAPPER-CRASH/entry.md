@@ -33,7 +33,7 @@ On each process start the host walked the program's export and import
 sections and decoded each name with `new TextDecoder().decode(...)`, once
 in the kernel worker and again in the new process worker. PHP exports
 about 22,000 names, so each PHP process start constructed thousands of
-`TextDecoder` wrappers in a burst. Booting the WordPress + MariaDB machine
+`TextDecoder` wrappers in a burst. Booting the WordPress + MariaDB computer
 starts about 22 workers. In 24 of 25 crash reports the faulting thread was
 the newest `WebCore: Worker` in the process, handling its first message
 from its parent in interpreted code (a Kandelo process starting); in one it
@@ -53,7 +53,7 @@ reason to avoid `TextDecoder` as a rule.
 
 ## Evidence
 
-Crash rates booting the WordPress + MariaDB machine, Playwright WebKit
+Crash rates booting the WordPress + MariaDB computer, Playwright WebKit
 webkit-2359 (`26.6`), macOS 27.0.1:
 
 | condition | crashes |

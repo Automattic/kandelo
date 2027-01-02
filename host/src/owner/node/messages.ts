@@ -17,7 +17,7 @@ import type { StartMessage } from "../../kernel/start-computer";
  * straight into an in-kernel server's accept queue, bypassing real TCP.
  * See docs/plans/2026-04-30-external-kernel-http-request-interface.md.
  */
-import type { ImageBuildDeterminism, MachineUsage } from "../../shared/types";
+import type { ImageBuildDeterminism, ComputerUsage } from "../../shared/types";
 import type { ClosedLazyAssetSource } from "../../vfs/closed-lazy-assets";
 import type { ImageIntegrity } from "../../vfs/image-integrity";
 import type { NodeSessionSeedTree } from "../../vfs/session-seed";
@@ -37,7 +37,7 @@ export interface NodePlatform {
   imageFileIntegrity?: ImageIntegrity;
   /** Other addresses for lazy files; nothing else is fetched. */
   lazyAssetSources?: ClosedLazyAssetSource[];
-  /** The table of the machine's open host files (vfs/host-file-table.ts). */
+  /** The table of the computer's open host files (vfs/host-file-table.ts). */
   openHostFiles: SharedArrayBuffer;
   extraMounts?: Array<{
     mountPoint: string;
@@ -52,9 +52,9 @@ export interface NodePlatform {
    * before ready. Guest mutations never write back to the source.
    */
   sessionSeedTrees?: NodeSessionSeedTree[];
-  /** Let programs reach other computers over real TCP (TcpNetworkBackend). */
+  /** Let programs reach the network of the host system over real TCP (TcpNetworkBackend). */
   enableTcpNetwork?: boolean;
-  /** Let that backend also carry UDP beyond the machine. */
+  /** Let that backend also carry UDP beyond the computer. */
   enableUdpNetwork?: boolean;
   /** Attach the egress link with nothing behind its gateway
    *  (OfflineEgressBackend). Exclusive with `enableTcpNetwork`. */
@@ -71,10 +71,10 @@ export interface NodePlatform {
   /** See `NodeComputerOptions.cpuCount`. */
   cpuCount?: number;
   /**
-   * See `NodeComputerOptions.machineUsage`: `"host"` for the kernel
+   * See `NodeComputerOptions.computerUsage`: `"host"` for the kernel
    * worker's own `node:os` figures, fixed figures, or none.
    */
-  machineUsage?: "host" | MachineUsage;
+  computerUsage?: "host" | ComputerUsage;
 }
 
 export type MainToKernelMessage =

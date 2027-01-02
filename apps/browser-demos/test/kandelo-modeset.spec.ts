@@ -1,6 +1,6 @@
 import { test } from "./support/persistent-page";
 import { expect, type Locator, type Page } from "../playwright-test";
-import { gotoMachineOrSkip } from "./support/kandelo-machine";
+import { gotoComputerOrSkip } from "./support/kandelo-computer";
 import { kmsGeometry, modePixelToClient, modePixels, moveOnFrames, sinkCanvas } from "./support/kms-geometry";
 import { armReplayCapture, markReplayCapture } from "./support/kgpu-replay-capture";
 
@@ -41,7 +41,7 @@ test("Kandelo modeset demo commits PAGE_FLIPs through /dev/dri/card0", async ({ 
   test.setTimeout(300_000);
 
   await armReplayCapture(page);
-  await gotoMachineOrSkip(page, "modeset");
+  await gotoComputerOrSkip(page, "modeset");
 
   const modesetControls = page
     .locator(".kdemo-surface-controls")
@@ -54,7 +54,7 @@ test("Kandelo modeset demo commits PAGE_FLIPs through /dev/dri/card0", async ({ 
     .poll(() => modesetControls.innerText(), { timeout: 180_000 })
     .toMatch(/[1-9]\d*\s+flips/i);
 
-  const canvas = page.locator(".kmachine-primary-slot:not(.is-hidden) .kmodeset-canvas").first();
+  const canvas = page.locator(".kcomputer-view-primary-slot:not(.is-hidden) .kmodeset-canvas").first();
   await expect(canvas).toBeVisible({ timeout: 60_000 });
   // Locator screenshots include overlays. A download card is not fluid dye.
   await expect(page.getByRole("complementary", { name: "Download status" }))
@@ -123,7 +123,7 @@ test("Kandelo modeset demo commits PAGE_FLIPs through /dev/dri/card0", async ({ 
 // geometry (J12); aims and samples go through that geometry.
 test("the fluid keeps flipping and taking input as the pane resizes", async ({ page }) => {
   test.setTimeout(420_000);
-  await gotoMachineOrSkip(page, "modeset");
+  await gotoComputerOrSkip(page, "modeset");
   const modesetControls = page
     .locator(".kdemo-surface-controls")
     .filter({ has: page.locator(".kdemo-surface-title", { hasText: /MODESET/ }) })

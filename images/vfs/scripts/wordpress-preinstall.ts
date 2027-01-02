@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { NodeComputer, type NodeMachineOptions, internals, nodeOptions } from "../../../host/src/owner/node/computer";
+import { NodeComputer, type AllNodeOptions, internals, nodeOptions } from "../../../host/src/owner/node/computer";
 import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import type { VfsImageFilesystem } from "../lib/vfs-image-filesystem";
 import {
@@ -106,7 +106,7 @@ interface DumpRecord {
   content?: Uint8Array;
 }
 
-interface PreinstallActiveComputerOptions extends NodeMachineOptions {
+interface PreinstallActiveComputerOptions extends AllNodeOptions {
   /**
    * Names this build's deterministic guest (see `preinstallDeterminism`).
    * Every build-time kernel boot of an installer passes one.
@@ -154,7 +154,7 @@ export async function preinstallWordPressMariaDb(
     ? loadProgram("programs/mariadb/mariadbd.wasm")
     : exactProgramBuffer(programs.mariadb, "WordPress MariaDB");
   // /var/lib/mysql lives in the booted kernel's own filesystem, as it does on a
-  // running machine. It used to be a host directory mounted into the guest,
+  // running computer. It used to be a host directory mounted into the guest,
   // which made the image depend on the build host: on macOS's
   // case-insensitive APFS, MariaDB switched itself to
   // lower_case_table_names=2, on Linux it did not. It also needed a fixed
@@ -358,15 +358,15 @@ async function withKernelSession(
  * of its inputs and two builds under one cache key agree.
  *
  * Everything seeded here is public -- anyone can rebuild it -- so nothing it
- * produces may remain a secret on a running machine. The image's first-boot
+ * produces may remain a secret on a running computer. The image's first-boot
  * service (`/etc/dinit.d/wordpress-secrets`, declared in the WordPress
- * product manifests) replaces the WordPress keys and salts from the machine's
+ * product manifests) replaces the WordPress keys and salts from the computer's
  * real entropy, and the build installs with public placeholder keys
  * (`buildOnlyWordPressSecrets`). Why the image is built this way rather than
  * installed on first boot is recorded in
  * `docs/package-management.md` ("Reproducible VFS image packages").
  */
-function preinstallDeterminism(seed: number): NonNullable<NodeMachineOptions["imageBuildDeterminism"]> {
+function preinstallDeterminism(seed: number): NonNullable<AllNodeOptions["imageBuildDeterminism"]> {
   return {
     seed,
     epochSeconds: sourceDateEpochMilliseconds(process.env.SOURCE_DATE_EPOCH) / 1000,
@@ -540,8 +540,8 @@ echo "installed user_id=" . (int)($result['user_id'] ?? 0) . "\\n";
 /**
  * Public placeholder keys and salts for the build-time install only.
  *
- * wp-config.php requires the machine's secrets file, which the image does not
- * contain (each machine writes its own on first boot), so the installer
+ * wp-config.php requires the computer's secrets file, which the image does not
+ * contain (each computer writes its own on first boot), so the installer
  * defines the constants itself first. The values are deliberately public and
  * distinct: distinct, because WordPress ignores keys that repeat one another
  * and instead generates and STORES random ones in the database

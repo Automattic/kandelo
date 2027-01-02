@@ -1,7 +1,7 @@
 //! Dedicated kernel and guest threads, using the same shared mailbox as the
 //! JavaScript hosts. This runner serves the capabilities exercised by the
 //! smoke fixtures and short build commands, which may have threads (`tasks`)
-//! and may spawn other programs of their image (`machine`). Reaching any
+//! and may spawn other programs of their image (`computer`). Reaching any
 //! unimplemented import fails the run.
 
 mod deferred;
@@ -9,7 +9,7 @@ mod directories;
 mod disk;
 mod forks;
 mod links;
-mod machine;
+mod computer;
 mod programs;
 mod tasks;
 mod user;
@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use machine::Machine;
+use computer::Computer;
 use tasks::Start;
 use wasm_posix_shared::process_memory;
 
@@ -43,7 +43,7 @@ use wasm_posix_shared::{
         extended_syscalls::{SYS_CLONE, SYS_EXIT_GROUP},
     },
     channel::*,
-    clock, direct_entry, machine_request_wire::run_program,
+    clock, direct_entry, computer_request_wire::run_program,
     mode, syscall_submit, wasi,
 };
 use wasmtime::{
@@ -56,7 +56,7 @@ const PAGE_BYTES: usize = process_memory::WASM_PAGE_SIZE as usize;
 /// The kernel opens the program this runner starts as this file.
 const PROGRAM_HANDLE: i64 = run_program::FIRST_IMAGE_HANDLE as i64;
 /// When a guest counts as hanging. An unoptimized runner compiles programs
-/// within this, and a busy machine makes that many times slower.
+/// within this, and a busy host system makes that many times slower.
 const LIMIT: Duration = Duration::from_secs(60);
 const GUEST_WASM_STACK: usize = 32 << 20;
 const GUEST_THREAD_STACK: usize = GUEST_WASM_STACK + (4 << 20);
@@ -156,9 +156,9 @@ fn main() -> Result<()> {
 struct Startup {
     argv: Vec<Vec<u8>>,
     env: Vec<Vec<u8>>,
-    /// What all programs of the machine may have together.
+    /// What all programs of the computer may have together.
     memory_pages: u32,
-    /// Guest path and directory of this machine.
+    /// Guest path and directory of the host system.
     mounts: Vec<(String, PathBuf)>,
     /// The SHA-256 digest the image must have, as little-endian words.
     image_sha256: Option<[u32; 8]>,
@@ -540,7 +540,7 @@ fn link_kernel(
         },
     )?;
     // This host does not prove that no thread of a process runs.
-    linker.func_wrap("env", "host_machine_usage", |_figures: u32| -> i32 { -38 })?;
+    linker.func_wrap("env", "host_computer_usage", |_figures: u32| -> i32 { -38 })?;
     linker.func_wrap("env", "host_proc_quiescent_epoch", |_pid: u32| -> i64 { -1 })?;
     for (name, read_guest) in [
         ("host_proc_read_bytes", true),
@@ -655,7 +655,7 @@ struct GuestExit {
 }
 
 fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) -> Result<GuestExit> {
-    Machine::boot(kernel_path, image, &startup)?.run(guest_path, startup)
+    Computer::boot(kernel_path, image, &startup)?.run(guest_path, startup)
 }
 
 /// Put a call's result, or its negated errno, in the guest's channel.

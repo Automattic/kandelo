@@ -1,9 +1,9 @@
-//! HTTP requests from the host to a server in the machine, or in another one of
+//! HTTP requests from the host to a server in the computer, or in another one of
 //! its session: a page's requests that a service worker passes on, or an
 //! embedder's.
 //!
 //! The kernel is the server's client. It puts a connection in the accept queue
-//! of a listening socket, or makes one to the other machine
+//! of a listening socket, or makes one to the other computer
 //! ([`crate::session`]), writes the request, and reads the response as the
 //! server sends it ([`kandelo_net::http`]). The host hands over the request in
 //! pieces and takes the response in pieces, so the kernel never holds more of
@@ -45,7 +45,7 @@ struct Connection {
 }
 
 struct Request {
-    /// The member that the server is on, or 0.0.0.0 for this machine.
+    /// The member that the server is on, or 0.0.0.0 for this computer.
     address: [u8; 4],
     port: u16,
     /// The host's description, until all of it is there.
@@ -72,7 +72,7 @@ pub fn with<R>(f: impl FnOnce(&mut HostRequests) -> R) -> R {
     f(&mut REQUESTS.lock())
 }
 
-/// The changes that a request to this machine waits for.
+/// The changes that a request to this computer waits for.
 fn changes(outgoing: usize, incoming: usize) -> [(usize, u8); 2] {
     [(outgoing, crate::wakeup::WAKE_WRITABLE), (incoming, crate::wakeup::WAKE_READABLE)]
 }
@@ -426,7 +426,7 @@ mod tests {
 
     static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    struct Machine {
+    struct Computer {
         table: ProcessTable,
         server: u32,
         listener: i32,
@@ -434,7 +434,7 @@ mod tests {
         _alone: std::sync::MutexGuard<'static, ()>,
     }
 
-    impl Machine {
+    impl Computer {
         fn new(port: u16) -> Self {
             let alone = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
             let mut table = ProcessTable::new();
@@ -497,137 +497,137 @@ mod tests {
 
     #[test]
     fn a_response_arrives_as_the_server_sends_it() {
-        let mut machine = Machine::new(8101);
-        let id = machine.start(8101, "GET", 0);
-        assert_eq!(machine.read(id), Err(Errno::EAGAIN));
-        let fd = machine.accept().unwrap();
-        assert_eq!(machine.take(fd), b"GET / HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n");
+        let mut computer = Computer::new(8101);
+        let id = computer.start(8101, "GET", 0);
+        assert_eq!(computer.read(id), Err(Errno::EAGAIN));
+        let fd = computer.accept().unwrap();
+        assert_eq!(computer.take(fd), b"GET / HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n");
         assert_eq!(noticed(), [id]);
-        machine.answer(fd, "HTTP/1.1 200 OK\r\nSet-Cookie: a\r\nVary: b\r\nset-cookie: c\r\nvary: d\r\n");
+        computer.answer(fd, "HTTP/1.1 200 OK\r\nSet-Cookie: a\r\nVary: b\r\nset-cookie: c\r\nvary: d\r\n");
         assert_eq!(noticed(), [id]);
-        assert_eq!(machine.read(id), Err(Errno::EAGAIN));
-        machine.answer(fd, "Transfer-Encoding: chunked\r\n\r\n2\r\nhe");
-        machine.answer(fd, "\r\n");
+        assert_eq!(computer.read(id), Err(Errno::EAGAIN));
+        computer.answer(fd, "Transfer-Encoding: chunked\r\n\r\n2\r\nhe");
+        computer.answer(fd, "\r\n");
         assert_eq!(noticed(), [id]);
         let fields = b"Set-Cookie\0a\nc\0Vary\0b, d\0";
         let mut described = std::vec![200, 0, 0, 0, fields.len() as u8, 0, 0, 0];
         described.extend_from_slice(fields);
         described.extend_from_slice(b"he");
-        assert_eq!(machine.read(id).unwrap(), described);
-        machine.answer(fd, "3\r\nllo\r\n0\r\n\r\n");
-        assert_eq!(machine.read(id).unwrap(), b"llo");
-        assert_eq!(machine.read(id).unwrap(), b"");
-        machine.requests.close(id).unwrap();
-        assert_eq!(machine.take(fd), b"");
-        assert_eq!(machine.requests.close(id), Err(Errno::EBADF));
+        assert_eq!(computer.read(id).unwrap(), described);
+        computer.answer(fd, "3\r\nllo\r\n0\r\n\r\n");
+        assert_eq!(computer.read(id).unwrap(), b"llo");
+        assert_eq!(computer.read(id).unwrap(), b"");
+        computer.requests.close(id).unwrap();
+        assert_eq!(computer.take(fd), b"");
+        assert_eq!(computer.requests.close(id), Err(Errno::EBADF));
     }
 
     #[test]
     fn a_slow_server_holds_the_body_back() {
-        let mut machine = Machine::new(8102);
+        let mut computer = Computer::new(8102);
         let body = std::vec![7; 200_000];
-        let id = machine.start(8102, "POST", body.len() as u64);
-        let mut given = machine.requests.write(&mut NoopHost, id, &body).unwrap();
+        let id = computer.start(8102, "POST", body.len() as u64);
+        let mut given = computer.requests.write(&mut NoopHost, id, &body).unwrap();
         assert!(given > 0 && given < 65536);
-        assert_eq!(machine.requests.write(&mut NoopHost, id, &body[given..]), Ok(0));
-        let fd = machine.accept().unwrap();
+        assert_eq!(computer.requests.write(&mut NoopHost, id, &body[given..]), Ok(0));
+        let fd = computer.accept().unwrap();
         noticed();
-        let mut arrived = machine.take(fd);
+        let mut arrived = computer.take(fd);
         assert_eq!(noticed(), [id]);
         while given < body.len() {
-            given += machine.requests.write(&mut NoopHost, id, &body[given..]).unwrap();
-            arrived.extend(machine.take(fd));
+            given += computer.requests.write(&mut NoopHost, id, &body[given..]).unwrap();
+            arrived.extend(computer.take(fd));
         }
         let head = b"POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 200000\r\nConnection: close\r\n\r\n";
         assert_eq!(&arrived[..head.len()], head);
         assert_eq!(arrived[head.len()..], body);
-        machine.requests.close(id).unwrap();
+        computer.requests.close(id).unwrap();
         // The answer never came, so the server sees that the client is gone.
-        let read = machine.serve(|process| sys_read(process, &mut NoopHost, fd, &mut [0]));
+        let read = computer.serve(|process| sys_read(process, &mut NoopHost, fd, &mut [0]));
         assert_eq!(read, Err(Errno::ECONNRESET));
     }
 
     #[test]
     fn a_server_that_says_nothing_is_asked_once_more() {
-        let mut machine = Machine::new(8103);
+        let mut computer = Computer::new(8103);
         for (method, tries) in [("GET", 2), ("POST", 1)] {
-            let id = machine.start(8103, method, 0);
+            let id = computer.start(8103, method, 0);
             for attempt in 1..=tries {
-                assert_eq!(machine.read(id), Err(Errno::EAGAIN));
-                let fd = machine.accept().unwrap();
-                machine.take(fd);
-                machine.hang_up(fd);
+                assert_eq!(computer.read(id), Err(Errno::EAGAIN));
+                let fd = computer.accept().unwrap();
+                computer.take(fd);
+                computer.hang_up(fd);
                 noticed();
                 if attempt < tries {
-                    assert_eq!(machine.read(id), Err(Errno::EAGAIN));
+                    assert_eq!(computer.read(id), Err(Errno::EAGAIN));
                     assert_eq!(noticed(), [id]);
                 }
             }
-            assert_eq!(machine.read(id), Err(Errno::EPROTO), "{method}");
-            machine.requests.close(id).unwrap();
+            assert_eq!(computer.read(id), Err(Errno::EPROTO), "{method}");
+            computer.requests.close(id).unwrap();
         }
     }
 
     #[test]
     fn a_server_that_resets_the_connection_takes_its_answer_back() {
-        let mut machine = Machine::new(8107);
-        let id = machine.start(8107, "POST", 0);
-        assert_eq!(machine.read(id), Err(Errno::EAGAIN));
-        let fd = machine.accept().unwrap();
-        machine.answer(fd, "HTTP/1.0 200 OK\r\n\r\nhalf");
-        machine.serve(|process| sys_setsockopt_linger(process, fd, 1, 0)).unwrap();
-        machine.hang_up(fd);
+        let mut computer = Computer::new(8107);
+        let id = computer.start(8107, "POST", 0);
+        assert_eq!(computer.read(id), Err(Errno::EAGAIN));
+        let fd = computer.accept().unwrap();
+        computer.answer(fd, "HTTP/1.0 200 OK\r\n\r\nhalf");
+        computer.serve(|process| sys_setsockopt_linger(process, fd, 1, 0)).unwrap();
+        computer.hang_up(fd);
         // Without the reset, the end of the connection would end the answer.
-        assert_eq!(machine.read(id), Err(Errno::ECONNRESET));
-        machine.requests.close(id).unwrap();
+        assert_eq!(computer.read(id), Err(Errno::ECONNRESET));
+        computer.requests.close(id).unwrap();
 
         // A close that has to wait for the client is not possible here.
-        let listener = machine.listener;
-        machine.serve(|process| sys_setsockopt_linger(process, listener, 1, 5)).unwrap();
-        let id = machine.start(8107, "GET", 0);
-        assert_eq!(machine.read(id), Err(Errno::EOPNOTSUPP));
-        assert_eq!(machine.accept(), Err(Errno::EAGAIN));
-        machine.requests.close(id).unwrap();
+        let listener = computer.listener;
+        computer.serve(|process| sys_setsockopt_linger(process, listener, 1, 5)).unwrap();
+        let id = computer.start(8107, "GET", 0);
+        assert_eq!(computer.read(id), Err(Errno::EOPNOTSUPP));
+        assert_eq!(computer.accept(), Err(Errno::EAGAIN));
+        computer.requests.close(id).unwrap();
     }
 
     #[test]
     fn requests_beyond_the_limit_wait_for_their_turn() {
-        let mut machine = Machine::new(8104);
+        let mut computer = Computer::new(8104);
         let limit = max_connected() as u32;
-        let ids: Vec<u32> = (0..limit + 2).map(|_| machine.start(8104, "GET", 0)).collect();
+        let ids: Vec<u32> = (0..limit + 2).map(|_| computer.start(8104, "GET", 0)).collect();
         for &id in &ids {
-            assert_eq!(machine.read(id), Err(Errno::EAGAIN));
+            assert_eq!(computer.read(id), Err(Errno::EAGAIN));
         }
         for _ in 0..limit {
-            let fd = machine.accept().unwrap();
-            machine.hang_up(fd);
+            let fd = computer.accept().unwrap();
+            computer.hang_up(fd);
         }
-        assert_eq!(machine.accept(), Err(Errno::EAGAIN));
+        assert_eq!(computer.accept(), Err(Errno::EAGAIN));
         noticed();
-        machine.requests.close(ids[0]).unwrap();
+        computer.requests.close(ids[0]).unwrap();
         assert_eq!(noticed(), [ids[limit as usize]]);
-        assert_eq!(machine.read(ids[limit as usize]), Err(Errno::EAGAIN));
-        assert!(machine.accept().is_ok());
-        assert_eq!(machine.accept(), Err(Errno::EAGAIN));
+        assert_eq!(computer.read(ids[limit as usize]), Err(Errno::EAGAIN));
+        assert!(computer.accept().is_ok());
+        assert_eq!(computer.accept(), Err(Errno::EAGAIN));
         for &id in &ids[1..] {
-            machine.requests.close(id).unwrap();
+            computer.requests.close(id).unwrap();
         }
         for _ in 0..MAX_CONNECTED + MAX_WAITING {
-            machine.requests.start(([0; 4], 8104), 1, 0).unwrap();
+            computer.requests.start(([0; 4], 8104), 1, 0).unwrap();
         }
-        assert_eq!(machine.requests.start(([0; 4], 8104), 1, 0), Err(Errno::ENOBUFS));
+        assert_eq!(computer.requests.start(([0; 4], 8104), 1, 0), Err(Errno::ENOBUFS));
     }
 
     #[test]
     fn a_request_that_cannot_be_sent_says_why() {
-        let mut machine = Machine::new(8105);
-        let id = machine.start(8106, "GET", 0);
-        assert_eq!(machine.read(id), Err(Errno::ECONNREFUSED));
-        machine.requests.close(id).unwrap();
-        let id = machine.start(8105, "GE T", 0);
-        assert_eq!(machine.read(id), Err(Errno::EINVAL));
-        machine.requests.close(id).unwrap();
-        assert_eq!(machine.requests.start(([0; 4], 8105), 0, 0), Err(Errno::EINVAL));
-        assert_eq!(machine.requests.start(([0; 4], 8105), wire::MAX_DESCRIPTION + 1, 0), Err(Errno::E2BIG));
+        let mut computer = Computer::new(8105);
+        let id = computer.start(8106, "GET", 0);
+        assert_eq!(computer.read(id), Err(Errno::ECONNREFUSED));
+        computer.requests.close(id).unwrap();
+        let id = computer.start(8105, "GE T", 0);
+        assert_eq!(computer.read(id), Err(Errno::EINVAL));
+        computer.requests.close(id).unwrap();
+        assert_eq!(computer.requests.start(([0; 4], 8105), 0, 0), Err(Errno::EINVAL));
+        assert_eq!(computer.requests.start(([0; 4], 8105), wire::MAX_DESCRIPTION + 1, 0), Err(Errno::E2BIG));
     }
 }

@@ -1,18 +1,18 @@
 import { expect } from "../playwright-test";
 import { test } from "./support/persistent-page";
-import { gotoMachine, waitForMachineBootInput } from "./support/kandelo-machine";
+import { gotoComputer, waitForComputerBootInput } from "./support/kandelo-computer";
 import { runTerminalCommand } from "./support/terminal-command";
 
 // The browser's internet egress is a NAT link of its own
 // (crates/runtime-core/src/netif.rs): the guest is 10.0.2.15, names
-// resolve to made-up 198.18.0.0/15 addresses, and UDP beyond the machine
+// resolve to made-up 198.18.0.0/15 addresses, and UDP beyond the computer
 // fails with EHOSTUNREACH. Inside the guest 127.0.0.1 is the guest itself,
 // so the dev server is reached by a name that resolves to it.
 
 test.beforeEach(async ({ page }) => {
   test.setTimeout(240_000);
-  await gotoMachine(page, "shell");
-  await waitForMachineBootInput(page);
+  await gotoComputer(page, "shell");
+  await waitForComputerBootInput(page);
   await expect(page.locator(".kshell-host:visible .xterm-rows").first())
     .toContainText(/maker@[^:\s]+:[^\r\n]*\$\s*$/, { timeout: 120_000 });
 });
@@ -25,7 +25,7 @@ test("internet streams leave from the guest's own NAT address", async ({ page, b
   expect(curl.output).toMatch(/egress 198\.1[89]\.\d+\.\d+ 10\.0\.2\.15\b/);
 });
 
-test("a UDP datagram for beyond the machine fails with EHOSTUNREACH", async ({ page }) => {
+test("a UDP datagram for beyond the computer fails with EHOSTUNREACH", async ({ page }) => {
   // fbdoom's LAN search broadcasts; outside a session only the gateway is on
   // the link, and it cannot carry UDP. fbdoom waits after a fatal error
   // so the timeout also sends SIGKILL if the program stays in its error loop.

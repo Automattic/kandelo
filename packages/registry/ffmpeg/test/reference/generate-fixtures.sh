@@ -34,7 +34,7 @@ mkdir -p "$OUT"
   > "$OUT/fixture.audio-fixed.s16le"
 "$FF" -nostdin -v error -i "$OUT/fixture.mp4" -map 0:a -f s16le - \
   > "$OUT/fixture.audio-float.s16le"
-# Browser check: encode the same video in-machine and compare packets.
+# Browser check: encode the same video in-computer and compare packets.
 "$FF" -nostdin -v error -f lavfi -i testsrc=duration=2:size=176x144:rate=10 \
   -threads 1 -c:v mpeg4 -q:v 5 -g 5 -bf 1 "${BX[@]}" \
   -f framecrc - > "$OUT/fixture.browser-encode.framecrc"

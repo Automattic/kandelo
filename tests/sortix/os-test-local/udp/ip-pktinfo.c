@@ -177,8 +177,8 @@ int main(void)
 	if ( (unsigned) info.ipi_ifindex != lo )
 		errx(1, "ipi_ifindex %d after sending through lo", info.ipi_ifindex);
 
-	/* A source the machine doesn't have, an interface it doesn't have, and a
-	   loopback source for a datagram that would leave the machine. */
+	/* A source the computer doesn't have, an interface it doesn't have, and a
+	   loopback source for a datagram that would leave the computer. */
 	send_with_source(sender, &to, htobe32(0xc0000201), 0, ENETUNREACH);
 	send_with_source(sender, &to, 0, 9999, ENODEV);
 	struct sockaddr_in away;

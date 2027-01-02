@@ -7,7 +7,7 @@
  *
  * A child sends readiness waits that way, with arguments that would be wild
  * addresses to the kernel. The parent checks the answers and then that the
- * machine still runs programs. Used by host/test/syscall-submit.test.ts.
+ * computer still runs programs. Used by host/test/syscall-submit.test.ts.
  *
  * WHY C: the request is written as libc's glue writes it, below any wrapper.
  */

@@ -1,15 +1,15 @@
 /**
  * Kandelo exchange for a browser session: what the app shows about moving
- * files into and out of the machine.
+ * files into and out of the computer.
  *
  * The platform does the work (`host/src/owner/exchange-controller.ts`, reached
  * through `KernelLike.exchange`); this module only keeps the session's view
  * of it, so the UI can render it:
  *
- * - the consumer state (whether, and how, the machine accepts files);
+ * - the consumer state (whether, and how, the computer accepts files);
  * - one entry per offered batch, with its status text and outcome, for the
  *   drop toasts;
- * - the output tray. The session registers the machine's single output
+ * - the output tray. The session registers the computer's single output
  *   listener for as long as a kernel is attached, and holds each output's
  *   lease until the user saves or dismisses it. Nothing here writes a file
  *   or starts a download: saving is the app's decision.
@@ -114,10 +114,10 @@ type OutputRecord = {
 };
 
 const REASONS: Record<string, string> = {
-  unavailable: "This machine doesn't accept files",
+  unavailable: "This computer doesn't accept files",
   "consumer-timeout": "No file handler took the files in time",
-  quota: "The machine's file limits are reached",
-  "invalid-name": "The machine refused a file name",
+  quota: "The computer's file limits are reached",
+  "invalid-name": "The computer refused a file name",
   aborted: "Cancelled",
 };
 
@@ -126,7 +126,7 @@ export function describeExchangeConsumer(state: ExchangeConsumerStateView | null
   if (state === null) return null;
   switch (state.state) {
     case "unavailable":
-      return "This machine doesn't accept files";
+      return "This computer doesn't accept files";
     case "ready":
       return null;
     case "idle":
@@ -157,7 +157,7 @@ export class ExchangeSession {
   readonly #batchListeners = new Set<(batches: readonly ExchangeBatchView[]) => void>();
   readonly #outputListeners = new Set<(outputs: readonly ExchangeOutputView[]) => void>();
 
-  /** Start following a kernel's exchange (the machine booted). */
+  /** Start following a kernel's exchange (the computer booted). */
   attach(exchange: ExchangeLike | undefined): void {
     this.detach();
     if (!exchange) return;
@@ -171,7 +171,7 @@ export class ExchangeSession {
     });
   }
 
-  /** Stop following (the machine stopped); every lease ends. */
+  /** Stop following (the computer stopped); every lease ends. */
   detach(): void {
     this.#listening?.abort();
     this.#listening = null;
@@ -228,7 +228,7 @@ export class ExchangeSession {
     let key = `local-${this.#nextKey++}`;
     const exchange = this.#exchange;
     if (!exchange) {
-      this.#putBatch({ key, names, phase: "failed", status: "This machine doesn't accept files" });
+      this.#putBatch({ key, names, phase: "failed", status: "This computer doesn't accept files" });
       return key;
     }
     const waiting = this.#consumer?.state !== "ready";
@@ -273,7 +273,7 @@ export class ExchangeSession {
 
   /**
    * Show a drop or pick the browser could not read as a failed batch, so the
-   * user sees why nothing reached the machine.
+   * user sees why nothing reached the computer.
    */
   reportUnreadable(reason: string): string {
     const key = `local-${this.#nextKey++}`;
@@ -282,7 +282,7 @@ export class ExchangeSession {
   }
 
   /**
-   * Open terminals that the machine requests (TERMINAL_REQUEST_MIME outputs)
+   * Open terminals that the computer requests (TERMINAL_REQUEST_MIME outputs)
    * with `handler`, or stop doing so (null). A handler's rejection is shown
    * as a failed entry naming the request's title.
    */
@@ -305,7 +305,7 @@ export class ExchangeSession {
     return record.read();
   }
 
-  /** The user saved or dismissed the output: release it from the machine. */
+  /** The user saved or dismissed the output: release it from the computer. */
   finishOutput(id: string): void {
     const record = this.#outputs.get(id);
     if (!record) return;
@@ -352,7 +352,7 @@ export class ExchangeSession {
       if (output.kind !== "stored") throw new InvalidTerminalRequestError("the request is a stream, not a file");
       request = parseTerminalRequest(await readBounded(output.read(), MAX_TERMINAL_REQUEST_BYTES));
     } catch (error) {
-      this.#reportFailed(output.name, `The machine asked for a terminal, but ${errorText(error)}`);
+      this.#reportFailed(output.name, `The computer asked for a terminal, but ${errorText(error)}`);
       return;
     }
     // The lease ends when this returns; the launch is the app's business.

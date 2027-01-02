@@ -15,7 +15,7 @@ const networks: ServiceNetwork[] = [];
 afterEach(() => { for (const network of networks.splice(0)) network.dispose(); });
 const errnoOf = (run: () => unknown) => { try { run(); return 0; } catch (error) { return (error as { errno?: number }).errno; } };
 
-function machine(outside?: WebGateway) {
+function computer(outside?: WebGateway) {
   const network = new ServiceNetwork(outside); networks.push(network);
   return network;
 }
@@ -56,9 +56,9 @@ async function readAll(readable: ReadableStream<Uint8Array>): Promise<Uint8Array
   return out;
 }
 
-describe("host TCP services in a machine's network", () => {
+describe("host TCP services in a computer's network", () => {
   it("routes a guest connect to the embedder and carries both directions with half-close", async () => {
-    const network = machine();
+    const network = computer();
     const service = serve(network);
     expect(errnoOf(() => network.connect(1, SERVICE, 7022))).toBe(13);
     network.connect(1, SERVICE, 7022, undefined, PEER);
@@ -85,7 +85,7 @@ describe("host TCP services in a machine's network", () => {
   });
 
   it("moves a megabyte through the window in both directions", async () => {
-    const network = machine();
+    const network = computer();
     const service = serve(network);
     network.connect(7, SERVICE, 7022, undefined, PEER);
     await vi.waitFor(() => expect(network.connectStatus(7)).toBe(0));
@@ -123,7 +123,7 @@ describe("host TCP services in a machine's network", () => {
   it("resets open connections and stops routing once the embedder closes the service", async () => {
     const fallback = new WebGateway();
     const connectFallback = vi.spyOn(fallback, "connect");
-    const network = machine(fallback);
+    const network = computer(fallback);
     expect(errnoOf(() => network.connect(2, SERVICE, 7022))).toBe(111);
     const service = serve(network);
     expect(errnoOf(() => network.connect(2, SERVICE, 7023))).toBe(111);
@@ -138,7 +138,7 @@ describe("host TCP services in a machine's network", () => {
   });
 
   it("refuses a second service on the same endpoint and the session's subnet", () => {
-    const network = machine();
+    const network = computer();
     serve(network);
     const { port2 } = new MessageChannel();
     expect(errnoOf(() => network.add(Array.from(SERVICE), 7022, port2))).toBe(98);
@@ -159,7 +159,7 @@ function echoUppercase(connection: HostTcpConnection): Promise<void> {
 }
 
 describe("a guest program reaching a host TCP service (Node host)", () => {
-  it("does not share it with the other machines of a session", async () => {
+  it("does not share it with the other computers of a session", async () => {
     const room = await SessionRoom.open(2);
     try {
       const echoes: Promise<void>[] = [];
@@ -170,7 +170,7 @@ describe("a guest program reaching a host TCP service (Node host)", () => {
           .toEqual({ exitCode: 0, stdout: "connect: Connection refused (111)\n", stderr: "" });
       }
       expect((await room.run(0, program, [...serviceArgs, "300000"])).exitCode).toBe(0);
-      // In a session the machine's own address is the session's.
+      // In a session the computer's own address is the session's.
       expect(await room.run(0, program, [...serviceArgs, "1", "from", room.address(0)]))
         .toMatchObject({ exitCode: 0, stdout: expect.stringContaining(`local ${room.address(0)}:`), stderr: "" });
       await Promise.all(echoes);
@@ -229,7 +229,7 @@ describe("a guest program reaching a host TCP service (Node host)", () => {
       expect(stdout).toContain("local 192.0.2.2:31523");
       expect(stdout).toContain(`peer ${peers[1]!.pid} 1234 2345 real 0 0`);
 
-      // From the machine's own address, but not from the loopback one.
+      // From the computer's own address, but not from the loopback one.
       stdout = "";
       expect(await (await host.spawn(bytes, [...serviceArgs, "1", "from", "127.0.0.1"])).exit).toBe(1);
       expect(stdout).toBe("connect: Address not available (99)\n");
@@ -248,7 +248,7 @@ describe("a guest program reaching a host TCP service (Node host)", () => {
     } finally { await host.destroy(); }
   }, 60_000);
 
-  it("connects the embedder to a server in the machine", async () => {
+  it("connects the embedder to a server in the computer", async () => {
     const server = compileSdkFixture(new URL("./fixtures/host-tcp-echo.c", import.meta.url));
     const host = new NodeComputer({ maxProgramMemoryBytes: 256 * 1024 * 1024 });
     try {

@@ -208,7 +208,7 @@ mod tests {
             Err(Errno::ENOTSUP) => {
                 table
                     .memory_groups()
-                    .configure_machine(8192 * runtime_core::memory_group::GRANULE_BYTES, 64, 0)
+                    .configure_computer(8192 * runtime_core::memory_group::GRANULE_BYTES, 64, 0)
                     .unwrap();
                 table
                     .launch_create_memory_group(host, pid, attributes, false)

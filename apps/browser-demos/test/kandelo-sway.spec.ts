@@ -1,14 +1,14 @@
 import { test } from "./support/persistent-page";
 import { expect, type Locator, type Page } from "../playwright-test";
 
-import { gotoMachine, waitForMachineBootInput } from "./support/kandelo-machine";
+import { gotoComputer, waitForComputerBootInput } from "./support/kandelo-computer";
 import { setInternalsOpen } from "./support/dock";
 import { workspaceButtonPixels } from "./support/sway-workspace-pixels";
 import { typePhysicalText } from "./support/physical-typing";
 import { configureNewComputer, bootStoredComputer } from "./support/computer-library";
 import { runTerminalCommand } from "./support/terminal-command";
 import { waitForSwayFootPrompt } from "./support/sway-foot-prompt";
-import { expectMachineProgramExit, showsAfterExitPrompt } from "./support/machine-program-exit";
+import { expectComputerProgramExit, showsAfterExitPrompt } from "./support/computer-program-exit";
 import { attachProcs } from "./support/procs-evidence";
 import { readFileSync } from "node:fs";
 import { resolveBinary } from "../../../host/src/shared/binary-resolver";
@@ -17,11 +17,11 @@ import { extractZipEntry, parseZipCentralDirectory } from "../../../images/vfs/l
 // Browser checks must never take the user's desktop focus.
 test.use({ headless: true });
 
-/** Show the Internals syslog, Graphics, or the machine's terminal.
+/** Show the Internals syslog, Graphics, or the computer's terminal.
  *  Internals is opened through More in the dock; showing another view means
  *  closing it and selecting that view. */
 async function openSurface(page: Page, label: "Internals" | "Graphics" | "Terminal") {
-  if (label === "Internals") await waitForMachineBootInput(page);
+  if (label === "Internals") await waitForComputerBootInput(page);
   await page.getByRole("button", { name: "More", exact: true })
     .waitFor({ state: "visible", timeout: 30_000 });
   await setInternalsOpen(page, label === "Internals");
@@ -38,7 +38,7 @@ async function syslogText(page: Page): Promise<string> {
   return lines.join("\n");
 }
 
-/** The machine's terminal: the shell that runs sway, and sway's stderr. */
+/** The computer's terminal: the shell that runs sway, and sway's stderr. */
 async function terminalText(page: Page): Promise<string> {
   if ((await page.locator(".kshell-host:visible .xterm-rows").count()) === 0) return "";
   const rows = await page.locator(".kshell-host:visible .xterm-rows").first().locator(":scope > div").allInnerTexts();
@@ -46,7 +46,7 @@ async function terminalText(page: Page): Promise<string> {
 }
 
 const canvasLocator = (page: Page) =>
-  page.locator(".kmachine-primary-slot:not(.is-hidden) .kmodeset-canvas").first();
+  page.locator(".kcomputer-view-primary-slot:not(.is-hidden) .kmodeset-canvas").first();
 
 /** Full text of the Modeset status chip in the dock ("" while mounting). */
 async function chipText(page: Page): Promise<string> {
@@ -58,11 +58,11 @@ async function chipText(page: Page): Promise<string> {
   return texts.join(" ");
 }
 
-/** The DRM master published by the machine's display statistics. */
+/** The DRM master published by the computer's display statistics. */
 async function displayOwner(page: Page): Promise<number> {
   // KMS stays mounted and publishes statistics while Terminal hides its slot;
   // the release check runs there, independently of the visible canvas.
-  const owner = await page.locator(".kmachine-primary .kmodeset-surface")
+  const owner = await page.locator(".kcomputer-view-primary .kmodeset-surface")
     .getAttribute("data-kms-owner-pid");
   return owner === null ? Number.NaN : Number(owner);
 }
@@ -324,11 +324,11 @@ async function clickOutput({ canvas, ...size }: Output, x: number, y: number) {
 
 /** Exit through Sway's actual confirmation action, then observe its shell. */
 /** Sway exits through swaynag. `exit` says how its status is known: the
- *  machine's own Sway is the program the machine terminal's login shell
+ *  computer's own Sway is the program the computer terminal's login shell
  *  exec'd, whose status only the boot log reports (ruling C1); a Sway typed
  *  in the after-exit shell is that shell's child, so `$?` is its status. */
 async function exitSway(page: Page, out: Output,
-  exit: { machineProgram: true } | { shellMarker: string }) {
+  exit: { computerProgram: true } | { shellMarker: string }) {
   const canvas = canvasLocator(page);
   await canvas.focus();
   await expect(canvas).toBeFocused();
@@ -356,8 +356,8 @@ async function exitSway(page: Page, out: Output,
     .getByRole("button", { name: "Terminal", exact: true }))
     .toHaveAttribute("aria-current", "true", { timeout: 60_000 });
   await releasePointer(page);
-  if ("machineProgram" in exit) {
-    await expectMachineProgramExit(page, "/usr/bin/sway", 0);
+  if ("computerProgram" in exit) {
+    await expectComputerProgramExit(page, "/usr/bin/sway", 0);
     await openSurface(page, "Terminal");
     // Keys typed before the after-exit shell starts reach no process.
     await expect.poll(async () => showsAfterExitPrompt(await terminalText(page)),
@@ -372,14 +372,14 @@ async function exitSway(page: Page, out: Output,
 }
 
 /**
- * Browser gate for the sway machine: upstream sway on wlroots' GLES2
- * renderer, which runs on kandelo-gl on a kgpu display machine (slice 7
+ * Browser gate for the sway computer: upstream sway on wlroots' GLES2
+ * renderer, which runs on kandelo-gl on a kgpu display computer (slice 7
  * Task 3). The Node gates (host/test/sway-smoke.test.ts) run the pixman
  * renderer, and host/test/kgpu-desktop.test.ts runs GLES2 against the
  * WebGL 2 double, so this spec is the browser gate on that path.
  *
  * Gates:
- *   1. The machine runs sway, and its frames reach the sink canvas through
+ *   1. The computer runs sway, and its frames reach the sink canvas through
  *      the GPU worker's presenter: the Modeset chip reports `kgpu` (J12:
  *      it reported the kernel worker's `webgl2-gl` before).
  *   2. The native Swaybar paints its clock glyphs and redraws
@@ -392,13 +392,13 @@ async function exitSway(page: Page, out: Output,
  *   5. Alt+Return opens a second foot, and sway tiles the two: the new
  *      window's focused border runs down the middle of the output.
  *   6. Alt+M then Q starts swaynag, and its "Yes, exit sway" button runs
- *      `swaymsg exit`: sway exits with status 0 to the machine's shell.
+ *      `swaymsg exit`: sway exits with status 0 to the computer's shell.
  *   7. A sway started next on the pixman renderer reaches the canvas that
  *      the GLES2 session gave up: the GPU worker's presenter scans out its
  *      dumb buffers, so the same native Swaybar clock moves again. It is
  *      started the supported way, grouped: the after-exit shell is
  *      ordinary (maintainer ruling 2026-12-02), and an ordinary process
- *      is refused a dumb buffer on a display machine (slice 7 Task 3,
+ *      is refused a dumb buffer on a display computer (slice 7 Task 3,
  *      Gate 7 ruling), so it asks the page for a `--display=kms`
  *      terminal, as the dock and the kernel's diagnostic say to.
  */
@@ -407,7 +407,7 @@ test("Kandelo sway tiles foot terminals above its native workspace bar with wlro
 
   const startupErrors: string[] = [];
   page.on("pageerror", error => startupErrors.push(error.stack ?? error.message));
-  await gotoMachine(page, "sway");
+  await gotoComputer(page, "sway");
 
   await openSurface(page, "Internals");
   await expect
@@ -502,8 +502,8 @@ test("Kandelo sway tiles foot terminals above its native workspace bar with wlro
   await expect.poll(tiled, { timeout: 180_000, intervals: [2_000] }).toBe(true);
 
   // Gate 6: real swaynag action, owner release, terminal return and exit
-  // status 0 (from the boot log: the machine's Sway, ruling C1).
-  await exitSway(page, out, { machineProgram: true });
+  // status 0 (from the boot log: the computer's Sway, ruling C1).
+  await exitSway(page, out, { computerProgram: true });
 
   // Gate 7: a terminal of its own runs the command in the display group
   // (the Gate 7 ruling); its shell waits for it, so `$?` there is Sway's
@@ -520,7 +520,7 @@ test("Kandelo sway tiles foot terminals above its native workspace bar with wlro
   // CPU frames reached the scanout presenter; then measure its moving clock.
   await expect.poll(() => displayOwner(page), { timeout: 180_000 }).toBeGreaterThan(0);
   expect(await displayOwner(page)).not.toBe(glesOwner);
-  // J12 (slice 7 Task 3): on a kgpu display machine the pixman session's
+  // J12 (slice 7 Task 3): on a kgpu display computer the pixman session's
   // dumb buffers are CPU scanout records the GPU worker's presenter shows,
   // so the label stays kgpu, where the kernel worker's webgl2 scanout
   // presenter took over before.
@@ -554,11 +554,11 @@ test("Kandelo sway tiles foot terminals above its native workspace bar with wlro
 });
 
 
-/** The gallery changes machines; the ordinary shell keeps its own filesystem. */
+/** The gallery changes computers; the ordinary shell keeps its own filesystem. */
 test("Sway gallery launch preserves the shell, tiles another Foot and exits cleanly", async ({ page }, testInfo) => {
   test.setTimeout(420_000);
-  await gotoMachine(page, "shell");
-  await waitForMachineBootInput(page);
+  await gotoComputer(page, "shell");
+  await waitForComputerBootInput(page);
   await expect.poll(() => terminalText(page), { timeout: 120_000 })
     .toMatch(/maker@[^\r\n]*[$]\s*$/);
   const shellId = new URL(page.url()).searchParams.get("computer");
@@ -569,7 +569,7 @@ test("Sway gallery launch preserves the shell, tiles another Foot and exits clea
   await expect(page.getByRole("radio", { name: "Temporary", exact: true })).toBeChecked();
   await page.getByRole("button", { name: "Create and boot", exact: true }).click();
   await expect(page.locator(".kmprogress-overlay")).toBeVisible({ timeout: 30_000 });
-  await waitForMachineBootInput(page);
+  await waitForComputerBootInput(page);
   const desktopId = new URL(page.url()).searchParams.get("computer");
   expect(desktopId, "desktop uses the normal computer store").toMatch(/^[0-9a-f-]{36}$/);
   expect(desktopId).not.toBe(shellId);
@@ -629,7 +629,7 @@ test("Sway gallery launch preserves the shell, tiles another Foot and exits clea
   // The shared helper presses Alt+M/Q, clicks real swaynag confirmation,
   // then requires owner0, automatic terminal handback and exit status 0
   // from the boot log (ruling C1).
-  await exitSway(page, out, { machineProgram: true });
+  await exitSway(page, out, { computerProgram: true });
   await openSurface(page, "Internals");
   await page.getByRole("tab", { name: "Procs", exact: true }).click();
   await expect(page.locator(".ktable tbody tr > td:last-child").filter({
@@ -642,7 +642,7 @@ test("Sway gallery launch preserves the shell, tiles another Foot and exits clea
   // starts. Do not send this command to its soon-to-be-retired terminal.
   await expect.poll(() => new URL(page.url()).searchParams.get("computer"),
     { timeout: 240_000 }).toBe(shellId);
-  await waitForMachineBootInput(page);
+  await waitForComputerBootInput(page);
   await expect.poll(() => terminalText(page), { timeout: 120_000 })
     .toMatch(/maker@[^\r\n]*[$]\s*$/);
   await runTerminalCommand(page,
@@ -721,7 +721,7 @@ for (const deviceScaleFactor of [1, 2]) {
       expect(member("sway/foot.ini")).toContain("font=monospace:size=14");
       expect(member("sway/foot.ini")).toContain("dpi-aware=no");
 
-      await gotoMachine(page, "sway");
+      await gotoComputer(page, "sway");
       await openSurface(page, "Graphics");
       const canvas = canvasLocator(page);
       await canvas.waitFor({ state: "visible", timeout: 30_000 });
@@ -785,7 +785,7 @@ for (const deviceScaleFactor of [1, 2]) {
       // status, and keys typed before it starts are lost, which dropped the
       // start of this command in one Firefox run. Read Sway's status from
       // the boot log and type only at the new shell's prompt.
-      await expectMachineProgramExit(page, "/usr/bin/sway", 0);
+      await expectComputerProgramExit(page, "/usr/bin/sway", 0);
       await openSurface(page, "Terminal");
       await expect.poll(async () => showsAfterExitPrompt(await terminalText(page)),
         { timeout: 60_000, message: "the after-exit shell is at its prompt" }).toBe(true);

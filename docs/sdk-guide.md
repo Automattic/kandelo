@@ -237,7 +237,7 @@ The linker also writes the compiler facts that fork instrumentation needs, from
 the code it generated: see
 [Facts and link-time optimization](#facts-and-link-time-optimization). Two uses
 are limited. A build system that runs ThinLTO's steps itself, on several
-machines (`-fthinlto-index=`), hasn't been tested. And
+computers (`-fthinlto-index=`), hasn't been tested. And
 `-fwhole-program-vtables` is accepted but doesn't turn virtual calls into direct
 ones, because the SDK's plugin removes the type tests that optimization reads.
 
@@ -404,7 +404,7 @@ imports, can still run with their existing side modules. Go's internal linker
 requires external link mode when a build requests dynamic loading.
 
 A program running in a memory group (a grouped program, such as ScummVM on
-its kgpu display machine) loads a side module only through its translated
+its kgpu display computer) loads a side module only through its translated
 variant, installed at the SHA-256 of the library's bytes, which the kernel
 admits before it loads (the variant must record that digest); `dlopen` of a
 library without one fails before loading anything (and keeps no memory
@@ -623,7 +623,7 @@ less when it is linked shared.
 
 | Median, static / shared | Node | Chromium | Firefox | WebKit |
 |---|---:|---:|---:|---:|
-| First start on a machine, ms | 101 / 155 | 59 / 102 | 112 / 154 | 119 / 189 |
+| First start on a computer, ms | 101 / 155 | 59 / 102 | 112 / 154 | 119 / 189 |
 | Later starts, ms | 21 / 31 | 19 / 32 | 29 / 39 | 40 / 61 |
 | Later start to a first frame, ms | 190 / 168 | 85 / 81 | 56 / 60 | 63 / 74 |
 | `glGetError`, ns | 134 / 109 | 128 / 107 | 104 / 121 | 140 / 117 |
@@ -639,7 +639,7 @@ engine, though the ranges touch in WebKit. The frame times overlap, and so do
 WebKit's call times. A call into the shared driver is therefore not
 consistently dearer or cheaper.
 
-The memory is what the whole engine holds, machine included, while four
+The memory is what the whole engine holds, computer included, while four
 different programs that drew one frame stay open. It is the least of 20
 readings, because engines keep garbage for long. The ranges overlap in every
 engine, by far more than the medians differ, so sharing neither saves nor
@@ -1537,7 +1537,7 @@ and plugin files, the exact compile command and the include-path variables
 clang reads, so any change compiles the glue again. Without a writable cache
 directory the glue is compiled on every link. A link delegated from a guest
 (see [Running SDK tools natively](#running-sdk-tools-natively)) uses its
-delegation service's own cache instead, so the links of one machine share
+delegation service's own cache instead, so the links of one computer share
 their glue.
 
 ### stdio read buffering
@@ -2631,7 +2631,7 @@ CMake project as written.
 and `/usr`, and pkg-config finds the guest SDK's libraries (see above).
 `cpack` writes archives (`TGZ` and the other archive generators) through
 CMake's libarchive. `file(DOWNLOAD)`, `FetchContent` and `ExternalProject` use
-the `libcurl` package (with OpenSSL). They need a machine with a network:
+the `libcurl` package (with OpenSSL). They need a computer with a network:
 on the Node host that means `enableTcpNetwork`, and without one, name
 lookup fails ("Could not resolve hostname"). Guest package builds
 (`runGuestBuild`) have no network, so a project built there must not
@@ -2699,8 +2699,8 @@ SDK. Every delegable tool in `/usr/bin` may run natively:
 `kandelo-go-tool`, for which the operator also names the native programs (see
 [Running rustc natively](#running-rustc-natively) and
 [Running Go's tools natively](#running-gos-tools-natively)). `programs` narrows that to the guest
-paths it lists. The native driver checks the list when the machine boots,
-and the machine refuses to boot if another program is on it. Shells, `uname`, interpreters, `git`,
+paths it lists. The native driver checks the list when the computer boots,
+and the computer refuses to boot if another program is on it. Shells, `uname`, interpreters, `git`,
 build drivers and every other program always run in the guest, and so do
 `cpp`, `wasm32posix-configure`, `wasm32posix-pkg-config` and
 `wasm32posix-strip`.
@@ -2750,7 +2750,7 @@ reports each run that stayed in the guest and a count at the end.
 
 Every time the guest runs a listed program, the driver asks the host before
 doing anything else. The Node host starts the native driver as this
-machine's delegation service (`kandelo-cc delegate --service`), which starts
+computer's delegation service (`kandelo-cc delegate --service`), which starts
 a supervisor (`kandelo-cc delegate`) for each request to make the decision.
 The host only relays the connection, reads guest files for the service, and
 reports each decision through `onDecision`. The run stays in the guest, exactly as it would without
@@ -2836,12 +2836,12 @@ change what the guest sees:
   `hdiutil create -fs "Case-sensitive APFS" -type SPARSE -size 40g tree`
   makes a volume that is.
 - It cannot be combined with a persistent image: the copy is read by a
-  second machine, which cannot share the first one's storage.
+  second computer, which cannot share the first one's storage.
 
 Some things differ from the image: hard links become separate files,
 modification times are the time of the copy, a guest `chmod` or `chown`
-lasts until the machine stops, as on every host-backed mount, and an image
-the machine saves does not include the tree.
+lasts until the computer stops, as on every host-backed mount, and an image
+the computer saves does not include the tree.
 
 Measured on a busy Apple Silicon Mac (December 2026), `brew test ncurses`
 compiles and links the ncurses example programs against the installed
@@ -2871,15 +2871,15 @@ any filesystem. These differ:
 
 - Entries are presented as owned by the mount's `uid` and `gid`, with the
   native permission bits, including the `/tmp` directory itself; a guest
-  `chown` or `chmod` lasts until the machine stops.
+  `chown` or `chmod` lasts until the computer stops.
 - A FIFO or socket is a kernel object with an empty regular file at its
-  name on the host. A native program cannot open it, and after the machine
+  name on the host. A native program cannot open it, and after the computer
   stops the file stays behind as a regular file.
 - Files are on the host's disk, not in the kernel's memory, so a large
-  build no longer competes with everything else the machine holds.
+  build no longer competes with everything else the computer holds.
   Every file operation goes to the host.
 - What the guest leaves in `/tmp` stays in the host directory after the
-  machine stops.
+  computer stops.
 
 ### What the guest sees
 
@@ -2903,7 +2903,7 @@ SIGTERM, SIGUSR1 and SIGUSR2 it receives go to the native tool's process
 group, unless the guest process started with the signal ignored. When the
 tool ends, the guest process exits with its status or dies of the same
 signal, so `wait` reports it. If the guest process is killed (SIGKILL), or
-the machine is destroyed, the host kills the native tool.
+the computer is destroyed, the host kills the native tool.
 
 The native tool runs in the guest's working directory with the guest's
 umask, and with the guest's `RLIMIT_CPU` and `RLIMIT_FSIZE` where they are
@@ -2943,8 +2943,8 @@ same bytes.
 Delegated links reuse the SDK glue objects an earlier delegated link
 compiled (see [Files linked automatically](#files-linked-automatically)).
 The cache belongs to the delegation service: it is in the service's
-private directory beside the SDK copy, holds only what that machine's
-delegated links compiled, and is removed with it when the machine is
+private directory beside the SDK copy, holds only what that computer's
+delegated links compiled, and is removed with it when the computer is
 destroyed or its host process ends. The supervisor names it to the native tool in a variable the
 tool's environment gets from the supervisor alone, so a guest can neither
 set it nor point a tool at another cache. Like the private temporary
@@ -3150,7 +3150,7 @@ file persistence applies. See [the desktop launch contract](shared-memory-groups
 Ordinary programs, including PHP-FPM, keep their existing build and launch
 behavior. Persistent writable shared mappings remain unsupported.
 
-`NodeMachine.getMemoryGroupUsage()` and `BrowserMachine.getMemoryGroupUsage()`
+`NodeComputerInternals.getMemoryGroupUsage()` and `BrowserComputerInternals.getMemoryGroupUsage()`
 provide copied admission and backing accounting without creating a group or
 exposing memory. Every size is in bytes. Shared memory is counted once across
 aliases; backing extent is capacity, not measured RAM. See [inspection units and lifetime semantics](shared-memory-groups.md#desktop-first-opt-in).

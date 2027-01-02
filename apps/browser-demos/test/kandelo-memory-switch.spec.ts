@@ -3,17 +3,17 @@ import { cageShellTextColumns } from "./support/cage-shell-frame";
 import { typePhysicalText } from "./support/physical-typing";
 import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
-import { gotoMachine, gotoMachineOrSkip, previewFrame } from "./support/kandelo-machine";
+import { gotoComputer, gotoComputerOrSkip, previewFrame } from "./support/kandelo-computer";
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures, memoryBoundaryRealmId } from "./support/browser-memory-boundary";
 import { QUAKE_ZIP_URL } from "../../../web-libs/kandelo-session/src/demo-guides";
-import { expectRunningMachineAudio } from "./support/machine-audio";
+import { expectRunningComputerAudio } from "./support/computer-audio";
 import { configureNewComputer, currentComputerMetadata } from "./support/computer-library";
 import { displayRealms, gpuWorkerSnapshot, installGpuWorkerProbe, nestedListed, realmGpuWorkers, remains, retired, retirementEvidence } from "./support/gpu-worker-probe";
 
 async function launch(page: Page, title: string, profile: string): Promise<void> {
   // Why: mouse-tested compositors retain pointer capture. Release it through
   // the normal Escape path so dock clicks reach Library, keeping the guest
-  // alive for the next machine's teardown check.
+  // alive for the next computer's teardown check.
   if (await page.evaluate(() => document.pointerLockElement !== null)) {
     await page.keyboard.press("Escape");
     await expect.poll(() => page.evaluate(() => document.pointerLockElement === null)).toBe(true);
@@ -22,7 +22,7 @@ async function launch(page: Page, title: string, profile: string): Promise<void>
   await configureNewComputer(page, profile);
   await page.getByLabel("Computer name", { exact: true }).fill(title);
   await page.getByRole("button", { name: "Create and boot", exact: true }).click();
-  // Observe this boot before accepting a URL or status from the old machine.
+  // Observe this boot before accepting a URL or status from the old computer.
   // Desktop profiles are normal shell computers with the same storage policy.
   await expect(page.locator(".kmprogress-overlay")).toBeVisible({ timeout: 30_000 });
   await expect.poll(() => {
@@ -38,7 +38,7 @@ async function expectGameFrame(page: Page): Promise<void> {
   const canvas = page.locator("canvas.kframebuffer-canvas").first();
   await expect(canvas).toBeVisible({ timeout: 180_000 });
   await expect(page.locator('[data-audio-active="true"]')).toHaveCount(1, { timeout: 180_000 });
-  await expectRunningMachineAudio(page);
+  await expectRunningComputerAudio(page);
   await expect.poll(() => canvas.evaluate((el: HTMLCanvasElement) => {
     const bytes = el.getContext("2d")!.getImageData(0, 0, el.width, el.height).data;
     const colors = new Set<number>();
@@ -70,7 +70,7 @@ async function leaveDetachedTmuxSession(page: Page, cycle: number): Promise<void
   await page.keyboard.press("Control+b");
   await page.keyboard.type("d");
   await expect.poll(screen, { timeout: 10_000 }).toContain("[detached (from session memory)]");
-  // Leave the real server and both pane shells alive. Switching machines
+  // Leave the real server and both pane shells alive. Switching computers
   // must release them through normal host teardown in this same page realm.
 }
 
@@ -93,13 +93,13 @@ test("@slow games, Freeciv, LÖVE, cage, sway, SFWBar, DOS, tmux and WordPress s
   page.on("pageerror", error => runtimeFailures.push(error.message));
   page.on("console", message => {
     // Why: containment can finish teardown while leaving shared audio unsafe.
-    // A later non-audio machine must not hide that missing retirement fence.
+    // A later non-audio computer must not hide that missing retirement fence.
     const failedRelease = /release acknowledgement timed out|retirement wake failed|incomplete graceful generation detach|graceful kernel-worker detach timed out|destroy drain timed out with woken process|force-terminating|terminated the kernel worker realm|kernel-worker realm termination failed/;
     if (message.type() === "error" || failedRelease.test(message.text())) {
       runtimeFailures.push(message.text());
     }
   });
-  const navigate = required ? gotoMachine : gotoMachineOrSkip;
+  const navigate = required ? gotoComputer : gotoComputerOrSkip;
   await navigate(page, "doom", { search: { memoryProfile: "constrained" } });
   expect(new URL(page.url()).searchParams.get("memoryProfile")).toBe("constrained");
   await expectGameFrame(page);
@@ -116,10 +116,10 @@ test("@slow games, Freeciv, LÖVE, cage, sway, SFWBar, DOS, tmux and WordPress s
     await launch(page, "Freeciv", "freeciv");
     await expect(page.locator(".kmodeset-canvas")).toBeVisible({ timeout: 180_000 });
     await expect(page.locator('[data-audio-active="true"]')).toHaveCount(1, { timeout: 180_000 });
-    await expectRunningMachineAudio(page, 60_000);
+    await expectRunningComputerAudio(page, 60_000);
     await expect.poll(async () => Number(await page.locator(".kmodeset-surface").getAttribute("data-kms-present-count")),
       { timeout: 180_000 }).toBeGreaterThan(0);
-    // Freeciv's computer is a kgpu display machine (Rust GPU slice 6
+    // Freeciv's computer has a kgpu display (Rust GPU slice 6
     // ruling H3): the GPU worker's presenter draws it, so the surface
     // controls name kgpu where they named the kernel worker's webgl2-gl.
     await expect.poll(() => page.locator(".kdemo-surface-controls").allTextContents()
@@ -149,15 +149,15 @@ test("@slow games, Freeciv, LÖVE, cage, sway, SFWBar, DOS, tmux and WordPress s
     const record = `cycle ${cycle}: Freeciv presents ${freecivPresents}; GPU worker retired at the switch (${evidence})`;
     info.annotations.push({ type: "kgpu-retirement", description: record });
     console.log(`[memory-switch] ${info.project.name} ${record}`);
-    const loveCanvas = page.locator(".kmachine-primary-slot:not(.is-hidden) canvas").first();
+    const loveCanvas = page.locator(".kcomputer-view-primary-slot:not(.is-hidden) canvas").first();
     await expect(loveCanvas).toBeVisible({ timeout: 180_000 });
     await expect(page.locator('[data-audio-active="true"]')).toHaveCount(1, { timeout: 180_000 });
-    await expectRunningMachineAudio(page, 60_000);
+    await expectRunningComputerAudio(page, 60_000);
     const loveFlips = () => page.locator("body").innerText().then(text =>
       Number(text.match(/(\d+)\s*flips\s*·/i)?.[1] ?? -1));
     const initialFlips = await loveFlips();
     await expect.poll(loveFlips, { timeout: 60_000 }).toBeGreaterThan(initialFlips + 5);
-    // J12 (slice 7 Task 7): LÖVE's computer is a kgpu display machine too;
+    // J12 (slice 7 Task 7): LÖVE's computer has a kgpu display too;
     // the renderer label is kgpu where it was the kernel worker's
     // webgl2-gl, and its realm made one GPU worker.
     await expect.poll(() => page.locator(".kdemo-surface-controls").allTextContents()
@@ -169,11 +169,11 @@ test("@slow games, Freeciv, LÖVE, cage, sway, SFWBar, DOS, tmux and WordPress s
     if (listing) expect(loveDuring.listed.length, JSON.stringify(loveDuring)).toBe(1);
     await launch(page, "Cage kiosk", "cage");
     // The switch retired LÖVE's GPU worker, as it did Freeciv's above.
-    // Cage is a kgpu display machine too; its own GPU worker is not one
+    // Cage has a kgpu display too; its own GPU worker is not one
     // seen during LÖVE, so it does not count as left.
     await expect.poll(async () => remains(loveDuring, loveRealms, await gpuWorkerSnapshot(page)), { timeout: 60_000 })
       .toEqual(retired(loveDuring, loveRealms));
-    const cageCanvas = page.locator(".kmachine-primary-slot:not(.is-hidden) canvas").first();
+    const cageCanvas = page.locator(".kcomputer-view-primary-slot:not(.is-hidden) canvas").first();
     await expect(cageCanvas).toBeVisible({ timeout: 180_000 });
     // J12 (slice 7 Task 3): the renderer label is kgpu, the GPU worker's presenter, where it was webgl2-gl, the kernel worker's.
     await expect.poll(() => page.locator(".kdemo-surface-controls").allTextContents()
@@ -198,7 +198,7 @@ test("@slow games, Freeciv, LÖVE, cage, sway, SFWBar, DOS, tmux and WordPress s
     // Leave the compositor and terminal alive. The next launch must retire
     // their pending flips, GL context, imported buffers and process memories.
     await launch(page, "Sway tiling desktop", "sway");
-    const swayCanvas = page.locator(".kmachine-primary-slot:not(.is-hidden) canvas").first();
+    const swayCanvas = page.locator(".kcomputer-view-primary-slot:not(.is-hidden) canvas").first();
     await expect(swayCanvas).toBeVisible({ timeout: 180_000 });
     // J12 (slice 7 Task 3): the renderer label is kgpu, the GPU worker's presenter, where it was webgl2-gl, the kernel worker's.
     await expect.poll(() => page.locator(".kdemo-surface-controls").allTextContents()
@@ -228,7 +228,7 @@ test("@slow games, Freeciv, LÖVE, cage, sway, SFWBar, DOS, tmux and WordPress s
     // Leave sway, foot and the status-command/bar children alive too, so the
     // next switch must retire the whole session in the same browser realm.
     await launch(page, "Sway with SFWBar", "sway-sfwbar");
-    await expect(page.locator(".kmachine-primary-slot:not(.is-hidden) canvas").first())
+    await expect(page.locator(".kcomputer-view-primary-slot:not(.is-hidden) canvas").first())
       .toBeVisible({ timeout: 180_000 });
     // J12 (slice 7 Task 3): the renderer label is kgpu, the GPU worker's presenter, where it was webgl2-gl, the kernel worker's.
     await expect.poll(() => page.locator(".kdemo-surface-controls").allTextContents()
@@ -238,7 +238,7 @@ test("@slow games, Freeciv, LÖVE, cage, sway, SFWBar, DOS, tmux and WordPress s
       return frame.foot !== null;
     }, { timeout: 180_000 }).toBe(true);
     const floating = await footFrame(page);
-    const floatingBox = (await page.locator(".kmachine-primary-slot:not(.is-hidden) canvas").first().boundingBox())!;
+    const floatingBox = (await page.locator(".kcomputer-view-primary-slot:not(.is-hidden) canvas").first().boundingBox())!;
     await page.mouse.click(
       floatingBox.x + (floating.foot!.x + floating.foot!.width / 2) * floatingBox.width / floating.width,
       floatingBox.y + (floating.foot!.y + floating.foot!.height / 2) * floatingBox.height / floating.height,

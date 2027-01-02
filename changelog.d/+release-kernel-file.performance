@@ -1,1 +1,1 @@
-**A running machine no longer keeps the kernel's file.** The page and the kernel's worker each held a 6 MB copy of `kernel.wasm` after compiling it.
+**A running computer no longer keeps the kernel's file.** The page and the kernel's worker each held a 6 MB copy of `kernel.wasm` after compiling it.

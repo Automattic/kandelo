@@ -21,7 +21,7 @@
  * invite code; the other asks for that name, takes the invite, and leaves
  * its answer code; the host polls the name until the answer appears. The
  * two codes are the same two `kandelo1:` strings the copy-paste flow
- * carries, and every byte of the machine still crosses the peer link —
+ * carries, and every byte of the computer still crosses the peer link —
  * this file only ever holds the two session descriptions. It does not
  * replace STUN: the peer link still learns each computer's public address
  * from its configured STUN servers, and two NATs that refuse a direct
@@ -32,7 +32,7 @@
  * Clients must enforce the same rule before sending. The name is also the only
  * secret: whoever knows it can read the codes (which contain the peers'
  * addresses) or answer first — gaining a WebRTC link to a stranger, never
- * the machine's data, while the host sees a failed connection. Pick an
+ * the computer's data, while the host sees a failed connection. Pick an
  * unguessable name for a session that crosses the open internet, and
  * serve this file over HTTPS so the codes do not travel in the clear.
  *

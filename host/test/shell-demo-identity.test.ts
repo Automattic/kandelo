@@ -125,8 +125,8 @@ printf '%s\\n' \
     ]) {
       expect(result.stdout).toContain(`${name}=false`);
     }
-    // The shell image ships ONE /etc/profile.d for every machine it carries,
-    // so nothing per-machine may live here: the node machine's name comes
+    // The shell image ships ONE /etc/profile.d for every computer it carries,
+    // so nothing per-computer may live here: the node computer's name comes
     // from identity.title in its /etc/kandelo/demo.json, and a bare-shell
     // user must not find a seeded package.json in their home directory.
     const script = readVfsText(rootfs, "/etc/profile.d/node.sh");

@@ -320,7 +320,7 @@ const env = (name: string): string | undefined => (isNode ? process.env[name] : 
  * a direct clock_gettime ends its Worker outright, with no trap handler,
  * while it holds the kernel lock and the kernel Worker sleeps waiting for
  * it. host/test/worker-supervisor-dead-holder.test.ts checks that the
- * machine then fails naming the process instead of hanging.
+ * computer then fails naming the process instead of hanging.
  */
 const exitHoldingLock = env("KANDELO_TEST_DIRECT_EXIT_HOLDING_LOCK") === "1";
 function exitWhileHoldingLock(kernel: Record<string, unknown>, memory: WebAssembly.Memory): void {
@@ -332,7 +332,7 @@ function exitWhileHoldingLock(kernel: Record<string, unknown>, memory: WebAssemb
 
 /**
  * Test-only fault boundary (KANDELO_TEST_DIRECT_HOLD_BOOT_AREA): the first
- * Worker of a machine to take the boot area says so, and keeps it until
+ * Worker of a computer to take the boot area says so, and keeps it until
  * somebody waits for it. With "exit" (Node) it ends its Worker there instead.
  * host/test/worker-supervisor-boot-area.test.ts checks that later programs
  * still attach.
@@ -349,7 +349,7 @@ function keepBootArea(words: Int32Array, lock: number): void {
 
 /**
  * This Worker's own instance of the kernel. Its system call entry is for the
- * submit module; a wasm64 process, one whose machine keeps system calls in
+ * submit module; a wasm64 process, one whose computer keeps system calls in
  * the kernel Worker, and one in an engine without multi-memory get none, but
  * fork with the kernel's help all the same. A grouped Worker passes its `DirectGroupMemory` instead of a Memory.
  *

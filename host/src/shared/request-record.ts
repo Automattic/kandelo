@@ -1,51 +1,51 @@
 /**
- * Requests of whoever owns a machine: the page that shows it, or the program
+ * Requests of whoever owns a computer: the page that shows it, or the program
  * that embeds it. Rust reads them and writes the answers
- * (`wasm_posix_shared::machine_request_wire`). The kernel Worker between the
+ * (`wasm_posix_shared::computer_request_wire`). The kernel Worker between the
  * two passes both on unread.
  */
-import { ERRNO, MACHINE_REQUEST_WIRE as WIRE, STRUCT_SIZE_WASM_STAT } from "../generated/abi";
+import { ERRNO, COMPUTER_REQUEST_WIRE as WIRE, STRUCT_SIZE_WASM_STAT } from "../generated/abi";
 import type { VfsChangeEvent } from "../vfs/types";
 import type { VfsDirEntrySnapshot, VfsPathStat } from "../vfs/vfs";
 
 /** To the kernel Worker: `record` is for the kernel. */
-export interface MachineRequestMessage {
-  type: "machine_request";
+export interface ComputerRequestMessage {
+  type: "computer_request";
   requestId: number;
   record: Uint8Array;
 }
 
 /** To the kernel Worker: the answer to `requestId` is not wanted any more. */
-export interface MachineRequestEndMessage {
-  type: "machine_request_end";
+export interface ComputerRequestEndMessage {
+  type: "computer_request_end";
   requestId: number;
 }
 
 /** From the kernel Worker: the next pieces of an answer. */
-export interface MachineAnswerMessage {
-  type: "machine_answer";
+export interface ComputerAnswerMessage {
+  type: "computer_answer";
   requestId: number;
   pieces: Uint8Array<ArrayBuffer>[];
   /** With the last ones: 0, or the errno with which the request failed. */
   end?: number;
 }
 
-/** Gets the pieces of an answer. `end` comes with the last, as in `MachineAnswerMessage`. */
-export type MachineAnswerListener = (pieces: Uint8Array<ArrayBuffer>[], end?: number) => void;
+/** Gets the pieces of an answer. `end` comes with the last, as in `ComputerAnswerMessage`. */
+export type ComputerAnswerListener = (pieces: Uint8Array<ArrayBuffer>[], end?: number) => void;
 
 /** The buffers worth handing over. To copy a small one takes less time. */
 export function buffersToTransfer(pieces: readonly Uint8Array<ArrayBuffer>[]): ArrayBuffer[] {
   return pieces.filter((piece) => piece.byteLength > 16_384).map((piece) => piece.buffer);
 }
 
-export class MachineRequestError extends Error {
+export class ComputerRequestError extends Error {
   constructor(message: string, readonly errno: number) {
     super(message);
-    this.name = "MachineRequestError";
+    this.name = "ComputerRequestError";
   }
 }
 
-export const MACHINE_REQUEST = WIRE.kinds;
+export const COMPUTER_REQUEST = WIRE.kinds;
 
 /** Two numbers of 32 bits as one value of a request. */
 export function halves(lower: number, upper: number): bigint {
@@ -53,7 +53,7 @@ export function halves(lower: number, upper: number): bigint {
 }
 
 /** `body` is what a request to write has behind the name. */
-export function encodeMachineRequest(
+export function encodeComputerRequest(
   kind: number, name: string, values: readonly (number | bigint)[] = [], body?: Uint8Array,
 ): Uint8Array<ArrayBuffer> {
   const encoded = new TextEncoder().encode(name);
@@ -71,7 +71,7 @@ export function encodeMachineRequest(
 /** The bytes of an answer from `start` on. */
 export function joinPieces(pieces: readonly Uint8Array[], start = 0): Uint8Array<ArrayBuffer> {
   const length = pieces.reduce((sum, piece) => sum + piece.byteLength, 0) - start;
-  if (length < 0) throw new MachineRequestError("The kernel's answer is too short", ERRNO.EIO);
+  if (length < 0) throw new ComputerRequestError("The kernel's answer is too short", ERRNO.EIO);
   const bytes = new Uint8Array(length);
   let at = -start;
   for (const piece of pieces) {
@@ -139,7 +139,7 @@ export class AnswerReader {
   /** Go on past the next `length` bytes, and say where they are. */
   #take(length: number): number {
     if (length > this.#bytes.byteLength - this.#at) {
-      throw new MachineRequestError("The kernel's answer is too short", ERRNO.EIO);
+      throw new ComputerRequestError("The kernel's answer is too short", ERRNO.EIO);
     }
     this.#at += length;
     return this.#at - length;
@@ -168,7 +168,7 @@ export class AnswerReader {
 
   #safe(value: bigint): number {
     if (value > BigInt(Number.MAX_SAFE_INTEGER)) {
-      throw new MachineRequestError("A size in the kernel's answer is too large", ERRNO.EOVERFLOW);
+      throw new ComputerRequestError("A size in the kernel's answer is too large", ERRNO.EOVERFLOW);
     }
     return Number(value);
   }
@@ -219,13 +219,13 @@ export function readFileAnswer(pieces: readonly Uint8Array[]): VfsPathStat & { d
 }
 
 /** Whether the request failed because no such file is there. */
-export function isAbsent(error: unknown): error is MachineRequestError {
-  return error instanceof MachineRequestError && (error.errno === ERRNO.ENOENT || error.errno === ERRNO.ENOTDIR);
+export function isAbsent(error: unknown): error is ComputerRequestError {
+  return error instanceof ComputerRequestError && (error.errno === ERRNO.ENOENT || error.errno === ERRNO.ENOTDIR);
 }
 
 /** Whether the request failed because there is no such process. */
-export function isGone(error: unknown): error is MachineRequestError {
-  return error instanceof MachineRequestError && error.errno === ERRNO.ESRCH;
+export function isGone(error: unknown): error is ComputerRequestError {
+  return error instanceof ComputerRequestError && error.errno === ERRNO.ESRCH;
 }
 
 /** An answer that is a list of texts. */

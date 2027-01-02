@@ -1,6 +1,6 @@
 import { expect } from '../playwright-test';
 import { test } from './support/persistent-page';
-import { gotoMachine, waitForMachineBootInput, vfsImageUrlForProduct } from './support/kandelo-machine';
+import { gotoComputer, waitForComputerBootInput, vfsImageUrlForProduct } from './support/kandelo-computer';
 import { waitForSwayFootPrompt } from './support/sway-foot-prompt';
 import { typePhysicalText } from './support/physical-typing';
 import { setInternalsOpen } from './support/dock';
@@ -13,14 +13,14 @@ test('normal shell image boots grouped Sway, accepts input and reloads ordinary 
   const errors: string[] = [], images: string[] = [];
   page.on('pageerror', e => errors.push(e.message));
   page.on('requestfinished', request => { if (/\.(?:kandelo-disk|vfs(?:\.zst)?)$/.test(new URL(request.url()).pathname)) images.push(request.url()); });
-  await gotoMachine(page, 'sway');
-  await waitForMachineBootInput(page);
-  const canvas = page.locator('.kmachine-primary-slot:not(.is-hidden) .kmodeset-canvas').first();
+  await gotoComputer(page, 'sway');
+  await waitForComputerBootInput(page);
+  const canvas = page.locator('.kcomputer-view-primary-slot:not(.is-hidden) .kmodeset-canvas').first();
   await expect(canvas).toBeVisible({ timeout: 180_000 });
   await waitForSwayFootPrompt(page, canvas, 1, 180_000);
   await expect(page.getByRole('button', { name: 'Library', exact: true })).toBeEnabled();
   expect(new URL(page.url()).searchParams.get('computer')).not.toBeNull();
-  if (!process.env.KANDELO_TEST_MACHINE_URLS) {
+  if (!process.env.KANDELO_TEST_COMPUTER_URLS) {
     const expectedImage = await vfsImageUrlForProduct(page, 'browser-main-shell');
     expect(images).toContain(new URL(expectedImage, page.url()).href);
   }
@@ -47,22 +47,22 @@ test('normal shell image boots grouped Sway, accepts input and reloads ordinary 
   await checkFile(['tmp/'], 'desktop-sync-complete', 'synced');
   await checkFile(['home/', 'maker/'], 'desktop-proof', 'shell-desktop-persistence');
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await waitForMachineBootInput(page);
+  await waitForComputerBootInput(page);
   await waitForSwayFootPrompt(page, canvas, 1, 180_000);
   await checkFile(['home/', 'maker/'], 'desktop-proof', 'shell-desktop-persistence');
   expect(errors).toEqual([]);
   await info.attach('shell-shared-desktop', { body: await canvas.screenshot(), contentType: 'image/png' });
 });
 
-// Every computer is a kgpu display machine (the Rust GPU switch), so an
+// Every computer has a kgpu display (the Rust GPU switch), so an
 // ordinary shell computer starts the Sway activity grouped, in the same
 // computer (slice 7 ruling U1's boundary, now gone).
 test('ordinary shell starts grouped Sway as an activity in the same computer', async ({ page }, info) => {
   test.setTimeout(360_000);
   const errors: string[] = [];
   page.on('pageerror', e => errors.push(e.message));
-  await gotoMachine(page, 'shell');
-  await waitForMachineBootInput(page);
+  await gotoComputer(page, 'shell');
+  await waitForComputerBootInput(page);
   const terminal = page.locator('.kshell-terminal-slot:not([hidden]) .xterm-rows').first();
   await expect(terminal).toContainText(/maker@[^:\s]+:[^\r\n]*\$\s*$/, { timeout: 180_000 });
   expect((await runTerminalCommand(page, "printf 'ordinary-shell' > /home/maker/activity-proof")).exitCode).toBe(0);
@@ -73,7 +73,7 @@ test('ordinary shell starts grouped Sway as an activity in the same computer', a
   await expect(panel.locator('[data-image-activity="sway"]')).toBeVisible({ timeout: 30_000 });
   await panel.locator('[data-image-activity="sway"]').getByRole('button', { name: 'Start', exact: true }).click();
   await expect(panel).not.toBeVisible();
-  const canvas = page.locator('.kmachine-primary-slot:not(.is-hidden) .kmodeset-canvas').first();
+  const canvas = page.locator('.kcomputer-view-primary-slot:not(.is-hidden) .kmodeset-canvas').first();
   await expect(canvas).toBeVisible({ timeout: 180_000 });
   await waitForSwayFootPrompt(page, canvas, 1, 180_000);
   await canvas.focus();

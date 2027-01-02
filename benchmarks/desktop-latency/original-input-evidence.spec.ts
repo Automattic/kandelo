@@ -27,7 +27,7 @@ test('original-input evidence matches Node and passively retains browser events'
 
 test('cursor adapter preserves original epochs through the shared sampler',async({page},info)=>{
  const out=process.env.KPERF_INPUT_EVIDENCE_OUT;if(!out)throw Error('Private output required');
- await page.route('**/cursor-input-control.html',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><style>canvas{position:absolute;left:100px;top:100px;width:400px;height:400px;cursor:none}</style><div class="kmachine-primary-slot"><canvas class="kmodeset-canvas" width="400" height="400" tabindex="0"></canvas></div><div class="kdemo-surface-controls">400×400 · 1 flips</div>'}));
+ await page.route('**/cursor-input-control.html',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><style>canvas{position:absolute;left:100px;top:100px;width:400px;height:400px;cursor:none}</style><div class="kcomputer-view-primary-slot"><canvas class="kmodeset-canvas" width="400" height="400" tabindex="0"></canvas></div><div class="kdemo-surface-controls">400×400 · 1 flips</div>'}));
  await page.goto('/cursor-input-control.html');
  const source=await desktopCursorSource(page,{a:{x:160,y:200},b:{x:260,y:200},c:{x:260,y:350}});
  try{

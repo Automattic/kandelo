@@ -39,8 +39,8 @@ key:
 | `d` | Detach to the Kandelo shell |
 
 After detaching, run `tmux attach-session -t trial` to return. The session
-lives in the current Kandelo machine; detaching does not make it survive
-closing or resetting that machine. `tmux kill-server` closes its sessions.
+lives in the current Kandelo computer; detaching does not make it survive
+closing or resetting that computer. `tmux kill-server` closes its sessions.
 
 The Kandelo dark palette uses dark ANSI black for text on colored terminal
 backgrounds, including tmux's default green status line. Theme changes
@@ -129,7 +129,7 @@ The browser memory gate passed all nine cases with zero skips or flaky
 results. It includes four Doom → Quake → Freeciv → LÖVE → tmux → WordPress
 cycles per engine: 72 application launches across Chromium, Firefox, and
 WebKit. Each tmux visit creates two panes, detaches, and leaves the server
-and shells alive for normal machine teardown. The host portion passed
+and shells alive for normal computer teardown. The host portion passed
 162 regressions plus three teardown checks each on Node and Bun.
 The complete log is `.context/tmux-memory-validation.log`. An earlier run
 was invalidated by a concurrent Playwright run deleting a Firefox trace;

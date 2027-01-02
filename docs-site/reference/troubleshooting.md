@@ -30,7 +30,7 @@ Check:
 Inspect locally:
 
 ```bash
-scripts/dev-shell.sh cargo xtask vfs-image describe ./my-machine.kandelo-disk --format table
+scripts/dev-shell.sh cargo xtask vfs-image describe ./my-computer.kandelo-disk --format table
 ```
 
 The first line is the image metadata, including its `kernelAbi`. An image
@@ -103,7 +103,7 @@ refusals while ended ones are collected, so most bursts only slow down.
   not catch up within Kandelo's deadline. Retrying the command, or running
   fewer jobs at once, usually succeeds.
 - `ENOMEM` ("Cannot allocate memory") means the processes still running fill
-  the engine's limit or the machine's process-memory budget on their own.
+  the engine's limit or the computer's process-memory budget on their own.
   Run fewer jobs at once. Safari's limit is the smallest, especially on iPhone
   and iPad.
 

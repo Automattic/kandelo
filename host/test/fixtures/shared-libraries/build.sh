@@ -56,7 +56,7 @@ program "$OUT/static/program-local" $STATIC_CC -O2 -DSTATIC_LIBRARIES "$SRC/prog
     "$SRC/local-user.c"
 # A program names only the first of two libraries, and only the second needs
 # fork() and threads. The link finds the second beside the first, in the
-# first's run path (also at another place on this machine), or with -L.
+# first's run path (also at another place on this computer), or with -L.
 mkdir -p "$OUT/indirect/deep" "$OUT/indirect/beside"
 $STATIC_CC -O2 -fPIC -shared "$SRC/deep.c" -Wl,-soname,libdeep.so.1 -o "$OUT/indirect/deep/libdeep.so.1"
 ln -s libdeep.so.1 "$OUT/indirect/deep/libdeep.so"

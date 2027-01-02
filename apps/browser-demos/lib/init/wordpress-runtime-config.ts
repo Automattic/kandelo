@@ -56,13 +56,13 @@ unset($kandelo_backend, $kandelo_site_backend);`;
 }
 
 /**
- * The machine's WordPress keys and salts (`AUTH_KEY` ... `NONCE_SALT`), which
+ * The computer's WordPress keys and salts (`AUTH_KEY` ... `NONCE_SALT`), which
  * sign login cookies and nonces. They are not in the image: the image is
  * byte-reproducible, so anything it carries is known to everyone who can
- * build or download it, and every machine booted from it would share them.
+ * build or download it, and every computer booted from it would share them.
  * The image's `wordpress-secrets` first-boot service writes this file from
- * the machine's own entropy before PHP-FPM starts, and keeps it on later
- * boots of the same machine (`images/vfs/scripts/wordpress-first-boot.ts`).
+ * the computer's own entropy before PHP-FPM starts, and keeps it on later
+ * boots of the same computer (`images/vfs/scripts/wordpress-first-boot.ts`).
  * Until then it is a placeholder that stops WordPress with an explanation,
  * never a silent fallback.
  */
@@ -100,11 +100,11 @@ add_filter( 'admin_email_check_interval', '__return_zero' );
 `;
 
 /**
- * `wp-config.php`, the same on every machine. An image cannot know the
+ * `wp-config.php`, the same on every computer. An image cannot know the
  * address its site will be reached at, so the file reads it from the request:
  * the browser host's service worker sends X-Forwarded-Host, -Prefix and
  * -Proto on every request it bridges (`public/service-worker.js`). A direct
- * client, on a Node host or inside the machine, sends none of them and gets
+ * client, on a Node host or inside the computer, sends none of them and gets
  * the server root under its own scheme.
  */
 export function wordpressConfig(kind: WordPressDatabaseKind): string {
@@ -113,7 +113,7 @@ ${dbConfig(kind)}
 define('DB_CHARSET', 'utf8');
 define('DB_COLLATE', '');
 
-// Keys and salts are per machine, generated on its first boot. The image
+// Keys and salts are per computer, generated on its first boot. The image
 // build's installer defines public placeholders itself before loading this
 // file, which is the only case in which they are already defined.
 if ( ! defined( 'AUTH_KEY' ) ) {
@@ -133,9 +133,9 @@ $kandelo_proto = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'h
 if ($kandelo_is_forwarded && isset($_SERVER['HTTP_X_FORWARDED_PROTO'])) {
     $kandelo_proto = $_SERVER['HTTP_X_FORWARDED_PROTO'] === 'https' ? 'https' : 'http';
 }
-// The forwarded prefix is this machine's public path (e.g.
+// The forwarded prefix is this computer's public path (e.g.
 // /computer/humble-chestnut-cove). Build WP_HOME/WP_SITEURL from it so
-// WordPress emits links under the machine's own prefix.
+// WordPress emits links under the computer's own prefix.
 $kandelo_app_path = rtrim($_SERVER['HTTP_X_FORWARDED_PREFIX'] ?? '/', '/');
 $kandelo_host = $_SERVER['HTTP_X_FORWARDED_HOST'] ?? $_SERVER['HTTP_HOST'] ?? 'localhost';
 $_SERVER['HTTP_HOST'] = $kandelo_host;

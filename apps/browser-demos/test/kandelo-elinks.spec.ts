@@ -1,6 +1,6 @@
 import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
-import { gotoMachineOrSkip } from "./support/kandelo-machine";
+import { gotoComputerOrSkip } from "./support/kandelo-computer";
 
 // ELinks is a lazy /usr/bin binary in the shell image. These tests drive it
 // the way a person does: type into the terminal, read the screen.
@@ -33,7 +33,7 @@ async function runTerminalLine(page: Page, command: string) {
 }
 
 async function bootShell(page: Page) {
-  await gotoMachineOrSkip(page, "shell");
+  await gotoComputerOrSkip(page, "shell");
   await expect(page.locator(".xterm-rows").first()).toBeVisible({ timeout: 180_000 });
   await waitForPrompt(page);
 }

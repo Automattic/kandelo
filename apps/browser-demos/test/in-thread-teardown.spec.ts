@@ -7,7 +7,7 @@ import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
 // The browser half of host/test/in-thread-teardown.test.ts: a program whose
 // threads are all asleep in calls that run in their own Workers ends at once
-// when its machine is destroyed, and when the host ends it alone, as closing a
+// when its computer is destroyed, and when the host ends it alone, as closing a
 // terminal does. Ended by force instead, a WebKit Worker never goes away and
 // keeps its process's memory.
 //
@@ -22,7 +22,7 @@ test.beforeAll(() => {
 });
 test.afterAll(() => probe?.cleanup());
 
-for (const ended of ["alone", "with its machine"] as const)
+for (const ended of ["alone", "with its computer"] as const)
 for (const state of ["sleeping", "stopped"] as const)
 for (const directSyscalls of [true, false]) {
   test(`a ${state} program ends at once ${ended}, with direct syscalls ${directSyscalls ? "on" : "off"}`, async ({ page, baseURL }) => {
@@ -87,7 +87,7 @@ for (const directSyscalls of [true, false]) {
     expect(result.asleep).toBe(9);
     expect(result.left, "Workers left asleep").toBe(0);
     // From the program's own exit. A Worker ended by force reports none.
-    if (ended === "with its machine") expect(result.exits).toEqual([137]);
+    if (ended === "with its computer") expect(result.exits).toEqual([137]);
     // Under the time the host waits before it ends Workers by force.
     expect(result.took).toBeLessThan(1400);
     expect(warnings.filter(text => /cooperatively|force-terminating|still reachable/.test(text))).toEqual([]);

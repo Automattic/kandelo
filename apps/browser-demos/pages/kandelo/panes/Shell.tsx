@@ -9,7 +9,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 
-import { useMachineProgress, useActiveComputer, useProgramsOfOtherVersion, useStatus } from "../kernel-host/react";
+import { useComputerProgress, useActiveComputer, useProgramsOfOtherVersion, useStatus } from "../kernel-host/react";
 import type { PtyHandle } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import type { TerminalLinkContext } from "../../../../../web-libs/kandelo-session/src/terminal-links";
 import { registerTerminalLinks } from "../../../lib/terminal-links";
@@ -186,12 +186,12 @@ const ShellTerminalHost: React.FC<{
       // fires on every HTTP request through the bridge — subscribing here would
       // re-render the live terminal host on each one.
       const preview = host.getWebPreview();
-      // Loopback URLs the machine prints are reachable from the page only
+      // Loopback URLs the computer prints are reachable from the page only
       // through a running HTTP bridge, and only on the one port it forwards.
-      const machine = preview && preview.status === "running" && typeof preview.port === "number"
+      const computer = preview && preview.status === "running" && typeof preview.port === "number"
         ? { url: preview.url, port: preview.port }
         : null;
-      return { pageUrl: window.location.href, machine };
+      return { pageUrl: window.location.href, computer };
     });
     let replayingHistory = true;
     const previewFailure = (error: unknown) => {
@@ -401,7 +401,7 @@ const ShellTerminalHost: React.FC<{
 };
 
 const PreBoot: React.FC<{ status: string }> = ({ status }) => {
-  const progress = useMachineProgress();
+  const progress = useComputerProgress();
   // Name the image actually being loaded. Before the load starts there is
   // nothing truthful to show, so say so rather than printing a stand-in.
   const image = progress?.label ?? "(not loaded yet)";

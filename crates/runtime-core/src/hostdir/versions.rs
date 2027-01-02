@@ -1,7 +1,7 @@
 //! Versions of the contents of host files.
 //!
-//! The kernel sees every change to a file it stores itself. Other programs of
-//! the machine it runs on can change a host file, so the kernel tells its
+//! The kernel sees every change to a file it stores itself. Programs outside
+//! Kandelo can change a host file, so the kernel tells its
 //! contents apart as `make` and Git do: by the file's identity, size and
 //! times. The change time decides, because no program can set it.
 //!

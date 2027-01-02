@@ -10,12 +10,12 @@
  * dialogs, and the rest of the React chrome stop responding while a demo
  * (sdl2, evdev) is active.
  *
- * The Kandelo demo DOM nests the demo's own surface inside the machine
+ * The Kandelo demo DOM nests the demo's own surface inside the computer
  * primary slot, as a sibling of the terminal and Inspector surfaces, all
  * inside <main>; the dock and every pop-over render outside <main>:
  *   div.kapp
  *     ├── main.kmain
- *     │    └── … kmachine-primary-slot
+ *     │    └── … kcomputer-view-primary-slot
  *     │         ├── div.kmodeset-surface   ← sdl2 (its canvas)
  *     │         ├── div.kshell-surface     ← terminal
  *     │         └── div.kinternals-surface ← Inspector / syslog
@@ -25,7 +25,7 @@
  * `.kmodeset-surface`), not all of <main>: that releases not just the
  * out-of-<main> chrome (New menu, dialogs) but also the sibling terminal
  * and Inspector surfaces, which must stay scrollable/typable while a demo
- * runs. The demo surface stays mounted while the machine runs, even when
+ * runs. The demo surface stays mounted while the computer runs, even when
  * another primary view is shown, so this scoping holds across view
  * switches.
  *

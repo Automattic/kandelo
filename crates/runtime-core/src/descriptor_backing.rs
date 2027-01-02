@@ -769,7 +769,7 @@ pub fn add_ref_for_ofd(file_type: FileType, host_handle: i64) -> Result<bool, Er
 }
 
 /// Drop one owning OFD reference. Returns true only when this was the final
-/// machine-wide reference and the backing was freed. Descriptor types not
+/// computer-wide reference and the backing was freed. Descriptor types not
 /// owned by this module, and stale/corrupt handles, return false.
 pub fn release_for_ofd(file_type: FileType, host_handle: i64) -> bool {
     assert!(file_type != FileType::Regular || !crate::executable_backing::is_executable_handle(host_handle),

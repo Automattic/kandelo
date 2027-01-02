@@ -87,7 +87,7 @@ function valuesRecord(kind: number, values: readonly number[]): Uint8Array {
   return record;
 }
 
-/** Events of another machine's evdev devices: device (0 keyboard, 1 pointer),
+/** Events of another computer's evdev devices: device (0 keyboard, 1 pointer),
  *  type, code and value of each. */
 export function evdevRecords(...events: ReadonlyArray<readonly [0 | 1, number, number, number]>): Uint8Array {
   const records = new Uint8Array(events.length * headerBytes);

@@ -11,8 +11,8 @@
  *   xterm's confirmation prompt; only the referrer behavior changes.
  *
  * Every link opens in a new tab. The `Referer` header is suppressed for
- * anything that is not the current machine or the site hosting it, because a
- * Kandelo page URL can carry machine state (`#k1=` boot descriptors, share
+ * anything that is not the current computer or the site hosting it, because a
+ * Kandelo page URL can carry computer state (`#k1=` boot descriptors, share
  * links) that a third-party site has no business seeing.
  *
  * The decision itself lives in `web-libs/kandelo-session/src/terminal-links.ts`
@@ -218,7 +218,7 @@ class KandeloLinkProvider implements ILinkProvider {
 
 /**
  * Wire link handling into `term`. `getContext` is read on every hover so the
- * policy tracks the machine's current web-bridge state rather than a snapshot
+ * policy tracks the computer's current web-bridge state rather than a snapshot
  * taken at attach time.
  */
 export function registerTerminalLinks(

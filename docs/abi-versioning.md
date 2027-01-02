@@ -6126,3 +6126,19 @@ knows of no limit. The kernel refuses more with `EAGAIN`. A host in Firefox says
 wait without an error.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 215
+
+What runs is called a computer in every name, no longer a machine. The kernel's
+exports `kernel_machine_request`, `kernel_machine_request_end`,
+`kernel_machine_answer` and `kernel_memory_group_configure_machine` are now
+`kernel_computer_request`, `kernel_computer_request_end`,
+`kernel_computer_answer` and `kernel_memory_group_configure_computer`. The
+import `host_machine_usage` is `host_computer_usage`, the notice
+`KIND_MACHINE_REQUEST` is `KIND_COMPUTER_REQUEST`, and the records are in
+`computer_request_wire`. The numbers and layouts are the same. Entries for older
+versions use the names of their time.
+
+`/proc/kandelo/memgroups/machine` keeps its name, because programs read it.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

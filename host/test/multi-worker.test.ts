@@ -607,7 +607,7 @@ describe("KernelDriver Process Management", () => {
   });
 });
 
-describe("a machine without a root filesystem", () => {
+describe("a computer without a root filesystem", () => {
   it("has the same I/O budget as one with it, and starts large programs", async () => {
     const io = new NodePlatformIO();
     const worker = new KernelDriver(

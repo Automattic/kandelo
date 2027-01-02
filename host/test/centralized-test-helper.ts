@@ -34,15 +34,15 @@ import { encodeOwnerProgram } from "../src/shared/owner-program";
 import type { ProcessMemories } from "../src/kernel/process-memories";
 import { ProgramRuntime, type ProgramMessage } from "../src/kernel/program-runtime";
 import type { HostDiagnostic } from "../src/shared/host-diagnostic";
-import type { ImageBuildDeterminism, MachineUsage, PlatformIO } from "../src/shared/types";
-import type { MemoryGroupLaunch, MemoryGroupMachineOptions } from "../src/shared/memory-group-launch";
+import type { ImageBuildDeterminism, ComputerUsage, PlatformIO } from "../src/shared/types";
+import type { MemoryGroupLaunch, MemoryGroupComputerOptions } from "../src/shared/memory-group-launch";
 import { nodeKgpuConfig } from "../src/kgpu/node/start";
 import { createNodeForkResumeServiceWorker } from "../src/kernel/node/fork-resume-service";
 import type { KgpuHostStatus } from "../src/kgpu/kgpu-host";
 import type { DirectSyscallCount, SyscallTraceEvent } from "../src/owner/process-answers";
 import { ABI_SYSCALLS } from "../src/generated/abi";
 import { groupedFixture, writeGroupedFixtureVariant } from "./support/grouped-fixture";
-import { forkCount, kernelMemoryPages as memoryPagesOf } from "./support/machine-requests";
+import { forkCount, kernelMemoryPages as memoryPagesOf } from "./support/computer-requests";
 
 export { groupedFixture } from "./support/grouped-fixture";
 
@@ -80,7 +80,7 @@ function loadProgramWasm(path: string): ArrayBuffer {
 }
 
 
-/** The memory group of a test display machine, in 64 KiB pages: room for
+/** The memory group of a test display computer, in 64 KiB pages: room for
  * a KMS test program and the exec and spawn children some tests start. */
 export const KGPU_DISPLAY_GROUP_PAGES = 4096;
 
@@ -103,8 +103,8 @@ export interface RunProgramOptions {
   /** Initial real/effective group ID. */
   gid?: number;
   groups?: readonly number[];
-  /** The machine's memory-group budget (NodeComputer default when omitted). */
-  memoryGroups?: MemoryGroupMachineOptions;
+  /** The computer's memory-group budget (NodeComputer default when omitted). */
+  memoryGroups?: MemoryGroupComputerOptions;
   /** Start the program in a memory group, as `NodeComputer.spawn` takes it. */
   memoryGroup?: MemoryGroupLaunch;
   /** Timeout in ms (default: 30000) */
@@ -115,10 +115,10 @@ export interface RunProgramOptions {
   maxProcessMemoryBytes?: number;
   /** Fork address-space copy mode (NodeComputer default when omitted). */
   forkCopy?: ForkAddressSpaceCopy;
-  /** Processors the machine reports (NodeComputer default when omitted). */
+  /** Processors the computer reports (NodeComputer default when omitted). */
   cpuCount?: number;
-  /** Memory and load the machine reports (the Node host's own when omitted). */
-  machineUsage?: MachineUsage;
+  /** Memory and load the computer reports (the Node host's own when omitted). */
+  computerUsage?: ComputerUsage;
   /** Boots the kernel as an image builder does (`NodeComputer`). */
   imageBuildDeterminism?: ImageBuildDeterminism;
   /** Custom PlatformIO (defaults to NodePlatformIO).
@@ -128,8 +128,8 @@ export interface RunProgramOptions {
    *  programs can dial external hosts via real Node sockets. Worker-thread
    *  mode only — incompatible with `io`. */
   enableTcpNetwork?: boolean;
-  /** Open the program's TCP listeners on this computer, for a test that
-   * connects to them from outside the machine. */
+  /** Open the program's TCP listeners on the host system, for a test that
+   * connects to them from outside the computer. */
   publishTcpListeners?: boolean;
   /**
    * Map of virtual path → .wasm file path staged into the test rootfs for
@@ -171,8 +171,7 @@ export interface RunProgramOptions {
   kernelWasmBytes?: ArrayBuffer | Uint8Array;
   /**
    * Launch the program as a KMS or GL launch is launched: in a memory group
-   * (Rust GPU slice 6 ruling H10). Every test machine is a kgpu display
-   * machine, as every machine is since the Rust GPU switch, and it refuses
+   * (Rust GPU slice 6 ruling H10). Every test computer has a kgpu display, as every computer is since the Rust GPU switch, and it refuses
    * an ordinary process a dumb buffer or a GL context. In worker-thread
    * mode the program and every `execPrograms` target are converted to
    * memory-group modules with the SDK translator; the image holds each
@@ -223,7 +222,7 @@ export interface RunProgramResult {
   forkCountSamples?: bigint[];
   kernelMemoryPages?: number;
   /** `captureGpuStatus`: the GPU host's status after exit; null on a
-   * machine without one. */
+   * computer without one. */
   gpuStatus?: KgpuHostStatus | null;
   /** `captureDirectSyscallCounts`: null without a direct-entry kernel. */
   directSyscallCounts?: DirectSyscallCount[] | null;
@@ -287,11 +286,11 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
     forkCopy: options.forkCopy,
     ...(options.directSyscalls === undefined ? {} : { directSyscalls: options.directSyscalls }),
     cpuCount: options.cpuCount,
-    machineUsage: options.machineUsage,
+    computerUsage: options.computerUsage,
     imageBuildDeterminism: options.imageBuildDeterminism,
     enableTcpNetwork: options.enableTcpNetwork,
     publishTcpListeners: options.publishTcpListeners,
-    // Every machine is a kgpu display machine. A grouped run adds a memory
+    // Every computer has a kgpu display. A grouped run adds a memory
     // group, whose program gives the GPU worker the group's backing: the
     // worker runs over the null backend and its vblanks complete KMS flips
     // (Rust GPU slice 6 ruling H10).
@@ -582,7 +581,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
       maxProcessPages: programMemoryPages(options.maxProgramMemoryBytes) ?? MAX_PAGES,
       enableSyscallLog: !!process.env.KERNEL_SYSCALL_LOG,
       publishTcpListeners: options.publishTcpListeners,
-      // A kgpu display machine, as every machine is. This path runs ordinary
+      // A kgpu display computer, as every computer is. This path runs ordinary
       // programs with no memory group, so no GPU worker can start: the
       // device is down and the kernel worker's down-mode timer completes
       // flips (Task 8a). The worker-thread path can run them grouped.
@@ -670,7 +669,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
     };
   } finally {
     clearTimeout(timer);
-    // Other programs of the machine may still run.
+    // Other programs of the computer may still run.
     runtime.terminateAll();
   }
 }

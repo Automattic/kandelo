@@ -79,7 +79,7 @@ vi.mock("node:worker_threads", async (importOriginal) => {
   };
 });
 
-import { NodeComputer, type NodeMachineOptions, internals, nodeOptions } from "../src/owner/node/computer";
+import { NodeComputer, type AllNodeOptions, internals, nodeOptions } from "../src/owner/node/computer";
 
 type MockNodeWorker = InstanceType<typeof workerMock.MockNodeWorker>;
 
@@ -102,7 +102,7 @@ async function startingHost(host: NodeComputer): Promise<{
 }
 
 async function initializedHost(
-  options?: NodeMachineOptions,
+  options?: AllNodeOptions,
 ): Promise<{ host: NodeComputer; worker: MockNodeWorker }> {
   const host = new NodeComputer(...nodeOptions(options));
   const { worker, init } = await startingHost(host);
@@ -177,7 +177,7 @@ describe("NodeComputer fatal worker lifecycle", () => {
     worker.emit("message", {
       type: "response", requestId: service.requestId, result: undefined,
     } satisfies KernelToMainMessage);
-    // The kernel ends like that of any machine, so that a saved computer is whole.
+    // The kernel ends like that of any computer, so that a saved computer is whole.
     const destroy = vi.waitFor(() => {
       const message = worker.lastMessage("destroy");
       if (!message) throw new Error("the kernel is not asked to end");

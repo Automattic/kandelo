@@ -61,21 +61,21 @@ describe("persistent runner fixture inspection", () => {
   });
 
   it("detects changed content and namespace without following symlinks", async () => {
-    const machine = fixture();
-    const before = await inspectPersistentFixture(machine.host);
-    machine.setState("edit");
-    const changedState = await inspectPersistentFixture(machine.host);
+    const computer = fixture();
+    const before = await inspectPersistentFixture(computer.host);
+    computer.setState("edit");
+    const changedState = await inspectPersistentFixture(computer.host);
     expect(() => assertPersistentFixtureUnchanged(before, changedState)).toThrow(/state/);
-    machine.setState("data");
-    machine.setLargeTail(1);
-    const changedLargeFile = await inspectPersistentFixture(machine.host);
+    computer.setState("data");
+    computer.setLargeTail(1);
+    const changedLargeFile = await inspectPersistentFixture(computer.host);
     expect(() => assertPersistentFixtureUnchanged(before, changedLargeFile)).toThrow(/large/);
-    machine.setLargeTail(0);
-    machine.work[0].mode = 0o100600;
-    const changedMetadata = await inspectPersistentFixture(machine.host);
+    computer.setLargeTail(0);
+    computer.work[0].mode = 0o100600;
+    const changedMetadata = await inspectPersistentFixture(computer.host);
     expect(() => assertPersistentFixtureUnchanged(before, changedMetadata)).toThrow(/state/);
-    machine.children[1].target = "gone";
-    const changedLink = await inspectPersistentFixture(machine.host);
+    computer.children[1].target = "gone";
+    const changedLink = await inspectPersistentFixture(computer.host);
     expect(() => assertPersistentFixtureUnchanged(before, changedLink)).toThrow(/link/);
     const extraEntry = fixture();
     extraEntry.children.push({ name: "new-file", mode: 0o100644, size: 0, uid: 0, gid: 0 });
@@ -84,27 +84,27 @@ describe("persistent runner fixture inspection", () => {
   });
 
   it("fails closed on an invalid fixture tree", async () => {
-    const machine = fixture();
-    machine.children.push({ name: "..", ...directory, changed: false });
-    await expect(inspectPersistentFixture(machine.host)).rejects.toThrow(/invalid persistent fixture entry/);
-    machine.children.pop();
-    machine.work[0].size = 5;
-    await expect(inspectPersistentFixture(machine.host)).rejects.toThrow(/changed during inspection/);
+    const computer = fixture();
+    computer.children.push({ name: "..", ...directory, changed: false });
+    await expect(inspectPersistentFixture(computer.host)).rejects.toThrow(/invalid persistent fixture entry/);
+    computer.children.pop();
+    computer.work[0].size = 5;
+    await expect(inspectPersistentFixture(computer.host)).rejects.toThrow(/changed during inspection/);
   });
 
   it("samples the head, middle, and tail of oversized files without materializing them", async () => {
-    const machine = fixture();
-    machine.work[1].size = 8 * 1024 * 1024 * 1024 + 7;
-    const before = await inspectPersistentFixture(machine.host);
+    const computer = fixture();
+    computer.work[1].size = 8 * 1024 * 1024 * 1024 + 7;
+    const before = await inspectPersistentFixture(computer.host);
     expect(before.find((entry) => entry.path === `${root}/work/large`)).toMatchObject({
       size: 8 * 1024 * 1024 * 1024 + 7,
       sampleSha256: expect.any(String),
     });
     expect(before.find((entry) => entry.path === `${root}/work/large`)).not.toHaveProperty("sha256");
-    expect(machine.getLargestRead()).toBe(4096);
-    expect(machine.getHighestOffset()).toBe(machine.work[1].size - 4096);
-    machine.setLargeTail(1);
-    const after = await inspectPersistentFixture(machine.host);
+    expect(computer.getLargestRead()).toBe(4096);
+    expect(computer.getHighestOffset()).toBe(computer.work[1].size - 4096);
+    computer.setLargeTail(1);
+    const after = await inspectPersistentFixture(computer.host);
     expect(() => assertPersistentFixtureUnchanged(before, after)).toThrow(/large/);
   });
 });

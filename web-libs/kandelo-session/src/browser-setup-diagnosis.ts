@@ -388,7 +388,7 @@ export function diagnoseBrowserSetup(
     return { ...base, cause: "service-worker-timeout", certainty: "confirmed",
       title: stillRunning ? "Kandelo's service worker took too long to start" : "Kandelo's service worker did not take control of this page",
       explanation: stillRunning
-        ? `The browser was still ${phase} Kandelo's service worker when Kandelo stopped waiting. A slow disk or a busy computer can delay it. Try again.`
+        ? `The browser was still ${phase} Kandelo's service worker when Kandelo stopped waiting. A slow disk or a busy device can delay it. Try again.`
         : "Kandelo's service worker is running, and Kandelo asked it to take control of this page, but it did not. Reload the page.",
       evidence: [stillRunning
         ? `The service worker was still ${phase} when Kandelo stopped waiting.`

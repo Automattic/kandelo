@@ -1,9 +1,9 @@
-//! The TCP ports on which this machine's programs listen, as the host knows
+//! The TCP ports on which this computer's programs listen, as the host knows
 //! them.
 //!
 //! The listening sockets themselves are the only record. Whenever one begins
 //! or ends to listen, the kernel compares them with what it last told the
-//! host, which opens or closes the computer's ports accordingly.
+//! host, which opens or closes its ports accordingly.
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -14,17 +14,17 @@ use crate::process_table::ProcessTable;
 
 static CHANGED: AtomicBool = AtomicBool::new(false);
 
-/// From where a port of the computer is to be reached, if the host opens ports
+/// From where a port is to be reached on the host system, if the host opens ports
 /// for programs at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u32)]
 pub enum Reach {
-    /// From nowhere: it is not open on the computer.
-    Machine = 0,
-    /// From the computer itself. A server on a machine's loopback address did
-    /// not ask for more.
-    Computer = 1,
-    /// From the computer's networks, too.
+    /// From nowhere: it is not open on the host system.
+    Closed = 0,
+    /// From the host system itself. A server on a computer's loopback address
+    /// did not ask for more.
+    Loopback = 1,
+    /// From the networks of the host system, too.
     Networks = 2,
 }
 
@@ -39,7 +39,7 @@ pub struct Port {
 
 static TOLD: spin::Mutex<BTreeMap<u16, Port>> = spin::Mutex::new(BTreeMap::new());
 
-/// A socket began or ended to listen, or the machine's addresses changed.
+/// A socket began or ended to listen, or the computer's addresses changed.
 pub fn mark() {
     if !CHANGED.swap(true, Ordering::Relaxed) {
         crate::wakeup::push_device_notice();
@@ -67,19 +67,19 @@ fn news(table: &ProcessTable) -> Vec<(u16, Option<Port>)> {
     let session = crate::session::with(|session| session.address());
     let mut now: BTreeMap<u16, Port> = BTreeMap::new();
     for (socket, listener) in crate::ports::listening() {
-        // A session has ports of its own. On the computer's, its machines
-        // would compete, and whoever can reach the computer could connect.
+        // A session has ports of its own. On the host system's, its computers
+        // would compete, and whoever can reach that could connect.
         let of_session = session.is_some_and(|own| [[0; 4], own].contains(&listener.address));
         let reach = match listener.address {
-            _ if of_session => Reach::Machine,
-            [127, ..] => Reach::Computer,
+            _ if of_session => Reach::Closed,
+            [127, ..] => Reach::Loopback,
             _ => Reach::Networks,
         };
         let port = now.entry(listener.port)
             .or_insert_with(|| Port { reach, pid: table.process_with_socket(socket) });
-        // WHY the narrowest: a connection to the computer's port goes to any
+        // WHY the narrowest: a connection to the host system's port goes to any
         // server on that port here, also to one on the loopback address.
-        if port.reach == Reach::Machine || (Reach::Computer..port.reach).contains(&reach) {
+        if port.reach == Reach::Closed || (Reach::Loopback..port.reach).contains(&reach) {
             port.reach = reach;
         }
     }
@@ -123,8 +123,8 @@ mod tests {
         let local = listen(&mut table, AF_INET, 21003, false, [127, 0, 0, 1]);
 
         let open = Some(Port { reach: Reach::Networks, pid: Some(parent) });
-        let to_computer = Some(Port { reach: Reach::Computer, pid: Some(parent) });
-        assert_eq!(news(&table), [(21000, open), (21001, open), (21003, to_computer)]);
+        let to_loopback = Some(Port { reach: Reach::Loopback, pid: Some(parent) });
+        assert_eq!(news(&table), [(21000, open), (21001, open), (21003, to_loopback)]);
         // Another server on the port must not let networks reach the first one.
         let own = listen(&mut table, AF_INET, 21003, false, [10, 88, 0, 2]);
         assert_eq!(news(&table), []);

@@ -25,12 +25,12 @@ the SDK sysroot's.
   which the shell composer installs under
   `/usr/libexec/kandelo/memory-group/`.
 
-The modeset computer is a kgpu display machine and runs the grouped
+The modeset computer has a kgpu display and runs the grouped
 program. The ordinary output finds no GPU outside a memory group:
 `eglInitialize` fails with one `kandelo-gl` diagnostic, which names the
 dock and `kandelo-page-terminal --display=kms COMMAND`, and the program
 exits (ruling H2; [architecture](../../../docs/architecture.md), Known
-gaps, "Moved programs draw only on a kgpu display machine"). Evidence:
+gaps, "Moved programs draw only on a kgpu display computer"). Evidence:
 `host/test/kgpu-demos.test.ts` (Node, the WebGL 2 double) and
 `apps/browser-demos/test/kandelo-kgpu-demos.spec.ts` (Firefox, WebKit,
 Chromium).

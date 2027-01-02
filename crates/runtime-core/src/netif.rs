@@ -1,4 +1,4 @@
-//! Network-interface `ioctl` content: the interface table, the machine's
+//! Network-interface `ioctl` content: the interface table, the computer's
 //! deterministic-per-boot MAC address, and `struct ifreq`/`ifconf` byte
 //! layout.
 //!
@@ -9,10 +9,10 @@
 //! authoritative source for the interface list, the MAC, and the exact wire
 //! layout.
 //!
-//! The host says only whether it reaches the internet for the machine, and
-//! whether it takes datagrams for it ([`set_way_out`]). The machine is then
+//! The host says only whether it reaches the internet for the computer, and
+//! whether it takes datagrams for it ([`set_way_out`]). The computer is then
 //! behind a gateway on a link of its own, the shape that QEMU's user networking
-//! gives a guest, and never sees the addresses of the computer it runs on.
+//! gives a guest, and never sees the addresses of the host system.
 //!
 //! `SIOCGIFCONF` is served entirely by the kernel too, including the
 //! dereference of the caller's nested `struct ifconf.ifc_buf` pointer. This
@@ -86,20 +86,20 @@ impl InterfaceConfig {
     }
 }
 
-/// The link to the gateway that leads out of the machine.
+/// The link to the gateway that leads out of the computer.
 pub const OUTSIDE_LINK: InterfaceConfig = InterfaceConfig { address: [10, 0, 2, 15], netmask: [255, 255, 255, 0] };
 
 const LEADS_OUT: u8 = 1;
 const TAKES_UDP: u8 = 2;
 static WAY_OUT: AtomicU8 = AtomicU8::new(0);
 
-/// What the host can do for programs beyond the machine. It says so once, when
-/// the machine starts.
+/// What the host can do for programs beyond the computer. It says so once, when
+/// the computer starts.
 pub fn set_way_out(leads_out: bool, takes_udp: bool) {
     WAY_OUT.store(u8::from(leads_out) * LEADS_OUT | u8::from(takes_udp) * TAKES_UDP, Ordering::Relaxed);
 }
 
-/// The link out of the machine, if there is one.
+/// The link out of the computer, if there is one.
 pub fn outside_link() -> Option<InterfaceConfig> {
     (WAY_OUT.load(Ordering::Relaxed) & LEADS_OUT != 0).then_some(OUTSIDE_LINK)
 }
@@ -136,7 +136,7 @@ pub const LOOPBACK_INTERFACE: NetworkInterface = NetworkInterface {
 
 pub const IPV6_LOOPBACK: [u8; 16] = core::net::Ipv6Addr::LOCALHOST.octets();
 
-/// The machine's fixed virtual interface table: loopback plus the one
+/// The computer's fixed virtual interface table: loopback plus the one
 /// configured (virtual) network interface. Matches the table the host used
 /// to own (`VIRTUAL_INTERFACES` in `kernel/driver.ts`) byte for byte.
 pub const INTERFACES: &[NetworkInterface] = &[
@@ -172,7 +172,7 @@ pub fn interface_address(iface: &NetworkInterface, host: &mut dyn HostIO) -> Opt
 }
 
 /// `SIOCGIFFLAGS`: loopback is always up. The network interface is up and
-/// running only while it has an address — a machine outside
+/// running only while it has an address — a computer outside
 /// any network has an interface with nothing behind it. It can broadcast
 /// whenever its link has a broadcast address.
 pub fn interface_flags(iface: &NetworkInterface, host: &mut dyn HostIO) -> u16 {
@@ -195,7 +195,7 @@ pub fn interface_broadcast(iface: &NetworkInterface, host: &mut dyn HostIO) -> O
     host.host_network_interface()?.broadcast()
 }
 
-/// Whether `addr` is this machine's own on its network interface, so that what
+/// Whether `addr` is this computer's own on its network interface, so that what
 /// is sent there stays here.
 pub fn is_own_address(addr: [u8; 4], host: &mut dyn HostIO) -> bool {
     host.host_network_interface().is_some_and(|config| config.address == addr)
@@ -224,12 +224,12 @@ struct MacCell(UnsafeCell<Option<[u8; 6]>>);
 // kernel-global singletons in the same crate.
 unsafe impl Sync for MacCell {}
 
-static MACHINE_MAC: MacCell = MacCell(UnsafeCell::new(None));
+static COMPUTER_MAC: MacCell = MacCell(UnsafeCell::new(None));
 
-pub fn machine_mac(host: &mut dyn HostIO) -> [u8; 6] {
+pub fn computer_mac(host: &mut dyn HostIO) -> [u8; 6] {
     // SAFETY: single kernel instance, no concurrent mutation from Wasm
     // threads reaches this path today (see the `MacCell` doc comment).
-    let slot = unsafe { &mut *MACHINE_MAC.0.get() };
+    let slot = unsafe { &mut *COMPUTER_MAC.0.get() };
     if let Some(mac) = slot {
         return *mac;
     }
@@ -520,12 +520,12 @@ mod tests {
     }
 
     #[test]
-    fn machine_mac_is_stable_and_locally_administered() {
+    fn computer_mac_is_stable_and_locally_administered() {
         let mut host = FakeHost {
             random_fill: 0xFF,
             local_addr: None,
         };
-        let mac = machine_mac(&mut host);
+        let mac = computer_mac(&mut host);
         // Locally administered unicast bit pattern.
         assert_eq!(mac[0] & 0x03, 0x02);
     }

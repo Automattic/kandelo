@@ -89,8 +89,8 @@ describe("getaddrinfo results a guest observes", () => {
     30_000,
   );
 
-  it("fails name lookups when the machine has no network", async () => {
-    // A Node machine without `enableTcpNetwork` has no egress link and no
+  it("fails name lookups when the computer has no network", async () => {
+    // A Node computer without `enableTcpNetwork` has no egress link and no
     // resolver. Numeric literals and localhost still resolve in libc.
     const io = new NodePlatformIO();
     expect(io.network).toBeUndefined();

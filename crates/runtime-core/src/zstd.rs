@@ -42,7 +42,7 @@ pub fn accepts_window(frame: &[u8]) -> bool {
 fn need_room(bytes: usize) -> Result<(), Errno> {
     let most = crate::computer_start::kernel_pages() as u64 * PAGE_BYTES;
     // An eighth more, for what is left over where the memory grows.
-    if most.saturating_sub(crate::machine_request::kernel_memory()) > (bytes + bytes / 8) as u64 {
+    if most.saturating_sub(crate::computer_request::kernel_memory()) > (bytes + bytes / 8) as u64 {
         return Ok(());
     }
     Vec::<u8>::new().try_reserve_exact(bytes).map_err(|_| Errno::ENOMEM)

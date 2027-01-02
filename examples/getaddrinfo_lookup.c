@@ -7,7 +7,7 @@
  *
  * Tests use it to observe which getaddrinfo(3) result a guest program sees
  * for a name the host resolver answers, a name that does not exist, and a
- * machine with no resolver at all.
+ * computer with no resolver at all.
  */
 #include <arpa/inet.h>
 #include <netdb.h>

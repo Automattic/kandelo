@@ -4,7 +4,7 @@
 // the kernel worker's kgpu entry points and kick callback directly, and a
 // memory-group launch. NodeComputer hides both behind its worker protocol.
 // Results are owned scalars and copied strings, never a guest Memory.
-import { giveInput } from "../support/machine-requests.ts";
+import { giveInput } from "../support/computer-requests.ts";
 import { parentPort, workerData } from 'node:worker_threads';
 import { readFileSync } from 'node:fs';
 import { KernelDriver } from '../../src/kernel/driver';

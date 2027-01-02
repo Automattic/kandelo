@@ -2,7 +2,7 @@
 //!
 //! Surface mirrors what the Linux `mousedev` driver exposes: a character
 //! device that yields PS/2 mouse packets to user-space readers. The
-//! packets come from the machine's one pointer (`crate::input::pointer`), as
+//! packets come from the computer's one pointer (`crate::input::pointer`), as
 //! `mousedev` makes them from every pointer's evdev events.
 //!
 //! ## Protocol

@@ -2,7 +2,7 @@
  * SDK tool delegation (Node host only): run a guest's SDK compiler, archiver
  * or symbol lister as the build machine's native SDK tool.
  *
- * The guest's SDK driver connects to this machine-local service before it does
+ * The guest's SDK driver connects to this computer-local service before it does
  * anything else. The native driver runs the service
  * (`kandelo-cc delegate --service`, crates/kandelo-cc/src/delegate/service.rs)
  * and decides everything the guest sees. A refusal, or no service at all, means

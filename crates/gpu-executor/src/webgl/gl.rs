@@ -213,7 +213,7 @@ unsafe extern "C" {
 #[link(wasm_import_module = "shell")]
 unsafe extern "C" {
     /// The frame just drawn is ready: the shell takes the canvas's bitmap,
-    /// or none if `drawn` is 0 (a machine with no renderer).
+    /// or none if `drawn` is 0 (a computer with no renderer).
     #[allow(clippy::too_many_arguments)]
     pub safe fn frame(drawn: u32, width: u32, height: u32, mode_w: u32, mode_h: u32, vx: u32, vy: u32, vw: u32, vh: u32);
     /// Copy the rows of a CPU plane into the shell's staging bytes for

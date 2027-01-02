@@ -402,7 +402,7 @@
       }
     },
     "view.selected": {
-      "description": "The machine view was switched.",
+      "description": "The computer view was switched.",
       "props": {
         "view": [
           "web",

@@ -9,7 +9,7 @@ export const SILENT_AUDIO_INIT_SCRIPT = String.raw`(() => {
   if (globalThis[key]) return;
   const RealtimeContext = AudioContext;
   // Keep the browser's real render clock while avoiding a dependency on the
-  // machine's physical output. Engines without the silent sink still use
+  // physical output of the host system. Engines without the silent sink still use
   // the muted destination below.
   if ("setSinkId" in RealtimeContext.prototype) {
     globalThis.AudioContext = class extends RealtimeContext {

@@ -71,10 +71,10 @@ test.afterAll(() => {
 type Run = { argv: string[]; code: number; stdout: string; stderr: string; groupsAfter: number };
 
 /** Boot one BrowserComputer in the page and run the utility once per argument
- * list, in order. After each run the machine's groups are read once it lists
+ * list, in order. After each run the computer's groups are read once it lists
  * none or ten seconds have passed: a group ends with its last member, and
  * its retirement follows the exit. */
-async function machine(page: import('@playwright/test').Page, commands: string[][]): Promise<{ runs: Run[]; diagnostics: unknown[] }> {
+async function computer(page: import('@playwright/test').Page, commands: string[][]): Promise<{ runs: Run[]; diagnostics: unknown[] }> {
     return await page.evaluate(async ({ root, out, commands, utility, total }) => {
         const { BrowserComputer, internals } = await import(`/@fs${root}/host/src/owner/browser/computer.ts`);
         const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
@@ -123,7 +123,7 @@ async function open(page: import('@playwright/test').Page): Promise<string[]> {
 test('creates and joins memory groups and starts programs in them', async ({ page }, info) => {
     test.setTimeout(240000);
     const pageErrors = await open(page);
-    const result = await machine(page, [
+    const result = await computer(page, [
         // A new group for one program: the exec into the group.
         ['--new', '--name', 'desktop', '--memory', '32M', '--', '/bin/member'],
         // Create, then join from a member: the second program is a second member.
@@ -151,7 +151,7 @@ test('creates and joins memory groups and starts programs in them', async ({ pag
     expect(joined.stdout).toContain('spawned exit 0\n');
     expect(forked.stdout).toContain(`child group name=desktop bytes=${32 * MiB} processes=2 gpu=0 allocated=1\n`);
     expect(forked.stdout).toContain('child exit 0\n');
-    expect(listed.stdout).toContain('machine: 32M of 128M reserved, 1 of 3 groups\n');
+    expect(listed.stdout).toContain('computer: 32M of 128M reserved, 1 of 3 groups\n');
     expect(listed.stdout).toMatch(/^ +\d+  build +open +32M /m);
     expect(result.diagnostics).toEqual([]);
     expect(pageErrors).toEqual([]);
@@ -161,7 +161,7 @@ test('creates and joins memory groups and starts programs in them', async ({ pag
 test('runs a member\'s program that has no grouped build outside the group, and refuses to start one in a group', async ({ page }, info) => {
     test.setTimeout(240000);
     const pageErrors = await open(page);
-    const result = await machine(page, [
+    const result = await computer(page, [
         // posix_spawn of an ungrouped program: an ordinary child.
         ['--new', '--name', 'desktop', '--memory', '32M', '--', '/bin/member', 'spawn', '/bin/plain'],
         // exec of an ungrouped program: the process leaves the group.

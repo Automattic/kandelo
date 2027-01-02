@@ -14,7 +14,7 @@ const rootfsAlias = "@rootfs-vfs";
 
 export function checkPagesVfsProductRegistry(options) {
   const catalog = loadVfsProductCatalog(options.catalogPath);
-  assertNoAppMachineIdentityTables(catalog);
+  assertNoAppComputerIdentityTables(catalog);
   const registry = readPagesRegistry(options.registryPath);
   const generatedRegistry = readGeneratedPagesRegistry(options.generatedRegistryPath);
   if (JSON.stringify(registry) !== JSON.stringify(generatedRegistry)) {
@@ -118,7 +118,7 @@ export function checkPagesVfsProductRegistry(options) {
 
 /**
  * THE DURABLE GUARD (image-owned-machine-definitions, task B6): assert that
- * the browser app holds no built-in machine identities, so `LIVE_DEMO_SPECS`,
+ * the browser app holds no built-in computer identities, so `LIVE_DEMO_SPECS`,
  * `PRESET_LIBRARY`, `DEMO_ALIASES`, and friends — all deleted by this
  * project — cannot quietly come back as a differently-named table.
  *
@@ -129,9 +129,9 @@ export function checkPagesVfsProductRegistry(options) {
  * `browser-wordpress`, ...), because Vite needs literal specifiers for those
  * mirror globs and because resolving "where do this product's bytes live in
  * THIS deployment" is a real, ongoing need that has nothing to do with
- * machine identity. That is legitimate and must be admitted. What must
+ * computer identity. That is legitimate and must be admitted. What must
  * never come back is a table keyed by PROFILE id (`doom`, `sdl2`,
- * `wordpress-sqlite`, ...) carrying per-machine content (title, argv, env,
+ * `wordpress-sqlite`, ...) carrying per-computer content (title, argv, env,
  * features, ...) — that is exactly the shape of the deleted
  * `LIVE_DEMO_SPECS`.
  *
@@ -152,23 +152,23 @@ export function checkPagesVfsProductRegistry(options) {
  * directory: an unexplained blanket exemption is the hole the next table
  * would walk through.
  */
-const MACHINE_SURFACE_ROOTS = ["apps/browser-demos", "web-libs/kandelo-session/src"];
+const COMPUTER_SURFACE_ROOTS = ["apps/browser-demos", "web-libs/kandelo-session/src"];
 const EXCLUDED_SURFACE_DIR_NAMES = new Set(["node_modules", "dist", ".vite", "test", "tests"]);
 
 /**
  * Named exemptions. Each entry names the exact file (by basename) and the
  * exact `const`/`type` declaration inside it that is allowed to reference
- * two or more machine profile ids, and says why in one line. Do not widen
+ * two or more computer profile ids, and says why in one line. Do not widen
  * this to a path or a whole-file exemption.
  */
-const EXEMPT_MACHINE_ID_DECLARATIONS = [
+const EXEMPT_COMPUTER_ID_DECLARATIONS = [
   {
     file: "optional-demo-vfs.ts",
     name: "OptionalDemoVfsImage",
     reason:
       "Product/image-bucket names ('node'/'wordpress'/'lamp') that happen "
       + "to coincide with a single-profile image's profile id; the type "
-      + "carries no per-machine content.",
+      + "carries no per-computer content.",
   },
   {
     file: "optional-demo-vfs.ts",
@@ -176,14 +176,14 @@ const EXEMPT_MACHINE_ID_DECLARATIONS = [
     reason:
       "Per-bucket artifact LOCATION plumbing (label + relPaths only) — no "
       + "title/summary/argv/env/features lives here, which is what makes "
-      + "this artifact plumbing rather than machine identity.",
+      + "this artifact plumbing rather than computer identity.",
   },
   {
     file: "candidate-evidence-vfs.ts",
     name: "CandidateOptionalDemoVfsImage",
     reason:
       "Mirrors OptionalDemoVfsImage for the protected evidence path; same "
-      + "bucket-naming coincidence, not machine identity.",
+      + "bucket-naming coincidence, not computer identity.",
   },
   {
     file: "candidate-evidence-vfs.ts",
@@ -193,7 +193,7 @@ const EXEMPT_MACHINE_ID_DECLARATIONS = [
       + "evidence path (PR #1247). It predates image-owned-machine-"
       + "definitions and is out of scope for it: it selects which live demo "
       + "the protected evidence harness may inject, gating an unrelated "
-      + "trust boundary, not an app-side machine-spec table for ordinary "
+      + "trust boundary, not an app-side computer-spec table for ordinary "
       + "boot.",
   },
   {
@@ -204,12 +204,12 @@ const EXEMPT_MACHINE_ID_DECLARATIONS = [
 ];
 
 function isExemptDeclaration(context) {
-  return EXEMPT_MACHINE_ID_DECLARATIONS.some(
+  return EXEMPT_COMPUTER_ID_DECLARATIONS.some(
     (entry) => entry.file === context.fileBase && entry.name === context.declaratorName,
   );
 }
 
-function collectMachineSurfaceFiles(root) {
+function collectComputerSurfaceFiles(root) {
   const files = [];
   const walk = (dir) => {
     let entries;
@@ -234,7 +234,7 @@ function collectMachineSurfaceFiles(root) {
       files.push(full);
     }
   };
-  for (const relRoot of MACHINE_SURFACE_ROOTS) walk(resolve(root, relRoot));
+  for (const relRoot of COMPUTER_SURFACE_ROOTS) walk(resolve(root, relRoot));
   return files;
 }
 
@@ -252,25 +252,25 @@ const AST_SKIP_KEYS = new Set([
 ]);
 
 /**
- * Walk a Babel AST looking for three shapes a reintroduced machine-identity
+ * Walk a Babel AST looking for three shapes a reintroduced computer-identity
  * table could take: an object literal keyed by >=2 dangerous profile ids
  * (LIVE_DEMO_SPECS's shape), a string-literal union type naming >=2 of them
  * (LIVE_DEMO_IDS/LiveDemoId's shape), or a switch statement branching on
  * >=2 of them (the id-selection ladder this project collapsed). Requiring
  * >=2 is deliberate: a single incidental match (e.g. a `wordpress` THEME
- * family, unrelated to any machine) is common and must not trip this guard;
- * a real machine-identity table always carries more than one machine.
+ * family, unrelated to any computer) is common and must not trip this guard;
+ * a real computer-identity table always carries more than one computer.
  */
-function walkForMachineIdentityTables(node, dangerousIds, findings, context) {
+function walkForComputerIdentityTables(node, dangerousIds, findings, context) {
   if (node === null || typeof node !== "object") return;
   if (Array.isArray(node)) {
-    for (const child of node) walkForMachineIdentityTables(child, dangerousIds, findings, context);
+    for (const child of node) walkForComputerIdentityTables(child, dangerousIds, findings, context);
     return;
   }
   if (typeof node.type !== "string") {
     for (const key of Object.keys(node)) {
       if (AST_SKIP_KEYS.has(key)) continue;
-      walkForMachineIdentityTables(node[key], dangerousIds, findings, context);
+      walkForComputerIdentityTables(node[key], dangerousIds, findings, context);
     }
     return;
   }
@@ -309,7 +309,7 @@ function walkForMachineIdentityTables(node, dangerousIds, findings, context) {
 
   for (const key of Object.keys(node)) {
     if (AST_SKIP_KEYS.has(key)) continue;
-    walkForMachineIdentityTables(node[key], dangerousIds, findings, childContext);
+    walkForComputerIdentityTables(node[key], dangerousIds, findings, childContext);
   }
 }
 
@@ -319,10 +319,10 @@ function walkForMachineIdentityTables(node, dangerousIds, findings, context) {
  * writing a fixture file into the real apps/browser-demos or
  * web-libs/kandelo-session sources. `dangerousIds` is always computed from
  * the REAL tracked demo configs regardless of `root`: the universe of real
- * machine profile ids is a property of this repository, not of whichever
+ * computer profile ids is a property of this repository, not of whichever
  * directory is being scanned for a reintroduced table.
  */
-export function assertNoAppMachineIdentityTables(catalog, root = repoRoot) {
+export function assertNoAppComputerIdentityTables(catalog, root = repoRoot) {
   const allProfileIds = allTrackedProfileIds();
   const admittedProductIds = new Set(catalog.productIds);
   const dangerousIds = new Set(
@@ -330,7 +330,7 @@ export function assertNoAppMachineIdentityTables(catalog, root = repoRoot) {
   );
 
   const findings = [];
-  for (const file of collectMachineSurfaceFiles(root)) {
+  for (const file of collectComputerSurfaceFiles(root)) {
     const relPath = relative(root, file);
     const source = readFileSync(file, "utf8");
     let ast;
@@ -341,11 +341,11 @@ export function assertNoAppMachineIdentityTables(catalog, root = repoRoot) {
       });
     } catch (error) {
       throw new Error(
-        `failed to parse ${relPath} while scanning for machine-identity tables: ${error.message}`,
+        `failed to parse ${relPath} while scanning for computer-identity tables: ${error.message}`,
       );
     }
     const fileFindings = [];
-    walkForMachineIdentityTables(ast.program, dangerousIds, fileFindings, {
+    walkForComputerIdentityTables(ast.program, dangerousIds, fileFindings, {
       fileBase: basename(file),
     });
     for (const finding of fileFindings) findings.push({ ...finding, relPath });
@@ -355,11 +355,11 @@ export function assertNoAppMachineIdentityTables(catalog, root = repoRoot) {
     const lines = findings.map((finding) => {
       const line = finding.node.loc?.start?.line ?? "?";
       const where = finding.context.declaratorName ? ` (in ${finding.context.declaratorName})` : "";
-      return `  ${finding.relPath}:${line} ${finding.kind} keyed by machine profile ids `
+      return `  ${finding.relPath}:${line} ${finding.kind} keyed by computer profile ids `
         + `[${finding.ids.join(", ")}]${where}`;
     });
     throw new Error(
-      "browser app source declares a machine-identity table. Every machine "
+      "browser app source declares a computer-identity table. Every computer "
         + "profile's title/argv/env/features must come from the image's own "
         + "/etc/kandelo/demo.json (web-libs/kandelo-session/src/demo-config.ts), "
         + "not from an app-side id table, union type, or switch:\n"
@@ -431,8 +431,8 @@ function checkRootfsAliasProjection(selected, sources) {
   const rootfs = selected.get("platform-rootfs");
   if (rootfs === undefined) return;
   // WHY lazy is now required: the canonical rootfs is a supporting artifact, not
-  // part of any machine's boot path. It seeds `/etc` for demos that start from
-  // an empty filesystem, backs the network demo's machine, and serves
+  // part of any computer's boot path. It seeds `/etc` for demos that start from
+  // an empty filesystem, backs the network demo's computer, and serves
   // `vfsImage: "default"` callers. Declaring it eager made every visitor fetch
   // an image they usually never mount.
   if (rootfs.load !== "lazy") {
@@ -625,7 +625,7 @@ export function readGeneratedPagesRegistry(path) {
  * deployment does not serve (the availability model's "unavailable here"
  * state); the only invariant left to check here is that every roster entry
  * names a product that actually exists in the catalog, so a typo'd product
- * id fails loudly instead of silently listing an unresolvable machine.
+ * id fails loudly instead of silently listing an unresolvable computer.
  */
 function checkPagesGallery({ catalog, galleryPath, pagesProducts, rosterPath }) {
   if (typeof galleryPath !== "string" || typeof rosterPath !== "string") {

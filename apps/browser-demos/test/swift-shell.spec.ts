@@ -2,12 +2,12 @@ import { resolve } from "node:path";
 import { expect } from "../playwright-test";
 import { test } from "./support/persistent-page";
 import { runTerminalCommand } from "./support/terminal-command";
-import { gotoMachineOrSkip } from "./support/kandelo-machine";
+import { gotoComputerOrSkip } from "./support/kandelo-computer";
 import {
   extendedShellImage, SWIFT_SMOKE_OUTPUT, swiftSmokeProbe,
 } from "../../../host/test/fixtures/optional-shell-compilers";
 
-// Swift in the app's own shell machine, built with the optional compiler
+// Swift in the app's own shell computer, built with the optional compiler
 // (`./run.sh local-build --with-package-group compilers-extra`) and run with
 // KANDELO_EXTENDED_SHELL=1. swift-in-guest.spec.ts boots a kernel of its own,
 // whose emptier I/O budget hid a link failure in the shell: the 47 MB output
@@ -19,7 +19,7 @@ const available = process.env.KANDELO_EXTENDED_SHELL === "1"
 test("the shell compiles, links and runs a Swift program", async ({ page }) => {
   test.skip(!available, "requires the shell built with the optional Swift compiler");
   test.setTimeout(900_000);
-  await gotoMachineOrSkip(page, "shell");
+  await gotoComputerOrSkip(page, "shell");
   await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 180_000 });
   await expect.poll(() => page.locator(".xterm-rows").first().textContent(), { timeout: 120_000 })
     .toMatch(/maker@[^:\s]+:[^\r\n]*\$ ?/);

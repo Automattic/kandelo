@@ -1,1 +1,1 @@
-**A program in a memory group ends at once, also when one of its threads computes.** Since threads in groups end like all others (#2441), such a program kept its memory for five seconds after its exit, and the end of a whole machine, such as one that runs a desktop, had to be forced.
+**A program in a memory group ends at once, also when one of its threads computes.** Since threads in groups end like all others (#2441), such a program kept its memory for five seconds after its exit, and the end of a whole computer, such as one that runs a desktop, had to be forced.

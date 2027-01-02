@@ -5,7 +5,7 @@ import { ffmpegProgram, fixture, run } from "./ffmpeg-support";
 // links kandelo-gl, whose GPU serves only the memory group that has it, so EGL
 // refuses before SDL creates a window. ffplay reports it and exits as
 // upstream does, with status 0. Documented in docs/browser-support.md ("SDL
-// rendering needs the kgpu GPU, which only a display machine provides").
+// rendering needs the kgpu GPU, which only a display computer provides").
 // SDL2 tries its Wayland video backend first; with no compositor on the
 // Node host, libwayland-client reports the missing XDG_RUNTIME_DIR and SDL
 // falls back to KMSDRM.

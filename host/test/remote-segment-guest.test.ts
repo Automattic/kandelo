@@ -21,7 +21,7 @@ describe("ordinary guest UDP state in dedicated Node kernel workers", () => {
     let stderr = "";
     const outputs = new Map<string, string>();
     const image = await minimalImage();
-    const machine = () => {
+    const computer = () => {
       const key = `m${outputs.size}`; outputs.set(key, "");
       return { key, host: new NodeComputer({ maxProgramMemoryBytes: 256 * 1024 * 1024,
         onStdout: (_pid, bytes) => { outputs.set(key, outputs.get(key)! + new TextDecoder().decode(bytes)); },
@@ -29,7 +29,7 @@ describe("ordinary guest UDP state in dedicated Node kernel workers", () => {
       }) };
     };
     const probe = new Uint8Array(readFileSync(new URL("./fixtures/udp-broadcast-observation.wasm", import.meta.url))).buffer;
-    const [hosting, announcer, other] = [machine(), machine(), machine()];
+    const [hosting, announcer, other] = [computer(), computer(), computer()];
     const all = [hosting, announcer, other];
     try {
       for (const each of all) await each.host.start({ from: image });
@@ -85,7 +85,7 @@ describe("ordinary guest UDP state in dedicated Node kernel workers", () => {
       expect(outputs[1]).toContain("eth0 flags=0x43 addr=10.89.0.2 netmask=255.255.255.0 broadcast=10.89.0.255\n");
       expect(await (await hosting.spawn(probe, ["interface-observation"])).exit).toBe(0);
       expect(outputs[0]).toContain("eth0 flags=0x43 addr=10.89.0.1 netmask=255.255.255.0 broadcast=10.89.0.255\n");
-      // Multicast can leave from this machine's address, and from no other.
+      // Multicast can leave from this computer's address, and from no other.
       for (const [address, errno] of [["10.89.0.1", 0], ["10.89.0.2", 99]] as const) {
         outputs[0] = "";
         expect(await (await hosting.spawn(probe, ["interface-observation", "multicast", address])).exit).toBe(0);
@@ -98,19 +98,19 @@ describe("ordinary guest UDP state in dedicated Node kernel workers", () => {
   it("reports the internet egress as a NAT link that carries no UDP", async () => {
     let output = "", stderr = "";
     const probe = new Uint8Array(readFileSync(new URL("./fixtures/interface-observation.wasm", import.meta.url))).buffer;
-    const machine = new NodeComputer({ maxProgramMemoryBytes: 256 * 1024 * 1024, enableTcpNetwork: true,
+    const computer = new NodeComputer({ maxProgramMemoryBytes: 256 * 1024 * 1024, enableTcpNetwork: true,
       onStdout: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); } });
     try {
-      await machine.start({ from: await minimalImage() });
-      expect(await (await machine.spawn(probe, ["interface-observation"])).exit).toBe(0);
+      await computer.start({ from: await minimalImage() });
+      expect(await (await computer.spawn(probe, ["interface-observation"])).exit).toBe(0);
       expect(output).toContain("eth0 flags=0x43 addr=10.0.2.15 netmask=255.255.255.0 broadcast=10.0.2.255\n");
       output = "";
       // The route exists and the gateway on it cannot deliver UDP.
-      expect(await (await machine.spawn(probe, ["interface-observation", "send", "192.0.2.1"])).exit).toBe(0);
+      expect(await (await computer.spawn(probe, ["interface-observation", "send", "192.0.2.1"])).exit).toBe(0);
       expect(output).toBe("send errno=113\n");
       expect(stderr).toBe("");
-    } finally { await machine.destroy(); }
+    } finally { await computer.destroy(); }
   }, 30_000);
 
   const fbdoom = tryResolveBinary("programs/fbdoom/fbdoom.wasm");
@@ -141,9 +141,9 @@ describe("ordinary guest UDP state in dedicated Node kernel workers", () => {
     } finally { await Promise.all([server.destroy(), searcher.destroy()]); }
   }, 60_000);
 
-  it("starts a session on running machines and reaches a guest that was already listening", async () => {
+  it("starts a session on running computers and reaches a guest that was already listening", async () => {
     let stderr = "", serverOutput = "", clientOutput = "";
-    // Neither machine boots with a session: a person creates and joins one
+    // Neither computer boots with a session: a person creates and joins one
     // on computers that are already running programs.
     const server = new NodeComputer({ maxProgramMemoryBytes: 256 * 1024 * 1024,
       onStdout: (_pid, bytes) => { serverOutput += new TextDecoder().decode(bytes); },
@@ -178,7 +178,7 @@ describe("ordinary guest UDP state in dedicated Node kernel workers", () => {
     } finally { await Promise.all([server.destroy(), client.destroy()]); }
   }, 30_000);
 
-  it("delivers a real guest datagram and reply between independent Node machines", async () => {
+  it("delivers a real guest datagram and reply between independent Node computers", async () => {
     let stderr = "", serverOutput = "", clientOutput = "";
     const server = new NodeComputer({
       maxProgramMemoryBytes: 256 * 1024 * 1024,
@@ -210,7 +210,7 @@ describe("ordinary guest UDP state in dedicated Node kernel workers", () => {
 
   it("preserves unreachable, refused, and segment binding exhaustion errnos in guest libc", async () => {
     let stdout = "", stderr = "";
-    const machine = new NodeComputer({
+    const computer = new NodeComputer({
       maxProgramMemoryBytes: 256 * 1024 * 1024,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
@@ -218,25 +218,25 @@ describe("ordinary guest UDP state in dedicated Node kernel workers", () => {
       remoteNetwork: { role: "host" },
     });
     try {
-      await machine.start({ from: await minimalImage() });
-      const exit = await (await machine.spawn(fixture(), ["udp-state-observation", "errors"])).exit;
+      await computer.start({ from: await minimalImage() });
+      const exit = await (await computer.spawn(fixture(), ["udp-state-observation", "errors"])).exit;
       expect({ exit, stderr }).toEqual({ exit: 0, stderr: "" });
       expect(stdout).toContain("UDP preserves unreachable, refused, and buffer exhaustion errnos");
-    } finally { await machine.destroy(); }
+    } finally { await computer.destroy(); }
   }, 30_000);
 
   it("reports the next queued datagram size through FIONREAD", async () => {
     let stdout = "", stderr = "";
-    const machine = new NodeComputer({ maxProgramMemoryBytes: 256 * 1024 * 1024,
+    const computer = new NodeComputer({ maxProgramMemoryBytes: 256 * 1024 * 1024,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     });
     try {
-      await machine.start({ from: await minimalImage() });
-      const exit = await (await machine.spawn(fixture(), ["udp-state-observation"])).exit;
+      await computer.start({ from: await minimalImage() });
+      const exit = await (await computer.spawn(fixture(), ["udp-state-observation"])).exit;
       expect({ exit, stderr }).toEqual({ exit: 0, stderr: "" });
       expect(stdout).toContain("FIONREAD reports the next datagram without consuming it");
-    } finally { await machine.destroy(); }
+    } finally { await computer.destroy(); }
   }, 30_000);
 
   it("preserves the owned UDP source through fork and restores wildcard on disconnect", async () => {

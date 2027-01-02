@@ -72,11 +72,11 @@ test.beforeAll(async () => {
 test.afterAll(() => { if (out) rmSync(out, { recursive: true, force: true }); });
 
 type Run = { code: number; stdout: string; stderr: string };
-type Machine = { runs: Run[]; diagnostics: unknown[] };
+type Computer = { runs: Run[]; diagnostics: unknown[] };
 
 /** Boot one grouped BrowserComputer in the page and run the program `count`
  * times, in order, returning each run's output once its memory group has ended. */
-async function machine(page: import('@playwright/test').Page, count: number, path = '/bin/kgpu-egl-clear'): Promise<Machine> {
+async function computer(page: import('@playwright/test').Page, count: number, path = '/bin/kgpu-egl-clear'): Promise<Computer> {
     return await page.evaluate(async ({ root, out, count, path }) => {
         const { BrowserComputer, internals } = await import(`/@fs${root}/host/src/owner/browser/computer.ts`);
         const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
@@ -119,7 +119,7 @@ async function open(page: import('@playwright/test').Page): Promise<string[]> {
 test('egl_clear_reads_back', async ({ page }, info) => {
     test.setTimeout(120000);
     const pageErrors = await open(page);
-    const result = await machine(page, 1);
+    const result = await computer(page, 1);
     writeFileSync(info.outputPath('result.json'), JSON.stringify({ engine: info.project.name, result, pageErrors }, null, 2) + '\n');
     const [run] = result.runs;
     expect(run.code, run.stdout).toBe(0);
@@ -137,7 +137,7 @@ test('egl_clear_reads_back', async ({ page }, info) => {
 test('egl_fbo_clears_and_reads_through_framebuffer_objects', async ({ page }, info) => {
     test.setTimeout(120000);
     const pageErrors = await open(page);
-    const result = await machine(page, 1, '/bin/kgpu-egl-fbo');
+    const result = await computer(page, 1, '/bin/kgpu-egl-fbo');
     writeFileSync(info.outputPath('result.json'), JSON.stringify({ engine: info.project.name, result, pageErrors }, null, 2) + '\n');
     const [run] = result.runs;
     expect(run.code, run.stdout).toBe(0);
@@ -156,7 +156,7 @@ test('egl_fbo_clears_and_reads_through_framebuffer_objects', async ({ page }, in
 test('leaves no device-pinned frames after each of 20 runs exits', async ({ page }, info) => {
     test.setTimeout(240000);
     const pageErrors = await open(page);
-    const result = await machine(page, 20);
+    const result = await computer(page, 20);
     writeFileSync(info.outputPath('result.json'), JSON.stringify({ engine: info.project.name, result, pageErrors }, null, 2) + '\n');
     expect(result.runs).toHaveLength(20);
     for (const [i, run] of result.runs.entries()) {

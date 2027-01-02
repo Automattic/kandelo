@@ -11,7 +11,7 @@ import { guestBuildPlan } from "./support/guest-build-plan";
 // The GNU build tools work together inside Kandelo: autoreconf (Autoconf,
 // Automake, Libtool, autopoint, an Autoconf Archive macro) generates the
 // build, the generated configure runs natively (config.guess identifies the
-// machine, pkg-config finds a .pc file, gettext's macros enable NLS), and
+// computer, pkg-config finds a .pc file, gettext's macros enable NLS), and
 // make runs Bison, gperf, the compiler, Libtool, msgfmt, makeinfo and
 // help2man before the test suite checks the program.
 const here = dirname(fileURLToPath(import.meta.url));
@@ -60,7 +60,7 @@ describe.skipIf(!available)("GNU build tools inside Kandelo (Node host, build im
       .map((name) => `--- ${name}\n${read(name).slice(-4000)}`).join("\n");
     expect(exitCode, `${log}\n${logs}`).toBe(0);
 
-    // config.guess identified the machine, so this is a native build: the
+    // config.guess identified the computer, so this is a native build: the
     // configure tests ran inside Kandelo rather than being assumed.
     const configureLog = read("configure.log");
     expect(configureLog).toMatch(/checking build system type\.\.\. wasm32-unknown-kandelo-musl$/m);

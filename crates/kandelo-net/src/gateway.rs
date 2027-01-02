@@ -65,10 +65,10 @@ pub trait Host {
     fn diagnostic(&mut self, message: &str);
 }
 
-/// Who signs the certificates a machine's programs see.
+/// Who signs the certificates a computer's programs see.
 const AUTHORITY: &str = "Kandelo web gateway";
 
-/// A machine's connections to the web.
+/// A computer's connections to the web.
 pub struct Gateway {
     authority: Authority,
     proxy: Option<Config>,
@@ -164,7 +164,7 @@ impl Output {
 }
 
 impl Gateway {
-    /// A gateway for one start of a machine, with certificates of its own.
+    /// A gateway for one start of a computer, with certificates of its own.
     pub fn new(random: Random) -> Self {
         Self {
             authority: Authority::new(random, AUTHORITY),

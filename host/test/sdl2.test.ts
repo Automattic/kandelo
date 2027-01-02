@@ -1,5 +1,5 @@
 /**
- * Node has no WebGL 2 of its own (D-37), so a Node kgpu display machine
+ * Node has no WebGL 2 of its own (D-37), so a Node kgpu display computer
  * without an embedder's renderer factory has no renderer. Exercise the SDL
  * playground's clean refusal at EGL admission there: the package's grouped
  * output (Rust GPU slice 6 Task 2a, ruling H1), launched as the app
@@ -61,7 +61,7 @@ it("SDL2 playground reports the Node renderer boundary before editor startup", a
     expect(stdout).toContain("sdl2: SDL_Init OK");
     // One diagnostic from the driver naming the boundary (ruling H2),
     // then SDL's own failure.
-    expect(stderr).toContain("kandelo-gl: eglInitialize: this machine has no GPU renderer (ENODEV)\n");
+    expect(stderr).toContain("kandelo-gl: eglInitialize: this computer has no GPU renderer (ENODEV)\n");
     expect(stderr.match(/^kandelo-gl: /gm)).toHaveLength(1);
     expect(stderr).toContain("FAIL: SDL_CreateWindow: Can't load EGL/GL library on window creation.\n");
     expect(stdout).not.toContain("sdl2: editor loaded");

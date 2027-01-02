@@ -434,15 +434,15 @@ fn kms_atomic_crtc_invalid_params_fence() {
 }
 
 /// Review M6 (ruling G8), the kernel half: a KMS out-fence is the only
-/// fence of another source a kgpu display machine can hold pending, and a
+/// fence of another source a kgpu display computer can hold pending, and a
 /// kgpu submission parks on one. It completes from the vblank pump alone:
 /// the out-fence and the pump share no kgpu state, so nothing about the
 /// GPU device can hold it back (Task 5 review M2: this fixture's KMS state
-/// is not a kgpu display machine's, so the device itself is not driven
+/// is not a kgpu display computer's, so the device itself is not driven
 /// down here). Driving the vblanks through a table whose device is down
 /// needs display records, which come with slice 5 Task 8a and its named
 /// test `submit_parked_on_out_fence_completes_while_device_down`; on such
-/// a machine the device makes those vblanks itself while it is down
+/// a computer the device makes those vblanks itself while it is down
 /// (`a_device_that_is_down_keeps_the_displays_time`).
 #[test]
 fn out_fence_completes_from_the_vblank_pump_alone() {

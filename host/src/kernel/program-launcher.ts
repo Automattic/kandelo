@@ -1,5 +1,5 @@
 /**
- * Starts the programs of a machine: the ones an embedder asks for,
+ * Starts the programs of a computer: the ones an embedder asks for,
  * `posix_spawn`, `exec`, `fork` and `vfork`. Both kernel worker entries use it.
  *
  * Every start does the same: get a memory, register the process with the
@@ -68,7 +68,7 @@ export interface LaunchedImage extends ProcessGenerationOwnership {
   borrows?: number;
 }
 
-/** A program that an embedder asks for: a file of the machine, or bytes. */
+/** A program that an embedder asks for: a file of the computer, or bytes. */
 export interface FirstProgram {
   readonly program: string | ArrayBuffer;
   /** How to run it, for the kernel. */
@@ -99,7 +99,7 @@ export interface ProgramLauncherHost<Image extends LaunchedImage> {
   withdraw(pid: number, image: Image): void;
   listen(worker: WorkerHandle, pid: number): void;
   failStart(pid: number, worker: DeferredWorkerHandle, source: string, error: unknown): boolean;
-  /** Keep the machine from shutting down until the result is called. Throws
+  /** Keep the computer from shutting down until the result is called. Throws
    * once it does. */
   admit(operation: string): () => void;
   /** A child whose program the kernel committed. */
@@ -112,7 +112,7 @@ export interface ProgramLauncherHost<Image extends LaunchedImage> {
   exited(pid: number, status: number): void;
   /** The kernel can no longer be trusted. */
   fatal(error: Error): void;
-  /** Whether a test set this variable to `once` for the whole machine. */
+  /** Whether a test set this variable to `once` for the whole computer. */
   wantsTestFault(variable: string): boolean;
   /** Whether to report on vfork's mechanism. */
   tracing(): boolean;
@@ -120,7 +120,7 @@ export interface ProgramLauncherHost<Image extends LaunchedImage> {
 
 type StartKind = "first" | "spawn" | "exec" | "fork" | "vfork";
 
-/** What a test sets to `once`, for the machine or for one program, to have the
+/** What a test sets to `once`, for the computer or for one program, to have the
  * engine refuse a Worker, and the refusal's text. */
 const START_FAULTS: Partial<Record<StartKind, readonly [variable: string, message: string]>> = {
   spawn: ["KANDELO_TEST_SPAWN_WORKER_START_FAILURE", "injected posix_spawn Worker start failure"],
@@ -203,7 +203,7 @@ interface KernelLaunch<Image> {
   readonly old?: Image;
   program?: PreparedProgram;
   fresh?: FreshProcessMemory;
-  /** Lets the machine shut down again. */
+  /** Lets the computer shut down again. */
   release?: () => void;
   forked?: Forked<Image>;
 }
@@ -543,7 +543,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
   async #prepareLaunch(launch: KernelLaunch<Image>, request: number, target: number, group: number): Promise<void> {
     const host = this.#host, kernel = this.#kernel;
     const { pid, parentPid, first } = launch;
-    // The embedder's request keeps the machine up for a first program.
+    // The embedder's request keeps the computer up for a first program.
     if (!first) launch.release = host.admit("a process that the kernel launches");
     const program = launch.program = await kernel.prepareProgram(pid, request, target, group !== 0, first?.supplied);
     const operation = first ? "spawn" : parentPid !== undefined ? "posix_spawn" : "exec";

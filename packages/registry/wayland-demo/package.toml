@@ -1,7 +1,7 @@
 kind = "program"
-# Runtime backing for the `wayland` machine in the shell image: the four binaries that make up the
+# Runtime backing for the `wayland` computer in the shell image: the four binaries that make up the
 # Wayland desktop, plus the launcher that starts them in order. The browser
-# app consumes these through the VFS image like every other machine, so they
+# app consumes these through the VFS image like every other computer, so they
 # need a registry owner — a demo must not fetch its own binaries at boot.
 #
 # The sources stay under programs/ and examples/libs/ so
@@ -85,7 +85,7 @@ wasm = "notify-send.wasm"
 name = "kclipd"
 wasm = "kclipd.wasm"
 
-# The launcher is the machine's single `init.shellCommand`. It owns the
+# The launcher is the computer's single `init.shellCommand`. It owns the
 # start order the desktop needs — compositor first (it takes DRM master and
 # drives KMS), then the clients once its socket exists — so the browser app
 # stays a consumer with no per-demo staging ladder.
@@ -95,7 +95,7 @@ guest_path = "/usr/bin/wldesktop"
 mode = 0o755
 
 # The Hyprland-class tiling desktop. Not installed by the shell image (its
-# machine is off by default); an image that wants it installs both.
+# computer is off by default); an image that wants it installs both.
 [[runtime_files]]
 artifact = "hyprdesktop"
 guest_path = "/usr/bin/hyprdesktop"

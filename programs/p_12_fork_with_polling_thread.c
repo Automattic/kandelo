@@ -5,7 +5,7 @@
 // re-registers itself as it retries. Walking the live registration map
 // to do that never terminates — the iterator also visits the entry the
 // retry just added — and the kernel worker stops servicing every
-// process on the machine.
+// process on the computer.
 //
 // Waybar reaches this through wordexp(): its signal thread sits in poll
 // while musl's wordexp() forks /bin/sh, so the bar hangs before it ever
@@ -13,7 +13,7 @@
 //
 // POSIX semantics: the parent reaps the child; the polling thread keeps
 // waiting because nothing is ever written to the pipe. What this fixture
-// asserts is that the machine still runs after the child exits.
+// asserts is that the computer still runs after the child exits.
 //
 // Expected output on PASS:
 //   THREAD_POLLING

@@ -1,4 +1,4 @@
-//! The machine's one keyboard: what a key event at the host means.
+//! The computer's one keyboard: what a key event at the host means.
 //!
 //! A host reports each event as it happened (`shared::host_input_wire`): the
 //! key's position and value as the W3C "UI Events" names them, the modifier

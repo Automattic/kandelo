@@ -604,7 +604,7 @@ fn print_summary(repo: &Path, manifest: &PartialManifest, image_path: &Path) {
         );
     }
     println!("Boot it:");
-    println!("  browser: ./run.sh browser   (the gallery lists it as its own machine)");
+    println!("  browser: ./run.sh browser   (the gallery lists it as its own computer)");
     println!("  browser: ./run.sh browser --partial   (without the full local-build)");
     println!(
         "  node:    scripts/dev-shell.sh bash -c 'cd host && npx vitest run test/partial-image.test.ts'   ({})",

@@ -13,9 +13,9 @@ afterEach(async () => { await host?.destroy(); host = undefined; });
 afterAll(() => program?.cleanup());
 
 // Files on `/` and `/tmp` live in the kernel's memory. When they could take all
-// of it, the next allocation of the kernel ended the machine.
+// of it, the next allocation of the kernel ended the computer.
 it.each([["/tmp/file", "/home/other"], ["/home/file", "/tmp/other"]])(
-  "the machine goes on when %s fills the disk", async (path, other) => {
+  "the computer goes on when %s fills the disk", async (path, other) => {
     const fs = KandeloImageFs.create();
     for (const directory of ["/bin", "/home", "/tmp"]) fs.mkdir(directory, 0o755);
     fs.writeFile("/bin/full-disk", readFileSync(program.programPath), 0o755);

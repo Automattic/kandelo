@@ -16,7 +16,7 @@ import { describe, expect, it } from "vitest";
  * `vfs/index` -> the host file system adapter -> here — so importing it in a worker threw
  * `ReferenceError: process is not defined` while the module was still being
  * evaluated. The kernel never finished initialising, and every browser test
- * that boots a machine timed out: 103 of 184 fast Playwright specs failed, 88
+ * that boots a computer timed out: 103 of 184 fast Playwright specs failed, 88
  * of them on that one error.
  *
  * A unit test cannot catch that, because the throw happens in a worker in a

@@ -17,11 +17,11 @@ function signallingServer(): string | null {
 }
 
 /**
- * This page with the machine it runs, for building invitation links. A
+ * This page with the computer it runs, for building invitation links. A
  * Library computer's address names only the computer, so add the image and
- * profile it was created from. Joiners boot that machine, not a default one.
+ * profile it was created from. Joiners boot that computer, not a default one.
  */
-function machinePageHref(host: ActiveComputer): string {
+function computerPageHref(host: ActiveComputer): string {
   const computer = host.computers?.getSnapshot().current;
   const image = computer ? vfsImageUrlFromDescriptor(computer.descriptor) : null;
   if (!computer || !image) return location.href;
@@ -38,10 +38,10 @@ export type InitialSessionInvitation = ReturnType<typeof sessionInvitation>;
 
 export function useNetworkSession(host: ActiveComputer, initiallyOpen = true, dismissed = false, initialInvitation?: InitialSessionInvitation) {
   const controller = React.useMemo(() => new NetworkSessionController({
-    machine: () => host.getStatus() === "running" ? host : null,
+    computer: () => host.getStatus() === "running" ? host : null,
     server: signallingServer,
     transport,
-    pageHref: () => machinePageHref(host),
+    pageHref: () => computerPageHref(host),
   }), [host]);
   React.useEffect(() => trackNetworkSession(controller), [controller]);
   const state = React.useSyncExternalStore(
@@ -54,8 +54,8 @@ export function useNetworkSession(host: ActiveComputer, initiallyOpen = true, di
   // The room token is a capability, so it is read into memory once and taken
   // out of the address bar at once. Left there, it would ride along wherever
   // the page URL goes: launching another computer keeps unrelated parameters,
-  // and the Share dialog builds machine links from the current address. Kept
-  // in memory, an unjoined invitation still survives a machine switch.
+  // and the Share dialog builds computer links from the current address. Kept
+  // in memory, an unjoined invitation still survives a computer switch.
   const [invitation, setInvitation] = React.useState(() => {
     const found = initialInvitation === undefined ? sessionInvitation(location.href) : initialInvitation;
     if (found) {
@@ -75,7 +75,7 @@ export function useNetworkSession(host: ActiveComputer, initiallyOpen = true, di
   const [open, setOpen] = React.useState(initiallyOpen && invitation !== null);
 
   React.useEffect(() => {
-    // A session belongs to one running machine; booting another ends it.
+    // A session belongs to one running computer; booting another ends it.
     let previous = host.getStatus();
     const off = host.subscribeStatus((status) => {
       if (previous === "running" && status !== "running" && controller.getState().phase !== "offline") void controller.leave();

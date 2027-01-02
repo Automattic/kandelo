@@ -19,15 +19,15 @@ it("reopens a copied origin-relative path without creating directories or files"
   const file = {};
   const getFileHandle = vi.fn(async () => file);
   const getDirectoryHandle = vi.fn(async () => ({ getFileHandle }));
-  const root = { resolve: vi.fn(async () => ["machine", "image.vfs"]), getDirectoryHandle };
+  const root = { resolve: vi.fn(async () => ["computer", "image.vfs"]), getDirectoryHandle };
   vi.stubGlobal("navigator", { storage: { getDirectory: async () => root } });
   const reference = await referenceOpfsFile(file as FileSystemFileHandle);
-  expect(reference).toEqual({ path: ["machine", "image.vfs"] });
+  expect(reference).toEqual({ path: ["computer", "image.vfs"] });
   expect(structuredClone(reference)).toEqual(reference);
   const opening = openOpfsFileReference(reference);
   (reference.path as string[])[0] = "replacement";
   expect(await opening).toBe(file);
-  expect(getDirectoryHandle).toHaveBeenCalledExactlyOnceWith("machine");
+  expect(getDirectoryHandle).toHaveBeenCalledExactlyOnceWith("computer");
   expect(getFileHandle).toHaveBeenCalledExactlyOnceWith("image.vfs");
 });
 

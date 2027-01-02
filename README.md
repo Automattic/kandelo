@@ -131,7 +131,7 @@ Kernel (Rust → Wasm, in a dedicated worker)
 Host runtime (TypeScript → browser or Node.js APIs)
 ```
 
-Each process runs in its own worker. One kernel manages the machine's
+Each process runs in its own worker. One kernel manages the computer's
 processes, files, and communication between programs. Programs link against
 musl, a C library, and a small adapter that sends system calls to the kernel.
 The host runtime starts workers and connects the kernel to network, display,
@@ -145,7 +145,7 @@ for how Kandelo copies a running process.
 
 Kandelo supports files and directories, processes and threads, pipes and
 signals, sockets, terminals, and graphics/audio devices. Programs can share
-one machine or communicate over virtual networks and browser WebRTC sessions.
+one computer or communicate over virtual networks and browser WebRTC sessions.
 
 Some system calls and flags are incomplete. WebAssembly also limits memory
 protection, shared memory between processes, and asynchronous thread

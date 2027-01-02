@@ -1,6 +1,6 @@
 /**
  * The CI image's guest daemon: runs the programs native callers ask for in
- * one Kandelo machine.
+ * one Kandelo computer.
  *
  * The CI base image (images/ci-base/) installs a native shim
  * (`crates/kandelo-guest-shim`) at every guest program path. Each shim
@@ -29,7 +29,7 @@ import {
   type GuestExecFrame,
 } from "./guest-exec-protocol";
 
-/** What the daemon needs from its machine (`NodeComputer` has all of it). */
+/** What the daemon needs from its computer (`NodeComputer` has all of it). */
 export interface GuestExecHost {
   spawn(
     program: string,
@@ -98,7 +98,7 @@ export class GuestExecDaemon {
   constructor(private readonly options: GuestExecDaemonOptions) {}
 
   /**
-   * Callbacks for the machine's `NodeComputer` options. Output is
+   * Callbacks for the computer's `NodeComputer` options. Output is
    * reported with the pid that wrote it; it goes to the session whose root
    * process is that pid or its ancestor.
    */
@@ -317,7 +317,7 @@ export class GuestExecDaemon {
   }
 
   private requireHost(): GuestExecHost {
-    if (this.host === undefined) throw new Error("guest exec daemon has no machine attached");
+    if (this.host === undefined) throw new Error("guest exec daemon has no computer attached");
     return this.host;
   }
 

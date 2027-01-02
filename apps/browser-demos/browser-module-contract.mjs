@@ -25,16 +25,16 @@ export const browserRootfsModuleSpecifier = "@rootfs-vfs";
  * The wasm32 image-writer module (`crates/kandelo-image-module`) that
  * `KandeloImageFs` instantiates. The browser BUILDS its boot images with it
  * (`apps/browser-demos/lib/kernel-owned-boot.ts` installs its bytes once per
- * page), so a build that cannot supply it cannot boot a machine.
+ * page), so a build that cannot supply it cannot boot a computer.
  */
 export const browserImageModule32ModuleSpecifier = "@kandelo-image-module32-wasm";
 export const browserPositionedImageModule32ModuleSpecifier = "@kandelo-image-module-positioned32-wasm";
 /**
  * The wasm32 kgpu GPU executor (`crates/gpu-executor`) that a kgpu display
- * machine's GPU worker runs (Rust GPU slice 6 ruling H5). The app passes its
+ * computer's GPU worker runs (Rust GPU slice 6 ruling H5). The app passes its
  * URL as `BrowserComputer`'s `gpuExecutorUrl`; the URL is the deployment's,
  * never an image's. A build that cannot supply it fails, as one without the
- * image module does, so a deployment never ships display machines it cannot
+ * image module does, so a deployment never ships display computers it cannot
  * serve.
  */
 export const browserGpuExecutor32ModuleSpecifier = "@kandelo-gpu-executor32-wasm";

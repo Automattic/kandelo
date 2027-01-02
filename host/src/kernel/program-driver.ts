@@ -150,7 +150,7 @@ export class ProgramDriver<Info extends ProgramImage> {
     this.#host = host;
   }
 
-  /** Tell the kernel what the machine has for programs, and serve them. */
+  /** Tell the kernel what the computer has for programs, and serve them. */
   openMemories(options: ProcessMemoriesOptions): ProcessMemories {
     const alive = (): boolean => this.#host.kernel().canReportPrograms;
     return this.#memories = new ProcessMemories({
@@ -439,14 +439,14 @@ export class ProgramDriver<Info extends ProgramImage> {
   #perform(effect: ProgramRecord): void {
     const { kind, program, task, a, b, c } = effect;
     if (program >= PROGRAM_CONTROL.kernel_programs) return this.#host.launch(effect);
-    // The machine as a whole.
+    // The computer as a whole.
     if (program === 0) {
       if (kind === EFFECT.wake) this.#wake(program, a, this.#host.kernel().beginKernelTeardown());
       else if (kind === EFFECT.setTimer) this.#setTimer(program, a, b);
       else if (kind === EFFECT.clearTimer) this.#clearTimer(program);
       else if (kind === EFFECT.shutdownProgress) this.#host.onShutdownProgress(a, b, c === 1);
       else if (kind === EFFECT.shutdownDone) this.#shutdown?.(a);
-      else throw new Error(`Unknown effect ${kind} for the machine`);
+      else throw new Error(`Unknown effect ${kind} for the computer`);
       return;
     }
     if (kind === EFFECT.setTimer) return this.#setTimer(program, a, b);

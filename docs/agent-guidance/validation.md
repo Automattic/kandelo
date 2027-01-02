@@ -17,7 +17,7 @@ Use precise language:
 
 ## Keep browser tests quiet
 
-Automated browser tests must leave the computer's speakers silent. Import
+Automated browser tests must leave the speakers of the host system silent. Import
 `test` from `apps/browser-demos/playwright-test.ts`, including in private
 diagnostic specs. Its default worker policy silences the final Web Audio
 output in test-owned pages and contexts, while guest PCM, worklets, analysers
@@ -106,13 +106,13 @@ if server shutdown exceeds that deadline.
 
 A spec must not skip because a binary or image the supported build produces
 is missing. Missing supported output is a build defect: fail with the reason,
-as `gotoMachineOrSkip` and `gotoApp` in
-`apps/browser-demos/test/support/kandelo-machine.ts` do. Keep skips for
+as `gotoComputerOrSkip` and `gotoApp` in
+`apps/browser-demos/test/support/kandelo-computer.ts` do. Keep skips for
 documented optional content, such as network-fetched data or a product
 outside `packages/sets/local-supported.toml`.
 
 To run such specs against a partial image (`./run.sh partial`), set
-`KANDELO_TEST_PARTIAL_IMAGE=1`. Then, and only then, a machine that image
+`KANDELO_TEST_PARTIAL_IMAGE=1`. Then, and only then, a computer that image
 lacks is skipped. A spec must not switch to the partial image, or skip,
 because it noticed which images are built.
 
@@ -318,7 +318,7 @@ path. Keep it in candidate validation alongside Node and browser tests.
 
 Run `./run.sh test browser-memory` after changing shared-memory ownership,
 memory ceilings, audio, framebuffer/graphics lifecycle, image composition,
-or machine teardown. This standalone suite enters the declared dev shell,
+or computer teardown. This standalone suite enters the declared dev shell,
 prepares current browser products through the normal source build graph,
 builds the host, and runs:
 
@@ -332,7 +332,7 @@ builds the host, and runs:
   Chromium, Firefox, and WebKit, in one page per engine with the constrained
   memory profile. Games must render and reach running audio through trusted
   activation. Tmux must run two pane shells and leave a detached server
-  alive alongside DOSBox playing Keen shareware for machine teardown.
+  alive alongside DOSBox playing Keen shareware for computer teardown.
   WordPress must serve Hello world. Reloads,
   runtime errors, forced teardown, unreviewed shared worker messages, and main-thread
   shared Wasm allocations fail the test.
@@ -450,7 +450,7 @@ profile passed to `launchPersistentContext`. Removing that profile alone
 does not reclaim those bytes. The run-owned home stays stable across browser
 restarts in the same run and is removed after normal suite teardown.
 Use owned persistent contexts for OPFS tests and inherit the project's launch
-environment, as the existing persistence suites do. Machine boot also opens
+environment, as the existing persistence suites do. Computer boot also opens
 the OPFS-backed computer library: use `test/support/persistent-page.ts`
 for those page fixtures, preserving resolved viewport, density and launch
 options. An ephemeral storage failure is not evidence about guest graphics. In the pinned macOS
@@ -644,7 +644,7 @@ run used the wrong config and toolchain, and its results are invalid.
 - **Another workspace's build:** waiting on a build that another worktree
   is running is supported, and `agent-job` is
   the tool for it. Do not hand-roll a `kill -0 <pid>`, `pgrep`, or `sleep`
-  loop on its process. Job records are machine-wide, so every command
+  loop on its process. Job records are computer-wide, so every command
   accepts a peer's job id:
 
   ```bash
@@ -894,7 +894,7 @@ OLD kernel code. The supported paths:
   the projection (about four minutes). Kernel cache keys feed other packages'
   keys, so it also drops every product built against the previous kernel
   from the projection (`rootfs`, `shell`, the desktop and SDK images, and
-  the images built inside a Kandelo machine such as `nethack`, `lamp` and
+  the images built inside a Kandelo computer such as `nethack`, `lamp` and
   `wordpress`; it lists each "dropping ... from the published projection").
   Node Vitest and the conformance runners, which need only the kernel,
   programs, test fixtures and `host/wasm/rootfs.kandelo-disk`, run immediately;

@@ -60,7 +60,7 @@ export const CTS_DATA_ROOTS = Object.freeze(["gles2", "gles3"]);
 
 /** Hosts a run can use. The graphics-cts package links the Rust driver
  * (crates/kandelo-gl) through the SDK sysroot's libEGL and libGLESv2 and
- * runs on the GBM platform of a kgpu display machine (GLES2 and GLES3 in
+ * runs on the GBM platform of a kgpu display computer (GLES2 and GLES3 in
  * hidden GBM windows, EGL choosing its own surfaces). Each
  * ordinary executable has the package's grouped output (`grouped`, a
  * `shared_memory_from` ZIP holding `program.wasm`), which runs in a trusted

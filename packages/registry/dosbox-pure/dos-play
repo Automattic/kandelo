@@ -74,7 +74,7 @@ if [ "$(cat "$DIR/.download-sha256" 2>/dev/null || true)" != "$SHA256" ] ||
    [ ! -f "$DIR/$EXE" ]; then
     LOCK="$GAMES/.$ID.lock"
     if ! mkdir "$LOCK" 2>/dev/null; then
-        # A download killed outright (SIGKILL, machine stopped) cannot run
+        # A download killed outright (SIGKILL, computer stopped) cannot run
         # its cleanup. Its lock names a process that no longer exists, so it
         # is removed and taken over. A lock without a PID yet belongs to a
         # download that is just starting.

@@ -205,7 +205,7 @@ image's manifest:
 The image builder copies the reviewed file byte-for-byte to
 `/etc/kandelo/demo.json`. No build step constructs this object: the
 tracked file is the artifact, which is what lets a reviewer read exactly what
-ships and what lets tooling aggregate machine metadata without building any
+ships and what lets tooling aggregate computer metadata without building any
 image.
 
 For REPL demos in `kandelo-software`, the tracked file adds a `guide` next to
@@ -276,7 +276,7 @@ parent.postMessage({ type: "kandelo.demoAction", actionId: "send-expression" }, 
 ```
 
 Kandelo validates `actionId` against the actions declared in the same VFS
-metadata before touching the running machine. Omitting `guide` means no demo
+metadata before touching the running computer. Omitting `guide` means no demo
 panel is shown.
 
 The arguments may also be `https://` URLs.

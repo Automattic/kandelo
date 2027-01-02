@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { ActiveComputer, KernelOwnedJobRead, MachineStatus } from "../kernel-host";
+import type { ActiveComputer, KernelOwnedJobRead, ComputerStatus } from "../kernel-host";
 import { ToolError } from "./contract.ts";
 import {
   announceGuestScript,
@@ -46,11 +46,11 @@ const completed: KernelOwnedJobRead = {
 
 function fakeHost(overrides: Partial<ActiveComputer> = {}) {
   const calls: Calls = { reads: [], jobs: [], jobReads: [], jobReleases: [], announced: [] };
-  const listeners: Array<(status: MachineStatus) => void> = [];
-  let status: MachineStatus = "running";
+  const listeners: Array<(status: ComputerStatus) => void> = [];
+  let status: ComputerStatus = "running";
   const host = {
     getStatus: () => status,
-    subscribeStatus: (cb: (status: MachineStatus) => void) => {
+    subscribeStatus: (cb: (status: ComputerStatus) => void) => {
       listeners.push(cb);
       return () => {};
     },
@@ -77,7 +77,7 @@ function fakeHost(overrides: Partial<ActiveComputer> = {}) {
     },
     ...overrides,
   } as unknown as ActiveComputer;
-  const setStatus = (next: MachineStatus) => {
+  const setStatus = (next: ComputerStatus) => {
     status = next;
     for (const listener of listeners) listener(next);
   };
@@ -115,7 +115,7 @@ test("an attached running host offers every guest capability", () => {
   });
 });
 
-test("halting the machine detaches the session", () => {
+test("halting the computer detaches the session", () => {
   const { host, setStatus } = attached();
   setStatus("halted");
   assert.equal(getWebMcpRuntimeCapabilities(host).readFile, false);
@@ -282,7 +282,7 @@ test("attaching a new session invalidates the previous one", async () => {
   await assert.rejects(first, (error: ToolError) => error.code === "STALE_SESSION");
 });
 
-test("a machine that changed under an operation reports STALE_SESSION", async () => {
+test("a computer that changed under an operation reports STALE_SESSION", async () => {
   let detach = () => {};
   const fake = fakeHost({
     readVfsFile: async () => { detach(); return new Uint8Array(); },

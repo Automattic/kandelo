@@ -19,7 +19,7 @@
 //!   `SIGFPE`, `unreachable` and failed indirect calls to `SIGILL`.
 //! - Failures the host cannot attribute to a guest trap keep `SIGSEGV`,
 //!   the signal these paths have always reported.
-//! - Machine teardown ends a process the way an administrator's
+//! - Computer teardown ends a process the way an administrator's
 //!   `kill -KILL` would.
 use wasm_posix_shared::abi::{HostProcessFailure, WasmIndirectCallTrap};
 use wasm_posix_shared::signal::{SIGFPE, SIGILL, SIGKILL, SIGSEGV};
@@ -78,7 +78,7 @@ pub const fn log_reason(cause: HostProcessFailure) -> Option<&'static str> {
         }
         HostProcessFailure::ExecTransitionFailed => Some("exec failed after its commit point"),
         HostProcessFailure::ProtocolFailure => Some("a host/kernel protocol invariant failed"),
-        HostProcessFailure::HostTeardown => Some("its machine is being torn down"),
+        HostProcessFailure::HostTeardown => Some("its computer is being torn down"),
         HostProcessFailure::MemoryFault
         | HostProcessFailure::ArithmeticTrap
         | HostProcessFailure::IllegalInstruction => None,

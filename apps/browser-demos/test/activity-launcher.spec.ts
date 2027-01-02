@@ -1,7 +1,7 @@
 import { expect, type Page } from "../playwright-test";
 import { resolve } from "node:path";
 import { test } from "./support/persistent-page";
-import { machineUrl, previewFrame } from "./support/kandelo-machine";
+import { computerUrl, previewFrame } from "./support/kandelo-computer";
 import { currentComputerMetadata } from "./support/computer-library";
 import { runTerminalCommand } from "./support/terminal-command";
 
@@ -37,7 +37,7 @@ test("dock launches and replaces local activities without signalling or changing
     signallingRequests++;
     await route.abort();
   });
-  await page.goto(await machineUrl(page, "shell"));
+  await page.goto(await computerUrl(page, "shell"));
   await ready(page);
   const originalUrl = page.url();
   const originalMetadata = await currentComputerMetadata(page);
@@ -96,7 +96,7 @@ test("dock launches and replaces local activities without signalling or changing
 });
 
 // ScummVM and Freeciv draw on the KMS display, grouped (ruling H6). Every
-// computer is a kgpu display machine (the Rust GPU switch); this runs on
+// computer has a kgpu display (the Rust GPU switch); this runs on
 // the ScummVM computer, whose own program it replaces.
 test("ScummVM can replace its game and hand graphics to Freeciv on the same computer", async ({ page }, testInfo) => {
   test.setTimeout(420_000);
@@ -105,7 +105,7 @@ test("ScummVM can replace its game and hand graphics to Freeciv on the same comp
     errors.push(error.message);
     console.error("Activity page error:", error.stack);
   });
-  await page.goto(await machineUrl(page, "scummvm"));
+  await page.goto(await computerUrl(page, "scummvm"));
   const display = page.locator(".kmodeset-surface");
   await expect(display).toBeVisible({ timeout: 180_000 });
   await expect.poll(async () => Number(await display.getAttribute("data-kms-present-count")), { timeout: 180_000 }).toBeGreaterThan(0);
@@ -136,7 +136,7 @@ test("ScummVM can replace its game and hand graphics to Freeciv on the same comp
   await expect(page.getByTestId("kms-dock-action-progress")).toHaveCount(0, { timeout: 180_000 });
   await expect(page.getByTestId("kms-dock-action-error")).toHaveCount(0);
   // The display's new owner is the game: the freeware helper names it as
-  // it restarts the engine on it (a display machine has no free shell to
+  // it restarts the engine on it (a display computer has no free shell to
   // read /proc from while the engine owns its terminal).
   await page.getByRole("button", { name: "Terminal", exact: true }).click();
   await expect.poll(terminalText, { timeout: 120_000 })
@@ -157,7 +157,7 @@ test("ScummVM can replace its game and hand graphics to Freeciv on the same comp
 
 test("image workspaces start without restarting or changing the saved computer's boot selection", async ({ page }) => {
   test.setTimeout(360_000);
-  await page.goto(await machineUrl(page, "shell"));
+  await page.goto(await computerUrl(page, "shell"));
   await ready(page);
   const originalUrl = page.url();
   const original = await currentComputerMetadata(page);
@@ -182,7 +182,7 @@ test("image workspaces start without restarting or changing the saved computer's
 
 test("WordPress activity opens its running service without restarting its database or computer", async ({ page }) => {
   test.setTimeout(360_000);
-  await page.goto(await machineUrl(page, "wordpress-mariadb"));
+  await page.goto(await computerUrl(page, "wordpress-mariadb"));
   await expect(previewFrame(page, "WordPress MariaDB").locator("body")).toContainText(/Hello world|WordPress on Kandelo/i, { timeout: 240_000 });
   const originalUrl = page.url();
   await page.getByRole("button", { name: "Terminal", exact: true }).click();
@@ -226,7 +226,7 @@ test("a plain shell runs the kgpu modeset program and reports that it needs a me
   test.setTimeout(240_000);
   const kernels: string[] = [];
   page.on("worker", worker => { if (worker.url().includes("kernel-worker")) kernels.push(worker.url()); });
-  await page.goto(await machineUrl(page, "shell"));
+  await page.goto(await computerUrl(page, "shell"));
   await ready(page);
   const original = await currentComputerMetadata(page);
   const kernelCount = kernels.length;
@@ -264,7 +264,7 @@ async function expectFramebufferActivity(page: Page): Promise<void> {
 }
 
 // The modeset, SDL2 and LÖVE Activities draw on the KMS display. Every
-// computer is a kgpu display machine (the Rust GPU switch), so a shell
+// computer has a kgpu display (the Rust GPU switch), so a shell
 // computer offers them; the switch between KMS and framebuffer Activities
 // is checked below. Here the framebuffer Activity starts without rebooting
 // or closing an independent activity.
@@ -274,7 +274,7 @@ test("a shell computer offers its KMS Activities and starts its framebuffer one 
   const errors: string[] = [];
   page.on("worker", worker => { if (worker.url().includes("kernel-worker")) kernels.push(worker.url()); });
   page.on("pageerror", error => errors.push(error.message));
-  await page.goto(await machineUrl(page, "shell"));
+  await page.goto(await computerUrl(page, "shell"));
   await ready(page);
   const originalUrl = page.url();
   const original = await currentComputerMetadata(page);
@@ -290,8 +290,8 @@ test("a shell computer offers its KMS Activities and starts its framebuffer one 
   for (const [category, id] of [["Demos", "modeset"], ["Demos", "sdl2"], ["Apps & Tools", "love"]] as const) {
     await panel.getByRole("button", { name: category, exact: true }).click();
     const row = panel.locator(`[data-image-activity="${id}"]`);
-    // Every computer is a kgpu display machine: a KMS Activity is
-    // startable here, with no machine-kind boundary.
+    // Every computer has a kgpu display: a KMS Activity is
+    // startable here, with no computer-kind boundary.
     await expect(row.getByRole("button", { name: "Start", exact: true })).toBeEnabled();
     await expect(row).not.toContainText(/only a kgpu display computer serves/);
   }
@@ -314,7 +314,7 @@ test("a shell computer offers its KMS Activities and starts its framebuffer one 
 });
 
 // The switching half of the case above, on a kgpu display computer, which
-// is where KMS Activities run since slice 7 (ruling H6): the machine boots
+// is where KMS Activities run since slice 7 (ruling H6): the computer boots
 // on modeset's KMS output, then the framebuffer Activity and a different
 // KMS Activity (LÖVE) replace it in turn, in the same kernel and page. The
 // independent-activity check stays in the shell half above.
@@ -324,7 +324,7 @@ test("a kgpu display computer switches between KMS and framebuffer Activities wi
   const errors: string[] = [];
   page.on("worker", worker => { if (worker.url().includes("kernel-worker")) kernels.push(worker.url()); });
   page.on("pageerror", error => errors.push(error.message));
-  await page.goto(await machineUrl(page, "modeset"));
+  await page.goto(await computerUrl(page, "modeset"));
   const surface = page.locator(".kmodeset-surface").first();
   await expect.poll(async () => Number(await surface.getAttribute("data-kms-present-count")), { timeout: 240_000 }).toBeGreaterThan(2);
   const modesetOwner = await surface.getAttribute("data-kms-owner-pid");

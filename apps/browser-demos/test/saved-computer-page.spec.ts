@@ -64,7 +64,7 @@ async function expectBootCount(page: Page, count: number, errors: string[], time
       const failure = await page.locator('.kdock-status-text[data-status="error"]').count();
       if (failure > 0) {
         const lines = await page.locator(".ksys-line").allInnerTexts();
-        throw new Error(`machine boot failed:\n${lines.join("\n")}`);
+        throw new Error(`computer boot failed:\n${lines.join("\n")}`);
       }
       return terminalText(page);
     }, { timeout }).toContain(`PERSISTENCE_BOOT_${count}`);

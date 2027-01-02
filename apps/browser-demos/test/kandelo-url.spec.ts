@@ -1,11 +1,11 @@
 import { expect, test } from "../playwright-test";
 import { test as persistentTest } from "./support/persistent-page";
 import { ABI_VERSION } from "../../../host/src/generated/abi";
-import { appUrl, gotoMachine, waitForMachineBootInput } from "./support/kandelo-machine";
+import { appUrl, gotoComputer, waitForComputerBootInput } from "./support/kandelo-computer";
 import { configureNewComputer, currentComputerMetadata } from "./support/computer-library";
 
 persistentTest("Kandelo dock defaults to full width", async ({ page }) => {
-  await gotoMachine(page, "shell");
+  await gotoComputer(page, "shell");
 
   // WHY: a brand-new origin reloads once after its service worker first takes
   // control. This test must also pass alone, without another test priming it.
@@ -19,8 +19,8 @@ persistentTest("Kandelo dock defaults to full width", async ({ page }) => {
 
 persistentTest("Kandelo Library creates a local computer with the chosen image and profile", async ({ page }) => {
   test.setTimeout(360_000);
-  await gotoMachine(page, "shell");
-  await waitForMachineBootInput(page);
+  await gotoComputer(page, "shell");
+  await waitForComputerBootInput(page);
 
   await configureNewComputer(page, "node", "Node.js");
   await page.getByRole("button", { name: "Create and boot", exact: true }).click();
@@ -40,7 +40,7 @@ persistentTest("Kandelo Library creates a local computer with the chosen image a
   expect(image).not.toContain("#");
   expect(image).not.toContain("%23");
   expect(url.searchParams.get("demo")).toBeNull();
-  await waitForMachineBootInput(page);
+  await waitForComputerBootInput(page);
   await expect(
     page.getByRole("button", {
       name: /^Current computer: Node\.js · Temporary, Running$/,
@@ -49,7 +49,7 @@ persistentTest("Kandelo Library creates a local computer with the chosen image a
 });
 
 test("Kandelo URL helper preserves a selected VFS image URL", async ({ page }) => {
-  await gotoMachine(page, "shell");
+  await gotoComputer(page, "shell");
 
   const result = await page.evaluate(async (abiVersion) => {
     const {
@@ -130,7 +130,7 @@ test("Kandelo URL helper preserves a selected VFS image URL", async ({ page }) =
     // to carry.
     queryWithFragmentPresent: { vfsImageUrl: "https://cdn.example.invalid/site.kandelo-disk#doom", profileId: "shell" },
     // With no `&profile=`, the image URL's `#doom` fragment is NOT read as a
-    // profile id: this is the one boot machine loses if it only carries a
+    // profile id: this is the one boot computer loses if it only carries a
     // fragment, by design.
     fragmentAloneIsNotAProfile: { vfsImageUrl: "https://cdn.example.invalid/site.kandelo-disk#doom", profileId: null },
   });
@@ -139,7 +139,7 @@ test("Kandelo URL helper preserves a selected VFS image URL", async ({ page }) =
 });
 
 test("Kandelo identifies a built-in VFS image only by its exact source", async ({ page }) => {
-  await gotoMachine(page, "shell");
+  await gotoComputer(page, "shell");
 
   const result = await page.evaluate(async () => {
     const { matchTrustedVfsSourceId } = await import("/pages/kandelo/url-state.ts");
@@ -222,7 +222,7 @@ test("Kandelo identifies a built-in VFS image only by its exact source", async (
 });
 
 test("Kandelo service worker app probe does not capture the shell page client", async ({ page }) => {
-  await gotoMachine(page, "shell");
+  await gotoComputer(page, "shell");
 
   await installDummyAppBridge(page);
   await page.evaluate(async () => {

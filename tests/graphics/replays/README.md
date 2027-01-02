@@ -1,7 +1,7 @@
 # kgpu regression replays
 
 Recorded kgpu command streams that guard the shipped GL programs on kgpu
-display machines (Rust GPU slice 7, ruling J8). Each replay runs, with no
+display computers (Rust GPU slice 7, ruling J8). Each replay runs, with no
 kernel and no guest, through a fresh executor in a real GPU worker, and the
 presenter's last frame is compared with an image a person reviewed for that
 browser engine. A replay takes seconds where its program's spec takes
@@ -14,7 +14,7 @@ is defined once, in `crates/gpu-executor/src/replay.rs`:
 
 - a header naming `KGPU_STREAM_VERSION`, `KGPU_PROTOCOL_VERSION`, the GPU
   worker shell interface (`GE_INTERFACE_VERSION`), the SHA-256 of the
-  program the machine ran, and the named present (the frame the replay ends
+  program the computer ran, and the named present (the frame the replay ends
   on);
 - the executor's input in the order it consumed it, from the GPU worker's
   start to that present: every record it handled, with its command stream
@@ -69,7 +69,7 @@ scripts/dev-shell.sh scripts/record-kgpu-replays.sh [name...]
 
 The script runs each program's own spec with capture on
 (`KANDELO_KGPU_CAPTURE_DIR`; the specs call `armReplayCapture` before the
-machine boots and `markReplayCapture` at the screen the replay ends on),
+computer boots and `markReplayCapture` at the screen the replay ends on),
 packs each capture (`kgpu-replay pack`), compresses it and rewrites the
 manifest. A capture over 4 MiB compressed is not kept; the script says so.
 Freeciv's early-game map is captured on Chromium, because every Freeciv case

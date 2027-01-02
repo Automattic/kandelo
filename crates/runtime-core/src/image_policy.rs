@@ -262,7 +262,7 @@ pub fn check_wasm_artifacts<S: BlockSource>(
 /// care what else the section contains. A malformed section simply declares no
 /// ABI, and "declares no ABI" is already a state the caller must handle,
 /// because images predating the field exist. Refusing to load an image because
-/// its metadata had a stray comma would fail the machine for something no part
+/// its metadata had a stray comma would fail the computer for something no part
 /// of the system reads.
 ///
 /// # Why it tracks depth, which a substring search would not

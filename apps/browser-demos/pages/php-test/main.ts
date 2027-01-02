@@ -4,7 +4,7 @@
  * The Node/Playwright driver parses .phpt files and asks this page to run
  * transient PHP scripts inside a VFS image containing php-src test assets.
  */
-import { BrowserComputer, type BrowserMachine, internals } from "@host/owner/browser/computer";
+import { BrowserComputer, type BrowserComputerInternals, internals } from "@host/owner/browser/computer";
 import { resolveBrowserCorsProxyConfig } from "../../lib/browser-cors-proxy";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 import { restoreVerifiedImageForBuild } from "../../lib/kernel-owned-boot";
@@ -233,7 +233,7 @@ async function init() {
       };
     }
     let runtime: BrowserComputer | null = null;
-    let previousScript: Awaited<ReturnType<BrowserMachine["readFileSnapshotFromVfs"]>> = null;
+    let previousScript: Awaited<ReturnType<BrowserComputerInternals["readFileSnapshotFromVfs"]>> = null;
     let scriptStaged = false;
     let timeoutId: number | undefined;
     let result: RunPhpScriptResult | null = null;

@@ -1,4 +1,4 @@
-//! Kandelo exchange: moving files into and out of a running machine.
+//! Kandelo exchange: moving files into and out of a running computer.
 //!
 //! See `docs/superpowers/specs/2026-10-21-kandelo-exchange-design.md`.
 
@@ -13,7 +13,7 @@ pub mod streams;
 pub mod wire;
 pub mod xattr;
 
-/// Where the exchange filesystem is mounted, on a machine that has it.
+/// Where the exchange filesystem is mounted, on a computer that has it.
 pub const MOUNT_PATH: &[u8] = b"/run/kandelo/exchange";
 
 /// `statfs` `f_type`: ASCII "KXCH". Linux uses ASCII magics the same way
@@ -38,7 +38,7 @@ use device::{ExchangeDevice, Released};
 
 /// Whether the exchange filesystem is mounted. Loading an image mounts it
 /// only when the image has the agent ([`activation::AGENT_PATH`]), the way an
-/// image's fstab names its mounts: a machine without the agent takes no files
+/// image's fstab names its mounts: a computer without the agent takes no files
 /// in and publishes none out. A kernel with no image keeps it mounted.
 #[cfg(not(test))]
 static MOUNTED: AtomicBool = AtomicBool::new(true);
@@ -65,7 +65,7 @@ pub fn is_mounted() -> bool {
 }
 
 /// Whether the kernel has something to do: decide about the agent, let the
-/// other end of a stream go on, or tell the owner of the machine.
+/// other end of a stream go on, or tell the owner of the computer.
 static DUE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// It is done when the kernel next settles, for which this asks if the call is
