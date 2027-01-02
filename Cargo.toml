@@ -40,7 +40,7 @@ members = [
 # xtask is a host-side tool — it uses the normal std toolchain.
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "GPL-2.0-or-later"
 repository = "https://github.com/brandonpayton/kandelo"

@@ -132,7 +132,7 @@ Exit status is that of PROGRAM, or 125 if kandelo-memgroup itself fails,
 ";
 
 /// The first line of `kandelo-memgroup --version`: the command, its package
-/// and that package's version.
+/// and Kandelo's version.
 pub const VERSION: &str = concat!("kandelo-memgroup (Kandelo kandelo-memgroup) ", env!("CARGO_PKG_VERSION"));
 
 /// Parse a size: a number of bytes, or a number with a `K`, `M` or `G`
@@ -467,7 +467,8 @@ mod tests {
         assert!(usage.lines().skip(1).all(|line| line.starts_with("  or:  kandelo-memgroup ")));
         assert_eq!(paragraphs.next(), Some("Start a program in a memory group."));
         assert!(USAGE.lines().all(|line| line.len() <= 80), "a help line is wider than a terminal");
-        assert_eq!(VERSION, "kandelo-memgroup (Kandelo kandelo-memgroup) 0.1.0");
+        let version = VERSION.strip_prefix("kandelo-memgroup (Kandelo kandelo-memgroup) ").unwrap();
+        assert!(version.split('.').all(|number| number.parse::<u32>().is_ok()), "{version}");
     }
 
     #[test]

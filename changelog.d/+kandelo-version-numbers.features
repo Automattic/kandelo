@@ -1,0 +1,1 @@
+**Kandelo's version is now 0.1.1.** Until Kandelo is ready for 1.0, each new version raises the last number, whatever it contains. The middle number changes only when the maintainer decides to. [Versions](https://github.com/Automattic/kandelo/blob/develop/docs/development-workflow.md#versions) has the steps for creating one.

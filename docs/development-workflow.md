@@ -146,9 +146,9 @@ Kandelo's own programs and SDK, for example. They clone the version's tag, or
 download the archive GitHub makes for it if they need no submodule, since the
 archive leaves submodules out.
 
-- Raise `x` for a version with new features or incompatible changes, and set
-  `y` to 0. Before 1.0, any `x` may change interfaces.
-- Raise `y` for a version that only fixes the one before it.
+- Raise `y` for each new version, whatever it contains. Before 1.0, any version
+  may add features and change interfaces.
+- Raise `x`, and set `y` to 0, only when the maintainer decides to.
 
 The version is separate from the [ABI version](abi-versioning.md), which says
 which programs a kernel can run, and from the
@@ -159,13 +159,12 @@ changes for people. It doesn't promise that every check passed; promotion to
 A maintainer creates a version:
 
 1. In a pull request, set the number in the workspace's `Cargo.toml`,
-   `host/package.json` and `sdk/package.json`, and update their lock files. The
-   first version, 0.1.0, is already there.
+   `host/package.json` and `sdk/package.json`, and update their lock files.
 2. Once it has merged, tag that commit. Tag a commit on `main` once daily
    promotion runs, and on `develop` until then.
 
 ```bash
-version=0.1.0
+version=0.1.1
 commit='<full SHA of the merged commit>'
 git fetch origin
 git merge-base --is-ancestor "$commit" origin/develop
