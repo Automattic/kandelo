@@ -277,6 +277,7 @@ describe("BrowserInputSource — paste gesture", () => {
     failures = [];
     noPastes = 0;
     src = new BrowserInputSource(target, {
+      mac: false,
       paste: {
         offer: (text) => {
           offers.push(text);
@@ -415,7 +416,12 @@ describe("BrowserInputSource — copy gesture", () => {
     gestures = 0;
     reportedAtGesture = [];
     offers = [];
+    start(false);
+  });
+
+  function start(mac?: boolean): void {
     src = new BrowserInputSource(target, {
+      mac,
       paste: {
         offer: (text) => {
           offers.push(text);
@@ -431,7 +437,7 @@ describe("BrowserInputSource — copy gesture", () => {
       },
     });
     src.start((record) => reported.push(words(record)));
-  });
+  }
 
   afterEach(() => {
     src.stop();
@@ -462,6 +468,44 @@ describe("BrowserInputSource — copy gesture", () => {
     key("keydown", { code: "KeyC", key: "c", ctrlKey: true, repeat: true });
     key("keydown", { code: "Insert", key: "Insert", shiftKey: true });
     expect(gestures).toBe(0);
+  });
+
+  it("names the chords with which a Mac copies, cuts and pastes, and no others", () => {
+    const chords: Array<[code: string, key: string, mods: Record<string, boolean>, named: boolean]> = [
+      ["KeyC", "c", { metaKey: true }, true],
+      ["KeyX", "x", { metaKey: true }, true],
+      // Caps Lock is on.
+      ["KeyC", "C", { metaKey: true }, true],
+      ["KeyC", "C", { metaKey: true, shiftKey: true }, false],
+      ["KeyC", "c", { metaKey: true, altKey: true }, false],
+      ["KeyC", "c", { ctrlKey: true }, false],
+      ["KeyA", "a", { metaKey: true }, false],
+      ["KeyV", "v", { metaKey: true }, true],
+    ];
+    const named = () => {
+      reported = [];
+      for (const [code, k, mods] of chords) key("keydown", { code, key: k, ...mods });
+      return reported.map((record) => record.endsWith(" clipboardChord"));
+    };
+    src.stop();
+    start(true);
+    expect(named()).toEqual(chords.map(([, , , expected]) => expected));
+    // On Linux and Windows Super with a letter is the desktop's own.
+    src.stop();
+    start(false);
+    expect(named()).not.toContain(true);
+    // Without being told, it asks the browser.
+    for (const [platform, mac] of [["MacIntel", true], ["Win32", false], ["Linux x86_64", false]] as const) {
+      vi.stubGlobal("navigator", { platform });
+      src.stop();
+      start();
+      expect(named().includes(true)).toBe(mac);
+    }
+    // Without a shared clipboard there is nothing to name.
+    src.stop();
+    src = new BrowserInputSource(target, { mac: true });
+    src.start((record) => reported.push(words(record)));
+    expect(named()).not.toContain(true);
   });
 
   it("does not re-offer text the guest just copied out", async () => {

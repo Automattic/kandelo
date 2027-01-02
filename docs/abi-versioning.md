@@ -6119,6 +6119,15 @@ start.
 
 Programs keep ABI 57. Rebuild the kernel and host together.
 
+### Host adapter 222
+
+A host's record of a key can say that the chord copies, cuts or pastes at that
+host (`KEY_CLIPBOARD_CHORD`), as Cmd+C does on a Mac. While an agent holds
+`/dev/kandelo/clipboard`, the kernel then gives programs the chord that they
+know: Ctrl+Insert, Shift+Delete or Shift+Insert.
+
+Programs keep ABI 57. Rebuild the kernel and host together.
+
 ### Program ABI 57
 
 Forms that no build produces any more are gone, so programs and hosts have one

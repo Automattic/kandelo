@@ -66,6 +66,20 @@ function isCopyChordCandidate(e: KeyboardEvent): boolean {
 }
 
 /**
+ * Cmd+C, Cmd+X and Cmd+V on a Mac. Programs in the computer know other keys
+ * for these, and the kernel gives them those. Elsewhere Super with a letter is
+ * the desktop's own.
+ */
+function isMacClipboardChord(e: KeyboardEvent): boolean {
+  return e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && ["c", "x", "v"].includes(e.key.toLowerCase());
+}
+
+/** Whether the page runs on a Mac, or on an iPad or iPhone with a keyboard. */
+function isApple(): boolean {
+  return /^(Mac|iPad|iPhone)/.test(globalThis.navigator?.platform ?? "");
+}
+
+/**
  * How long a paste-chord candidate waits for the browser's `paste` event.
  *
  * WHY not "until the next task": a real macOS key equivalent (Cmd+V) reaches
@@ -123,8 +137,9 @@ export class BrowserInputSource implements InputSource {
   private pendingPaste: PendingPaste | null = null;
   // Text the guest accepted from the last paste. Re-pasting the same host
   // text is not offered again, so an in-desktop copy made since survives.
-  // (Known gap until copy-out exists: copy X on the host, Y in the guest,
-  // X on the host again, and the guest pastes Y.)
+  // (A copy in the guest that never reached the host clipboard stays a gap:
+  // copy X on the host, Y in the guest, X on the host again, and the guest
+  // pastes Y.)
   private lastOfferedText: string | null = null;
 
   /**
@@ -145,6 +160,8 @@ export class BrowserInputSource implements InputSource {
    *   keys.
    * @param opts.copy  Copy-out: on a copy chord over the desktop, the
    *   guest's next selection is written to the host clipboard.
+   * @param opts.mac  Whether the host is a Mac, which copies and pastes with
+   *   Cmd. Defaults to what the browser says.
    * @param opts.shouldCapture  Consulted at the top of every handler. When
    *   it returns `false` new presses stay with the browser. Releases of
    *   guest-owned keys/buttons still reach the guest without `preventDefault`,
@@ -162,6 +179,7 @@ export class BrowserInputSource implements InputSource {
       shouldCapture?: (e: Event) => boolean;
       paste?: BrowserPasteHandler;
       copy?: BrowserCopyHandler;
+      mac?: boolean;
     } = {},
   ) {}
 
@@ -249,6 +267,9 @@ export class BrowserInputSource implements InputSource {
       );
     }
     let flags: number = KEY.down;
+    if ((this.opts.paste || this.opts.copy) && (this.opts.mac ?? isApple()) && isMacClipboardChord(e)) {
+      flags |= KEY.clipboardChord;
+    }
     if (this.opts.paste && !this.pendingPaste && isPasteChordCandidate(e)) {
       // Leave the keydown to the browser so its paste binding can fire
       // `paste`; the kernel holds the chord until we know what it was.

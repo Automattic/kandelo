@@ -4966,6 +4966,7 @@ fn host_input_wire() -> Value {
             "capsLockOff": wire::KEY_CAPS_LOCK_OFF,
             "outside": wire::KEY_OUTSIDE,
             "pasteChord": wire::KEY_PASTE_CHORD,
+            "clipboardChord": wire::KEY_CLIPBOARD_CHORD,
         },
         "pasteDone": wire::PASTE_DONE,
         "pointerFlags": {

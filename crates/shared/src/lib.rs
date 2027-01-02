@@ -1160,6 +1160,10 @@ pub mod host_input_wire {
     /// The host may paste because of this key: hold keys back until
     /// `KIND_PASTE_END`.
     pub const KEY_PASTE_CHORD: u32 = 1 << 9;
+    /// This key and the modifiers held are how a person copies, cuts or pastes
+    /// (the letter says which) at this host, and programs know other keys for
+    /// it: Cmd+C on a Mac.
+    pub const KEY_CLIPBOARD_CHORD: u32 = 1 << 10;
 
     /// `KIND_PASTE_END`: the guest has the text, or there was none.
     pub const PASTE_DONE: u32 = 1 << 0;
@@ -3965,7 +3969,9 @@ pub mod abi {
     ///     first, without its status.
     /// 221: a program has the number of its launch until it ends. It is the
     ///     first argument of `kernel_program_take_memory`.
-    pub const HOST_ADAPTER_VERSION: u32 = 221;
+    /// 222: a host says that a key copies, cuts or pastes there
+    ///     (`KEY_CLIPBOARD_CHORD`).
+    pub const HOST_ADAPTER_VERSION: u32 = 222;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;

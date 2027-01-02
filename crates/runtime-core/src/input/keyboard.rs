@@ -3,8 +3,8 @@
 //! A host reports each event as it happened (`shared::host_input_wire`): the
 //! key's position and value as the W3C "UI Events" names them, the modifier
 //! flags, press or release. This module turns that into the key codes a
-//! keyboard sends, keeps what is held down, and holds keys back while the
-//! host pastes. `report` then hands each key to `/dev/input/event0` and to
+//! keyboard sends, keeps what is held down, holds keys back while the host
+//! pastes, and gives programs the copy and paste keys that they know. `report` then hands each key to `/dev/input/event0` and to
 //! the console ([`super::console`]).
 
 extern crate alloc;
@@ -114,6 +114,8 @@ struct Modifier {
     right: (&'static str, u16),
 }
 
+const CTRL: usize = 0;
+const SHIFT: usize = 1;
 const META: usize = 3;
 const MODIFIERS: [Modifier; 4] = [
     Modifier {
@@ -154,6 +156,20 @@ fn modifier_of(code: &str, value: &str) -> Option<(usize, u16)> {
     Some((index, if code == right.0 { right.1 } else { left.1 }))
 }
 
+/// The modifier and the key that programs know for copy, cut and paste.
+///
+/// WHY not Ctrl with the letter: in a terminal Ctrl+C interrupts the program.
+/// GTK, Qt and foot (as our desktops configure it) know these three, so nobody
+/// has to know which program has the keyboard.
+fn clipboard_keys(letter: u16) -> Option<(usize, u16)> {
+    match letter {
+        KEY_C => Some((CTRL, KEY_INSERT)),
+        KEY_X => Some((SHIFT, KEY_DELETE)),
+        KEY_V => Some((SHIFT, KEY_INSERT)),
+        _ => None,
+    }
+}
+
 /// What the keyboard sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Signal {
@@ -176,7 +192,9 @@ struct HeldKey {
     /// The position, which stays the same from press to release even if the
     /// layout or a modifier changes the value.
     code: String,
-    key: u16,
+    /// `None` if the guest got another chord for it, which is over already: the
+    /// guest hears nothing more of this key until it is pressed again.
+    key: Option<u16>,
     /// Pressed while Meta was down.
     ///
     /// macOS sends no release for a key let go while Cmd is held. After Cmd+V
@@ -190,7 +208,7 @@ struct HeldKey {
 /// Keys held back while the host pastes, so that "paste, Enter" cannot run a
 /// line before its text arrives.
 struct Paste {
-    /// The key of the chord that pastes (V).
+    /// The key of the chord that pastes: V, or what the guest gets for it.
     chord: u16,
     held_back: Vec<Signal>,
 }
@@ -234,12 +252,30 @@ impl Keyboard {
         if !owned && held.is_none() {
             return out;
         }
-        let Some(key) = held.map(|index| self.keys[index].key).or_else(|| key_of(code, value))
+        let pressed = down && !repeat;
+        if let Some(index) = held && self.keys[index].key.is_none() {
+            if !repeat {
+                self.keys.remove(index);
+            }
+            if !pressed {
+                if owned {
+                    self.sync_modifiers(flags, &mut out);
+                }
+                if !out.is_empty() {
+                    out.push(Signal::Report);
+                }
+                return self.deliver(out);
+            }
+        }
+        let held = self.keys.iter().position(|held| held.code == code);
+        let Some(key) = held.and_then(|index| self.keys[index].key).or_else(|| key_of(code, value))
         else {
             return out;
         };
+        let clipboard = if pressed && flags & wire::KEY_CLIPBOARD_CHORD != 0 { clipboard_keys(key) } else { None };
         if down && flags & wire::KEY_PASTE_CHORD != 0 && self.paste.is_none() {
-            self.paste = Some(Paste { chord: key, held_back: Vec::new() });
+            let chord = clipboard.map_or(key, |(_, key)| key);
+            self.paste = Some(Paste { chord, held_back: Vec::new() });
         }
         if !down && let Some(index) = held {
             self.keys.remove(index);
@@ -249,7 +285,13 @@ impl Keyboard {
         }
         // The release of Meta took the keys pressed under it out of the list.
         let held = self.keys.iter().position(|held| held.code == code);
-        if down {
+        if let Some((modifier, key)) = clipboard {
+            if let Some(index) = held {
+                out.extend(self.keys.remove(index).key.map(release));
+            }
+            self.press_without_meta(MODIFIERS[modifier].left.1, key, &mut out);
+            self.keys.push(HeldKey { code: code.into(), key: None, under_meta: false });
+        } else if down {
             let mut characters = value.chars();
             let text = characters.next().filter(|_| characters.next().is_none());
             let value = if repeat && held.is_some() { 2 } else { 1 };
@@ -257,7 +299,7 @@ impl Keyboard {
             let under_meta = self.modifiers[META].is_some();
             match held {
                 Some(index) => self.keys[index].under_meta |= under_meta,
-                None => self.keys.push(HeldKey { code: code.into(), key, under_meta }),
+                None => self.keys.push(HeldKey { code: code.into(), key: Some(key), under_meta }),
             }
         } else {
             out.push(release(key));
@@ -285,11 +327,23 @@ impl Keyboard {
         }
     }
 
+    /// Press and release `key` with `modifier` and nothing else. Meta is up in
+    /// the meantime. The modifier goes down before Meta goes up, so that no
+    /// desktop takes this for a press of Meta alone.
+    fn press_without_meta(&mut self, modifier: u16, key: u16, out: &mut Vec<Signal>) {
+        let meta = self.modifiers[META];
+        out.push(press(modifier));
+        out.extend(meta.map(release));
+        out.extend([Signal::Report, press(key), Signal::Report, release(key), Signal::Report]);
+        out.extend(meta.map(press));
+        out.push(release(modifier));
+    }
+
     fn release_modifier(&mut self, index: usize, key: u16, out: &mut Vec<Signal>) {
         if index == META {
             self.keys.retain(|held| {
                 if held.under_meta {
-                    out.push(release(held.key));
+                    out.extend(held.key.map(release));
                 }
                 !held.under_meta
             });
@@ -335,7 +389,7 @@ impl Keyboard {
                 signal => kept.push(signal),
             }
         }
-        self.keys.retain(|held| !dropped.contains(&held.key));
+        self.keys.retain(|held| held.key.is_none_or(|key| !dropped.contains(&key)));
         kept
     }
 
@@ -361,8 +415,10 @@ static KEYBOARD: GlobalKeyboard = GlobalKeyboard(UnsafeCell::new(None));
 pub(super) fn report(table: &mut ProcessTable, record: &wire::Record, tv_sec: i64, tv_usec: i32) -> bool {
     // SAFETY: see `GlobalKeyboard`.
     let keyboard = unsafe { &mut *KEYBOARD.0.get() }.get_or_insert_default();
+    // Without an agent there is nothing to share, and the keys are the desktop's.
+    let unused = if crate::clipboard::has_agent() { 0 } else { wire::KEY_CLIPBOARD_CHORD };
     let signals = match record.kind {
-        wire::KIND_KEY => keyboard.key(record.flags, record.text, record.more_text),
+        wire::KIND_KEY => keyboard.key(record.flags & !unused, record.text, record.more_text),
         wire::KIND_MODIFIERS => keyboard.modifiers(record.flags),
         wire::KIND_PASTE_END => keyboard.end_paste(record.flags & wire::PASTE_DONE != 0),
         wire::KIND_KEYBOARD_LOST => keyboard.release_all(super::pressed_keys(0)),
@@ -391,6 +447,7 @@ mod tests {
     const CTRL: u32 = wire::KEY_CTRL;
     const META: u32 = wire::KEY_META;
     const CHORD: u32 = wire::KEY_PASTE_CHORD;
+    const SHARED: u32 = wire::KEY_CLIPBOARD_CHORD;
 
     /// The `(key, value)` pairs of `signals`, which must be whole reports.
     fn keys(signals: Vec<Signal>) -> Vec<(u16, i32)> {
@@ -586,6 +643,102 @@ mod tests {
         );
         // The guest never saw V go down.
         assert_eq!(keyboard.key(UP | wire::KEY_OUTSIDE, "KeyV", "v"), []);
+    }
+
+    /// What the guest gets for a chord with Meta: `modifier` and `key` alone.
+    fn alone(modifier: u16, key: u16) -> Vec<(u16, i32)> {
+        [(modifier, 1), (KEY_LEFTMETA, 0), (key, 1), (key, 0), (KEY_LEFTMETA, 1), (modifier, 0)].into()
+    }
+
+    #[test]
+    fn the_hosts_clipboard_keys_become_those_that_programs_know() {
+        let mut keyboard = Keyboard::default();
+        keyboard.key(DOWN | META, "MetaLeft", "Meta");
+        // Meta stays down throughout, and the Mac tells of no release.
+        for (code, value, modifier, key) in [
+            ("KeyC", "c", KEY_LEFTCTRL, KEY_INSERT),
+            ("KeyC", "C", KEY_LEFTCTRL, KEY_INSERT),
+            ("KeyX", "x", KEY_LEFTSHIFT, KEY_DELETE),
+            ("KeyV", "v", KEY_LEFTSHIFT, KEY_INSERT),
+            ("KeyC", "c", KEY_LEFTCTRL, KEY_INSERT),
+        ] {
+            assert_eq!(keys(keyboard.key(DOWN | META | SHARED, code, value)), alone(modifier, key));
+        }
+        assert_eq!(keys(keyboard.key(UP, "MetaLeft", "Meta")), [(KEY_LEFTMETA, 0)]);
+    }
+
+    #[test]
+    fn programs_see_no_meta_with_the_clipboard_keys() {
+        let mut keyboard = Keyboard::default();
+        // Meta's press was lost, and the right one counts like the left one.
+        assert_eq!(
+            keyboard.key(DOWN | META | SHARED, "KeyC", "c"),
+            [
+                press(KEY_LEFTMETA),
+                press(KEY_LEFTCTRL), release(KEY_LEFTMETA), Signal::Report,
+                press(KEY_INSERT), Signal::Report,
+                release(KEY_INSERT), Signal::Report,
+                press(KEY_LEFTMETA), release(KEY_LEFTCTRL), Signal::Report,
+            ]
+        );
+        keyboard.key(UP, "MetaLeft", "Meta");
+        keyboard.key(DOWN | META, "MetaRight", "Meta");
+        assert!(keys(keyboard.key(DOWN | META | SHARED, "KeyC", "c")).contains(&(KEY_RIGHTMETA, 0)));
+        assert_eq!(keys(keyboard.key(UP, "MetaRight", "Meta")), [(KEY_RIGHTMETA, 0)]);
+    }
+
+    #[test]
+    fn a_translated_key_says_nothing_more_until_it_is_pressed_again() {
+        let mut keyboard = Keyboard::default();
+        let repeat = DOWN | wire::KEY_REPEAT;
+        keyboard.key(DOWN | META, "MetaLeft", "Meta");
+        keyboard.key(DOWN | META | SHARED, "KeyV", "v");
+        assert_eq!(keyboard.key(repeat | META | SHARED, "KeyV", "v"), []);
+        // Meta is let go first, and the letter goes on repeating.
+        assert_eq!(keys(keyboard.key(UP, "MetaLeft", "Meta")), [(KEY_LEFTMETA, 0)]);
+        assert_eq!(keyboard.key(repeat, "KeyV", "v"), []);
+        assert_eq!(keyboard.key(UP, "KeyV", "v"), []);
+        assert_eq!(keys(keyboard.key(DOWN, "KeyV", "v")), [(KEY_V, 1)]);
+        assert_eq!(keys(keyboard.key(UP, "KeyV", "v")), [(KEY_V, 0)]);
+        // The release was lost, as it is while Meta is down on a Mac.
+        keyboard.key(DOWN | META | SHARED, "KeyC", "c");
+        assert_eq!(keys(keyboard.key(DOWN, "KeyC", "c")), [(KEY_LEFTMETA, 0), (KEY_C, 1)]);
+        assert_eq!(keys(keyboard.key(UP, "KeyC", "c")), [(KEY_C, 0)]);
+    }
+
+    #[test]
+    fn a_chord_that_the_host_does_not_name_stays_as_it_is() {
+        let mut keyboard = Keyboard::default();
+        keyboard.key(DOWN | META, "MetaLeft", "Meta");
+        assert_eq!(keys(keyboard.key(DOWN | META, "KeyC", "c")), [(KEY_C, 1)]);
+        keyboard.key(UP | META, "KeyC", "c");
+        keyboard.key(DOWN | META | wire::KEY_SHIFT, "ShiftLeft", "Shift");
+        assert_eq!(keys(keyboard.key(DOWN | META | wire::KEY_SHIFT, "KeyC", "C")), [(KEY_C, 1)]);
+        // No other letter copies or pastes.
+        assert_eq!(keys(keyboard.key(DOWN | META | SHARED, "KeyA", "a")), [(KEY_LEFTSHIFT, 0), (KEY_A, 1)]);
+    }
+
+    #[test]
+    fn a_translated_paste_keeps_its_place() {
+        let mut keyboard = Keyboard::default();
+        keyboard.key(DOWN | META, "MetaLeft", "Meta");
+        assert_eq!(keyboard.key(DOWN | META | CHORD | SHARED, "KeyV", "v"), []);
+        assert_eq!(keyboard.key(UP, "MetaLeft", "Meta"), []);
+        assert_eq!(keyboard.key(DOWN, "Enter", "Enter"), []);
+        let mut expected = alone(KEY_LEFTSHIFT, KEY_INSERT);
+        expected.extend([(KEY_LEFTMETA, 0), (KEY_ENTER, 1)]);
+        assert_eq!(keys(keyboard.end_paste(true)), expected);
+        keyboard.key(UP, "Enter", "Enter");
+        // A paste that failed leaves only modifiers, which end as they are.
+        keyboard.key(DOWN | META, "MetaLeft", "Meta");
+        keyboard.key(DOWN | META | CHORD | SHARED, "KeyV", "v");
+        keyboard.key(DOWN | META, "Enter", "Enter");
+        assert_eq!(
+            keys(keyboard.end_paste(false)),
+            [(KEY_LEFTSHIFT, 1), (KEY_LEFTMETA, 0), (KEY_LEFTMETA, 1), (KEY_LEFTSHIFT, 0)]
+        );
+        assert_eq!(keyboard.key(UP | META, "KeyV", "v"), []);
+        assert_eq!(keys(keyboard.key(DOWN | META | SHARED, "KeyC", "c")), alone(KEY_LEFTCTRL, KEY_INSERT));
     }
 
     #[test]

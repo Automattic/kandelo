@@ -5709,6 +5709,17 @@ device and agent (below).
   `paste` in the same task, so automated tests cannot catch a window that
   is too short. Internals also logs each paste's length and outcome. On failure the chord and held keys are dropped (modifier
   transitions still go through) and the KMS pane shows the cause.
+- **A Mac's keys** (`runtime_core::input::keyboard`). Programs in the computer
+  do not know Cmd+C, which reaches the desktop as Super+C, and Ctrl+C would
+  interrupt a terminal. So on a Mac the page marks Cmd+C, Cmd+X and Cmd+V
+  (without Shift, Ctrl or Option) as the host's clipboard chords, and while an
+  agent holds the device the kernel delivers Ctrl+Insert, Shift+Delete and
+  Shift+Insert instead. GTK and Qt know these three, and foot by our
+  configuration, so nothing has to know which program has the focus. Super is
+  up while the other chord is pressed, and down again after it. The chord
+  keeps its place behind a paste that is on its way. A program that reads keys
+  itself gets Ctrl+Insert, not Cmd+C. On other hosts Super+C stays the
+  desktop's own.
 
 The text exists in kernel memory only between the offer and the agent's read;
 it is never a file, so it cannot reach a persisted mount or a shared snapshot.
