@@ -151,20 +151,21 @@ fn check_against_catalog(module: &[u8]) {
 
 #[test]
 fn matches_the_existing_catalog_on_frozen_programs_and_modern_type_models() {
-    let directory =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../abi/program-fixtures/v56");
-    let mut checked = 0;
-    for entry in std::fs::read_dir(directory).unwrap() {
-        let path = entry.unwrap().path();
-        if path
-            .extension()
-            .is_some_and(|extension| extension == "wasm")
-        {
-            check_against_catalog(&std::fs::read(path).unwrap());
-            checked += 1;
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../abi/program-fixtures");
+    for version in ["v56", "v57"] {
+        let mut checked = 0;
+        for entry in std::fs::read_dir(fixtures.join(version)).unwrap() {
+            let path = entry.unwrap().path();
+            if path
+                .extension()
+                .is_some_and(|extension| extension == "wasm")
+            {
+                check_against_catalog(&std::fs::read(path).unwrap());
+                checked += 1;
+            }
         }
+        assert_eq!(checked, 7, "{version}");
     }
-    assert_eq!(checked, 7);
     for source in [
         "(module)",
         "(module (memory 1))",
