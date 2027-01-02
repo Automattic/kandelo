@@ -2475,21 +2475,6 @@ fn resolve_namespace_path_walk(
                 return Err(Errno::ELOOP);
             }
             let procfs_entry = crate::procfs::match_procfs(&resolved, proc.pid);
-            // Kandelo currently models thread-self process files through the
-            // process-level procfs entries rather than a separate
-            // `/proc/<pid>/task/<tid>` tree. Resolve the link to that truthful
-            // implemented identity while readlink(2) continues to expose the
-            // Linux-compatible textual target.
-            if matches!(
-                procfs_entry,
-                Some(crate::procfs::ProcfsEntry::ThreadSelfLink)
-            ) {
-                resolved = alloc::format!("/proc/{}", proc.pid).into_bytes();
-                let (stat, process_cursor) = namespace_lstat_step(proc, host, &resolved, None, walk)?;
-                final_stat = stat;
-                cursor = process_cursor;
-                continue;
-            }
             // `/proc/<pid>/fd/N` is a Linux-style magic link whose OFD may not
             // have a traversable pathname at all (pipe, socket, memfd, ...).
             // Preserve final fd-link metadata for procfs handling instead of
@@ -6565,6 +6550,10 @@ pub fn sys_write(
                 }
             }
 
+            if file_type == FileType::Regular && crate::procfs::is_procfs_buf_handle(host_handle) {
+                return crate::procfs::write_comm(proc, ofd_idx, buf);
+            }
+
             // The host finds the end and writes there in one step, as it does
             // for its own programs. The size read afterwards is this file
             // description's position; it is past the end of these bytes only
@@ -7546,6 +7535,10 @@ pub fn sys_pwrite(
     let access_mode = status_flags & O_ACCMODE;
     if access_mode == O_RDONLY {
         return Err(Errno::EBADF);
+    }
+
+    if ofd.file_type == FileType::Regular && crate::procfs::is_procfs_buf_handle(ofd.host_handle) {
+        return crate::procfs::write_comm(proc, ofd_idx, buf);
     }
 
     if matches!(
@@ -54995,6 +54988,61 @@ impl HostIO for RelSymlinkMock {
         assert_eq!(stat.st_mode & S_IFMT, S_IFREG);
         let dir = sys_stat(&mut proc, &mut host, b"/proc/thread-self").unwrap();
         assert_eq!(dir.st_mode & S_IFMT, S_IFDIR);
+    }
+
+    #[test]
+    fn proc_lists_the_threads_of_a_process_and_lets_it_name_them() {
+        let mut proc = Process::new(42);
+        let mut host = MockHostIO::new();
+        proc.thread_name[..4].copy_from_slice(b"main");
+        proc.add_thread(crate::process::ThreadInfo::new(43, 0, 0, 0));
+        proc.task_name_mut(43).unwrap()[..6].copy_from_slice(b"worker");
+        proc.get_thread_mut(43).unwrap().signals.blocked = 0x200;
+        let text = |proc: &mut Process, host: &mut MockHostIO, path: &[u8]| -> Result<alloc::string::String, Errno> {
+            let fd = sys_open(proc, host, path, O_RDONLY, 0)?;
+            let mut buf = [0u8; 1024];
+            let length = sys_read(proc, host, fd, &mut buf)?;
+            sys_close(proc, host, fd)?;
+            Ok(alloc::string::String::from_utf8(buf[..length].to_vec()).unwrap())
+        };
+        let entries = crate::procfs::dir_entries(&proc, b"/proc/42/task", &[]).unwrap();
+        assert_eq!(entries.iter().map(|entry| &entry.0[..]).collect::<Vec<_>>(), [b"42", b"43"]);
+        assert_eq!(text(&mut proc, &mut host, b"/proc/self/task/43/comm").unwrap(), "worker\n");
+        assert_eq!(text(&mut proc, &mut host, b"/proc/self/task/42/comm").unwrap(), "main\n");
+        assert!(text(&mut proc, &mut host, b"/proc/self/task/43/stat").unwrap().starts_with("43 (worker) R "));
+        let status = text(&mut proc, &mut host, b"/proc/self/task/43/status").unwrap();
+        for line in ["Name:\tworker\n", "Tgid:\t42\n", "\nPid:\t43\n", "Threads:\t2\n", "SigBlk:\t0000000000000200\n"] {
+            assert!(status.contains(line), "{line:?} in {status}");
+        }
+        // The rest is the process's own.
+        for name in ["cmdline", "environ", "maps", "fd", "fdinfo", "fd/0", "cwd", "root", "mounts", "mountinfo", "net/tcp"] {
+            let path = alloc::format!("/proc/self/task/43/{name}");
+            let of_process = alloc::format!("/proc/self/{name}");
+            let stat = sys_lstat(&mut proc, &mut host, path.as_bytes()).unwrap();
+            assert_eq!(stat.st_ino, sys_lstat(&mut proc, &mut host, of_process.as_bytes()).unwrap().st_ino, "{name}");
+        }
+        for missing in [b"/proc/self/task/44".as_slice(), b"/proc/self/task/44/comm", b"/proc/self/task/44/fd",
+            b"/proc/self/task/43/task", b"/proc/self/task/43/nothing", b"/proc/43/task"] {
+            assert_eq!(sys_stat(&mut proc, &mut host, missing).err(), Some(Errno::ENOENT));
+        }
+
+        let fd = sys_open(&mut proc, &mut host, b"/proc/self/task/43/comm", O_RDWR | O_TRUNC, 0).unwrap();
+        assert_eq!(sys_write(&mut proc, &mut host, fd, b"a name that is too long"), Ok(23));
+        assert_eq!(sys_pwrite(&mut proc, &mut host, fd, b"again a long name", 0), Ok(17));
+        sys_close(&mut proc, &mut host, fd).unwrap();
+        assert_eq!(text(&mut proc, &mut host, b"/proc/self/task/43/comm").unwrap(), "again a long na\n");
+        assert_eq!(text(&mut proc, &mut host, b"/proc/self/comm").unwrap(), "main\n");
+        let fd = sys_open(&mut proc, &mut host, b"/proc/self/comm", O_WRONLY, 0).unwrap();
+        assert_eq!(sys_write(&mut proc, &mut host, fd, b"leader"), Ok(6));
+        assert_eq!(proc.task_name(42).unwrap()[..7], *b"leader\0");
+        sys_close(&mut proc, &mut host, fd).unwrap();
+        assert_eq!(sys_open(&mut proc, &mut host, b"/proc/self/task/43/stat", O_WRONLY, 0), Err(Errno::EACCES));
+
+        // A thread's own link leads to it.
+        let _thread_guard = THREAD_IDENTITY_LOCK.lock().unwrap();
+        set_test_current_tid(43);
+        assert_eq!(text(&mut proc, &mut host, b"/proc/thread-self/comm").unwrap(), "again a long na\n");
+        set_test_current_tid(0);
     }
 
     #[test]
