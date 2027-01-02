@@ -3532,6 +3532,10 @@ pub(crate) fn render_ts_module() -> String {
         shared::process_memory::THREAD_SLOT_DECL_EXPORT
     ));
     out.push_str(&format!(
+        "export const PROCESS_MEMORY_THREAD_START_EXPORT = {:?} as const;\n",
+        shared::process_memory::THREAD_START_EXPORT
+    ));
+    out.push_str(&format!(
         "export const PROCESS_MEMORY_LEGACY_MMAP_BASE = {} as const;\n",
         shared::process_memory::LEGACY_MMAP_BASE
     ));
@@ -6555,6 +6559,7 @@ fn process_memory_layout() -> Value {
         "thread_slot_export".into(),
         json!(pm::THREAD_SLOT_DECL_EXPORT),
     );
+    declarations.insert("thread_start_export".into(), json!(pm::THREAD_START_EXPORT));
     declarations.insert(
         "use_host_default".into(),
         json!(pm::THREAD_SLOTS_USE_HOST_DEFAULT),

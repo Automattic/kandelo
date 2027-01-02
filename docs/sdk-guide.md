@@ -1209,7 +1209,7 @@ package's build tree.
 -Wl,--export=__stack_check_suspend # Set across longjmp while the pointer moves
 -Wl,--export=__kandelo_stack_overflow
 -Wl,--export=__tls_base            # Required for TLS
--Wl,--export=__wasm_init_tls       # TLS initialization
+-Wl,--export=__kandelo_thread_start # Runs a thread
 -Wl,-mllvm,-wasm-enable-sjlj       # Three code generator options that the
 -Wl,-mllvm,-wasm-enable-eh         # SDK's compiles use, for code that the
 -Wl,-mllvm,-wasm-use-legacy-eh=false # linker generates from bitcode

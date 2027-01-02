@@ -6985,6 +6985,7 @@
     "process_wasm_declarations": {
       "none": 0,
       "thread_slot_export": "__wasm_posix_thread_slots",
+      "thread_start_export": "__kandelo_thread_start",
       "use_host_default": -1
     },
     "thread_slot": {

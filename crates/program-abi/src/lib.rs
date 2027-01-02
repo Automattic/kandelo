@@ -238,6 +238,11 @@ pub mod program_extensions;
 
 pub mod abi {
     pub const THREAD_SLOT_DECL_EXPORT: &str = "__wasm_posix_thread_slots";
+    /// `(function: P, argument: P, stack: P, tls: P, thread_pointer: P) -> i32`,
+    /// P being the program's pointer type. The host calls it in a new instance
+    /// of the program to run a thread
+    /// (`libc/musl-overlay/src/thread/wasm32posix/__kandelo_thread_start.S`).
+    pub const THREAD_START_EXPORT: &str = "__kandelo_thread_start";
     /// Name of the wasm custom section in which user programs embed their
     /// ABI version (single little-endian u32). The kernel host rejects
     /// binaries whose value does not match [`crate::ABI_VERSION`].

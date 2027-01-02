@@ -3309,6 +3309,7 @@ pub mod process_memory {
     /// Export name of the process-wasm constant-return function that declares
     /// the requested concurrent pthread limit.
     pub const THREAD_SLOT_DECL_EXPORT: &str = wasm_posix_program_abi::abi::THREAD_SLOT_DECL_EXPORT;
+    pub const THREAD_START_EXPORT: &str = wasm_posix_program_abi::abi::THREAD_START_EXPORT;
 
     /// Legacy kernel MemoryManager::MMAP_BASE. Compact hosts override this
     /// per process but still expose the legacy boundary for compatibility.

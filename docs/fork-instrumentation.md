@@ -1830,9 +1830,9 @@ returns the fork result, in the child, in the parent and after a failed
 fork alike (`host/src/program/fork-on-demand-resume.ts`). Memory64 programs resume the
 same way: the accessors, node links and cursors are 64-bit, and generated
 code addresses memory with the program's pointer type. A pthread that forks
-resumes the same way in its own Worker, with its start function as the
-outermost frame, and so does the child, whose only thread it is: when the
-start function returns, the child exits with status 0. A
+resumes the same way in its own Worker, with the program's
+`__kandelo_thread_start` as the outermost frame, and so does the child, whose
+only thread it is: when that function returns, the child exits with status 0. A
 vfork child resumes from the parked parent's frames without consuming
 them, and the parent resumes from the same frames after the child's exec
 or _exit.

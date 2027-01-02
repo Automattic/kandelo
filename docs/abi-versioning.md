@@ -6154,6 +6154,12 @@ way to do each of these:
 - **A thread's variables:** each pthread has a block of its own for them. Before,
   they shared a page with control data if they fitted there. A thread's slot has
   three pages now: fork scratch, syscall channel, channel spill.
+- **How a thread starts:** a host makes a new instance of the program and calls
+  one export, `__kandelo_thread_start(function, argument, stack, tls,
+  thread_pointer)`. libc sets the stack pointer, the thread-local variables and
+  the thread pointer. Before, each host did that through the exports
+  `__stack_pointer`, `__wasm_init_tls` and `__wasm_thread_init`, and looked up
+  the function in the program's table.
 - **A thread's blocks for libraries:** a program that loads libraries exports
   `__kandelo_thread_blocks` and `__kandelo_release_thread_blocks`. The blocks are
   in a list in the thread's memory, and libc unmaps them when the thread

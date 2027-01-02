@@ -693,7 +693,6 @@ pub fn link_flags(
             "-Wl,--global-base=1114112",
             "-Wl,--export-table",
             "-Wl,--growable-table",
-            "-Wl,--export=__wasm_init_tls",
             "-Wl,--export=__tls_base",
             "-Wl,--export=__tls_size",
             "-Wl,--export=__tls_align",
@@ -706,7 +705,7 @@ pub fn link_flags(
             "-Wl,--export=__stack_base",
             "-Wl,--export=__stack_check_suspend",
             "-Wl,--export=__kandelo_stack_overflow",
-            "-Wl,--export=__wasm_thread_init",
+            "-Wl,--export=__kandelo_thread_start",
             // A program that can load modules reaches the symbols -rdynamic
             // selects through its dynamic symbol index (table slots and
             // addresses), so wasm-ld does not also export them. Every guest

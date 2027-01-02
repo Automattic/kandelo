@@ -36,7 +36,7 @@ EXCLUDED = ("sdk/", "crates/kandelo-cc/", ".cargo/", "docs/", "changelog.d/", "c
 COMMENT = re.compile(r"^\s*(?:#|//|/\*|\*\s|<!--|;)")
 FLAGS = re.compile(
     r"--(?:allow-undefined|table-base|global-base|export-table|growable-table)(?![\w-])"
-    r"|--export[=,\s]+(?:__heap_base|__wasm_thread_init|__wasm_init_tls)(?!\w)"
+    r"|--export[=,\s]+(?:__heap_base|__kandelo_thread_start)(?!\w)"
 )
 ALLOWANCE = re.compile(r"kandelo-(?:host|link)-imports\.txt")
 CRT = re.compile(r"lib/crt1\.o(?![\w.])")
