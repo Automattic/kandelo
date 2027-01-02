@@ -81,12 +81,12 @@ impl Launch {
         Ok(Self {
             slot: word(0)?,
             address: field(1),
-            tls: word(3)?,
-            tid: word(5)?,
-            function: word(6)?,
-            argument: word(7)?,
-            stack: word(8)?,
-            thread_pointer: word(9)?,
+            tls: word(2)?,
+            tid: word(4)?,
+            function: word(5)?,
+            argument: word(6)?,
+            stack: word(7)?,
+            thread_pointer: word(8)?,
         })
     }
 

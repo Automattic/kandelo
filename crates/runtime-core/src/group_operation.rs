@@ -11,7 +11,8 @@ use calls::Look;
 pub(crate) use step::{Kind, Request};
 use step::{Effect, PAYLOAD_BYTES, Step};
 use crate::{
-    fork_start::{ForkLaunch, ThreadRoot},
+    fork_start::ForkLaunch,
+    thread_slots::Region,
     thread_create::{ThreadLaunch, ThreadStart},
     group_memory_change::Description,
     group_place::Gone,

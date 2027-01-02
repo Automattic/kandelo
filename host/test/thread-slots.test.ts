@@ -7,15 +7,13 @@ import { decodeThreadSlot } from "../src/kernel/thread-slots";
 
 describe("thread slots", () => {
   it("reads the kernel's record", () => {
-    const record = new BigUint64Array([7n, BigInt(128 * PAGE), BigInt(4 * PAGE), BigInt(128 * PAGE), 100n]);
+    const record = new BigUint64Array([7n, BigInt(128 * PAGE), BigInt(140 * PAGE), 100n]);
     expect(decodeThreadSlot(new Uint8Array(record.buffer))).toEqual({
       id: 7,
       address: 128 * PAGE,
-      byteLength: 4 * PAGE,
-      controlOffset: 128 * PAGE,
-      forkSaveOffset: 129 * PAGE,
-      channelOffset: 130 * PAGE,
-      tls: { offset: 128 * PAGE, byteLength: 100 },
+      forkSaveOffset: 128 * PAGE,
+      channelOffset: 129 * PAGE,
+      tls: { offset: 140 * PAGE, byteLength: 100 },
     });
     record[1] = 1n << 60n;
     expect(() => decodeThreadSlot(new Uint8Array(record.buffer))).toThrow("outside the supported address range");

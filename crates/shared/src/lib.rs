@@ -203,13 +203,13 @@ pub mod process_layout_contract {
 }
 
 /// How the kernel describes a thread's slot (`runtime_core::thread_slots`):
-/// five little-endian u64 values, id, address, length, TLS address and TLS
-/// length. A `clone` adds seven that say how the thread starts:
+/// four little-endian u64 values, id, address, and the address and length of the
+/// thread's TLS block. A `clone` adds seven that say how the thread starts:
 /// its id, the start routine and its argument, the stack, the thread pointer,
 /// the word cleared at its end and the caller's word that has its id.
 pub mod thread_slot_contract {
-    pub const RECORD_BYTES: u32 = 40;
-    pub const LAUNCH_RECORD_BYTES: u32 = 96;
+    pub const RECORD_BYTES: u32 = 32;
+    pub const LAUNCH_RECORD_BYTES: u32 = 88;
 
     /// What a `clone` leaves for a program in a memory group: the
     /// launch record, and what the thread's Worker needs to find its memory
@@ -218,11 +218,12 @@ pub mod thread_slot_contract {
 }
 
 /// What a host needs to start a `fork` child (`runtime_core::fork_start`):
-/// three little-endian u64 values. They are the address of the stack its parent
-/// saved; and for `vfork` the address of the slot that the child works in, or
-/// 0, and how many bytes of scratch space its parent asked for there.
+/// four little-endian u64 values. They are the address of the stack its parent
+/// saved; and for `vfork` the address of the slot that the child works in and
+/// that of its scratch page, or 0, and how many bytes of scratch space its
+/// parent asked for there.
 pub mod fork_launch_contract {
-    pub const RECORD_BYTES: u32 = 24;
+    pub const RECORD_BYTES: u32 = 32;
 }
 
 /// What `kernel_program_take_memory` says about the program of a process
@@ -3368,20 +3369,17 @@ pub mod process_memory {
     /// Main-thread syscall channel spill page, relative to `controlBasePage`.
     pub const MAIN_CHANNEL_SPILL_PAGE: u32 = 2;
 
-    /// TLS/control page, relative to a pthread slot start page.
-    pub const THREAD_SLOT_TLS_PAGE: u32 = 0;
-
     /// Fork-save/scratch page, relative to a pthread slot start page.
-    pub const THREAD_SLOT_FORK_SAVE_PAGE: u32 = 1;
+    pub const THREAD_SLOT_FORK_SAVE_PAGE: u32 = 0;
 
     /// Syscall channel primary page, relative to a pthread slot start page.
-    pub const THREAD_SLOT_CHANNEL_PRIMARY_PAGE: u32 = 2;
+    pub const THREAD_SLOT_CHANNEL_PRIMARY_PAGE: u32 = 1;
 
     /// Syscall channel spill page, relative to a pthread slot start page.
-    pub const THREAD_SLOT_CHANNEL_SPILL_PAGE: u32 = 3;
+    pub const THREAD_SLOT_CHANNEL_SPILL_PAGE: u32 = 2;
 
-    /// Pages reserved for one pthread control slot.
-    pub const PAGES_PER_THREAD_SLOT: u32 = 4;
+    /// Pages of one pthread slot. A thread's TLS block is a region of its own.
+    pub const PAGES_PER_THREAD_SLOT: u32 = 3;
 }
 
 /// ABI-surface constants captured by the structural ABI snapshot.

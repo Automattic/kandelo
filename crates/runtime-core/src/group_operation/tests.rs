@@ -63,6 +63,7 @@ fn fixture() -> Fixture<Host> {
         .prepare_process_memory_group(group, process.pid)
         .unwrap();
     let layout = Layout::artifact(&grouped(3), 2048).unwrap();
+    table.get_mut(process.pid).unwrap().thread_slots.configure(73, layout.1);
     let descriptor = table
         .memory_groups()
         .prepare_storage_image(
@@ -924,17 +925,18 @@ fn a_thread_starts_as_any_other_does() {
     let reply = finish(&mut f, reply);
     let tid = reply.value as u32;
     let (launch, descriptor) = reply.thread.unwrap();
-    let mut record = [0; 96];
+    let mut record = [0; 88];
     launch.encode(&mut record);
     let field = |at: usize| u64::from_le_bytes(record[at * 8..at * 8 + 8].try_into().unwrap());
     let thread = f.process.table.memory_group_task(f.parent.pid, tid).unwrap().unwrap().record();
     let proc = f.process.table.get(f.parent.pid).unwrap();
     let (address, length) = proc.memory.group_thread_control_interval(thread).unwrap();
-    assert_eq!(length as u32, PAGES_PER_THREAD_SLOT * PAGE);
-    // The slot: its id, where it is, and the page for the thread's TLS block.
-    assert_eq!([field(1), field(2), field(3), field(4)], [address as u64, length as u64, address as u64, PAGE.into()]);
+    assert_eq!(length as u32, (PAGES_PER_THREAD_SLOT + 1) * PAGE);
+    // The slot: its id, where it is, and the thread's TLS block behind it.
+    let block = address as u64 + u64::from(PAGES_PER_THREAD_SLOT * PAGE);
+    assert_eq!([field(1), field(2), field(3)], [address as u64, block, PAGE.into()]);
     let start = [tid, 37, 91, 0x17000, 0x13000, CHILD_WORD, PARENT_WORD];
-    assert_eq!(core::array::from_fn(|at| field(5 + at) as u32), start);
+    assert_eq!(core::array::from_fn(|at| field(4 + at) as u32), start);
     let state = proc.get_thread(tid).unwrap();
     assert_eq!(state.slot, Some(field(0) as u32));
     assert_eq!(clone_word(&mut f, PARENT_WORD, None), tid);
@@ -1056,7 +1058,7 @@ fn a_program_takes_along_what_its_threads_had() {
 }
 
 #[test]
-fn a_child_of_a_thread_goes_on_in_that_threads_slot() {
+fn a_child_of_a_thread_keeps_that_threads_memory() {
     let mut f = clone_fixture();
     let (thread, _) = make_thread(&mut f);
     let main = f.parent;
@@ -1065,11 +1067,11 @@ fn a_child_of_a_thread_goes_on_in_that_threads_slot() {
     f.parent = thread;
     let (reply, made, _) = fork_again(&mut f, Ok(()));
     assert_eq!(reply.errno, 0);
-    let root = made.unwrap().root.unwrap();
-    assert_eq!(root.address as u32 + 0x2_0000, channel);
+    let kept = made.unwrap().kept.unwrap();
+    assert_eq!(kept.address as u32 + 0x1_0000, channel);
     // Its own children go on there as well.
-    assert_eq!(f.process.table.get(made.unwrap().child).unwrap().thread_root, Some(root));
-    assert_eq!(f.process.table.get(main.pid).unwrap().thread_root, None);
+    assert_eq!(f.process.table.get(made.unwrap().child).unwrap().kept_variables, Some(kept));
+    assert_eq!(f.process.table.get(main.pid).unwrap().kept_variables, None);
 }
 
 /// The parent's words at the ends of its mailbox, and the child's.

@@ -3718,25 +3718,9 @@ incompatible-change rules.
 
 ## Required changes for the next program ABI
 
-### Independent pthread TLS
+Nothing is scheduled now.
 
-The first program ABI after **56** must give each pthread an independently
-reserved executable TLS block. This applies to any change that bumps the
-program ABI. The ABI check requires the replacement control slot to contain
-three pages in order: fork scratch, syscall channel primary, and syscall
-channel spill. The old TLS/control page and the temporary inline TLS path
-must be removed. Host-only `vfork` replay scratch needs its own reservation
-and lifetime accounting when it stops borrowing that page.
-
-Use the executable's `__tls_size` and `__tls_align` before starting a pthread.
-Carry the TLS range separately from the control reservation through worker
-startup, slot reuse and teardown, and fork replay. Preserve the calling
-thread's TLS address and live contents through fork, including a subsequent
-fork from the child. Cover small and multi-page TLS, over-alignment, thread
-isolation, slot reuse, and fork on Node and in the browser. Follow the normal
-supported-program baseline and ABI fixture workflow for that version bump.
-
-To schedule another verified change for a specific program ABI, record its
+To schedule a verified change for a specific program ABI, record its
 current epoch, required behavior, and acceptance tests here. Add a check to
 `check_scheduled_program_abi_changes` in `scripts/check-abi-version.sh` that
 fails above that epoch while the old contract remains. Keep the check when
@@ -6139,6 +6123,9 @@ way to do each of these:
 - **`/proc/kandelo/memgroups/machine`** is `/proc/kandelo/memgroups/computer`.
 - **References and imported globals of a fork:** the constants of their old
   descriptions are gone. Hosts have not read them since adapter 168.
+- **A thread's variables:** each pthread has a block of its own for them. Before,
+  they shared a page with control data if they fitted there. A thread's slot has
+  three pages now: fork scratch, syscall channel, channel spill.
 
 Every program, library and disk image must be built again. Kandelo refuses
 older programs before they run, and says so.

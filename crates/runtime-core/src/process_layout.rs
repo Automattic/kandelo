@@ -19,7 +19,7 @@ use wasm_posix_shared::process_memory::{
 };
 
 use crate::process::Process;
-use crate::thread_slots::ThreadSlots;
+use crate::thread_slots::TlsLayout;
 
 const PAGE: u64 = WASM_PAGE_SIZE as u64;
 
@@ -87,7 +87,7 @@ pub struct ProcessLayout {
     pub channel: u64,
     heap: u64,
     threads: u32,
-    tls: (u64, u64),
+    tls: TlsLayout,
 }
 
 impl ProcessLayout {
@@ -106,7 +106,7 @@ impl ProcessLayout {
             return Err(Errno::ENOMEM);
         }
         // Programs older than these exports keep to one page of TLS.
-        let tls = facts.tls.unwrap_or((PAGE, 1));
+        let (length, alignment) = facts.tls.unwrap_or((PAGE, 1));
         let layout = Self {
             pointer_width: facts.pointer_width,
             initial_pages: control.end_page as u32,
@@ -114,16 +114,9 @@ impl ProcessLayout {
             channel: control.channel_page * PAGE,
             heap: control.end_page * PAGE,
             threads: thread_limit(facts.thread_slots, limits.threads)?,
-            tls,
+            tls: TlsLayout::new(length, alignment).map_err(|_| Errno::ENOEXEC)?,
         };
-        layout.thread_slots().map_err(|_| Errno::ENOEXEC)?;
         Ok(layout)
-    }
-
-    fn thread_slots(&self) -> Result<ThreadSlots, Errno> {
-        let mut slots = ThreadSlots::default();
-        slots.configure(self.threads, self.tls.0, self.tls.1)?;
-        Ok(slots)
     }
 
     /// Give `proc`, which has just got a new and empty address space, this
@@ -133,8 +126,7 @@ impl ProcessLayout {
         proc.memory.set_brk_base(heap);
         proc.memory.set_address_space_end(self.maximum_pages as usize * PAGE as usize);
         proc.memory.set_mmap_base(heap);
-        // `for_facts` has made them once.
-        proc.thread_slots = self.thread_slots().unwrap_or_default();
+        proc.thread_slots.configure(self.threads, self.tls);
     }
 }
 
@@ -158,13 +150,13 @@ mod tests {
         // Page 31 is the first free one: fork page, two channel pages.
         assert_eq!((layout.channel, layout.heap), (32 * PAGE, 34 * PAGE));
         assert_eq!((layout.initial_pages, layout.maximum_pages), (34, 1000));
-        assert_eq!((layout.threads, layout.tls), (9, (100, 16)));
+        assert_eq!((layout.threads, layout.tls), (9, TlsLayout::new(100, 16).unwrap()));
 
         let early = ProcessLayout::for_facts(LaunchFacts { heap_base: Some(5), ..FACTS }, LIMITS).unwrap();
         assert_eq!(early.channel, 21 * PAGE);
         let none = LaunchFacts { heap_base: None, tls: None, ..FACTS };
         let old = ProcessLayout::for_facts(none, LIMITS).unwrap();
-        assert_eq!((old.channel, old.tls), (u64::from(FALLBACK_BRK_BASE) + PAGE, (PAGE, 1)));
+        assert_eq!((old.channel, old.tls), (u64::from(FALLBACK_BRK_BASE) + PAGE, TlsLayout::new(PAGE, 1).unwrap()));
         let small = LaunchFacts { minimum_pages: 0, heap_base: Some(0), ..FACTS };
         assert_eq!(
             ProcessLayout::for_facts(small, LIMITS).unwrap().initial_pages,
@@ -230,6 +222,6 @@ mod tests {
         assert_eq!(memory.max_addr, 1000 * PAGE as usize);
         assert_eq!(memory.reserved_until, 34 * PAGE as usize);
         let slot = proc.thread_slots.take(&mut proc.memory, crate::thread_slots::SlotUse::Thread, 9);
-        assert_eq!(slot.unwrap().tls_length, 100);
+        assert_eq!(slot.unwrap().block.used.length, 100);
     }
 }

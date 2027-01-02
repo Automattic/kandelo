@@ -13,17 +13,9 @@ use wasm_posix_shared::process_memory::{FORK_SAVE_BUFFER_SIZE, THREAD_SLOT_CHANN
 use crate::guest_ptr::read_guest_bytes_into_at_any_address;
 use crate::process::{HostIO, Process};
 use crate::process_table::ProcessTable;
-use crate::thread_slots::{SlotUse, ThreadSlot, take_ready};
+use crate::thread_slots::{Region, SlotUse, ThreadSlot, take_ready};
 
 const PAGE: u64 = 0x1_0000;
-
-/// The slot (`thread_slots`) of a thread that forked, which was not the main
-/// one. Its child keeps it until it execs, since it goes on in that memory.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ThreadRoot {
-    pub address: usize,
-    pub length: usize,
-}
 
 /// What a host needs to start the child.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,8 +23,9 @@ pub struct ForkLaunch {
     pub child: u32,
     /// The address of the caller's saved stack.
     pub continuation: u64,
-    /// The caller's slot, if it is not the main thread.
-    pub root: Option<ThreadRoot>,
+    /// The memory with the caller's thread-local variables, if it is not the
+    /// main thread. The child goes on with its copy of them.
+    pub kept: Option<Region>,
     /// Where a `vfork` child works in its parent's memory. The parent's image
     /// has it back when the child no longer uses that memory.
     pub slot: Option<ThreadSlot>,
@@ -51,14 +44,13 @@ pub fn start(
     if !proc.is_live_explicit_tid(caller) {
         return Err(Errno::ESRCH);
     }
-    let (root, channel) = match proc.get_thread(caller) {
+    let (kept, channel) = match proc.get_thread(caller) {
         Some(thread) => {
-            let (address, length) =
-                thread.slot.and_then(|slot| proc.thread_slots.place(slot)).ok_or(Errno::EINVAL)?;
-            let channel = address as u64 + u64::from(THREAD_SLOT_CHANNEL_PRIMARY_PAGE) * PAGE;
-            (Some(ThreadRoot { address, length }), channel)
+            let slot = thread.slot.and_then(|slot| proc.thread_slots.slot(slot)).ok_or(Errno::EINVAL)?;
+            let channel = slot.address as u64 + u64::from(THREAD_SLOT_CHANNEL_PRIMARY_PAGE) * PAGE;
+            (Some(slot.block.reserved), channel)
         }
-        None => (proc.thread_root, proc.main_channel_addr),
+        None => (proc.kept_variables, proc.main_channel_addr),
     };
     let continuation = saved_stack(proc, host, channel)?;
     let slot = match mode {
@@ -72,7 +64,7 @@ pub fn start(
         }
     };
     match table.fork_process_for_caller_with_mode(pid, caller, mode) {
-        Ok(child) => Ok(ForkLaunch { child, continuation, root, slot }),
+        Ok(child) => Ok(ForkLaunch { child, continuation, kept, slot }),
         Err(error) => {
             if let Some(slot) = slot {
                 returned(table, pid, slot, None);
@@ -87,13 +79,13 @@ pub fn reserve(table: &mut ProcessTable, launch: &ForkLaunch) -> Result<(), Errn
     let child = table.get_mut(launch.child).ok_or(Errno::ESRCH)?;
     // It goes on from its saved stack, not from a flag.
     child.fork_child = false;
-    child.thread_root = launch.root;
+    child.kept_variables = launch.kept;
     if child.memory_pid() != child.pid {
-        // Both are reserved in its parent's memory, which it works in.
+        // Everything is reserved in its parent's memory, which it works in.
         return Ok(());
     }
-    if let Some(root) = launch.root {
-        if child.memory.reserve_host_region_at(root.address, root.length) != root.address {
+    if let Some(Region { address, length }) = launch.kept {
+        if child.memory.reserve_host_region_at(address, length) != address {
             return Err(Errno::ENOMEM);
         }
     }
@@ -135,6 +127,7 @@ fn saved_stack(proc: &Process, host: &mut dyn HostIO, channel: u64) -> Result<u6
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::thread_slots::SLOT_LENGTH;
     use crate::process::test_host::GuestMemoryHost;
 
     const CHANNEL: u64 = 0x2_0000;
@@ -146,7 +139,7 @@ mod tests {
         let proc = table.get_mut(pid).unwrap();
         proc.pointer_width = 4;
         proc.main_channel_addr = CHANNEL;
-        proc.thread_slots.configure(4, 100, 16).unwrap();
+        proc.thread_slots.configure(4, crate::thread_slots::TlsLayout::new(100, 16).unwrap());
         let mut host = GuestMemoryHost::new(0, 0x5_0000);
         save(&mut host, CHANNEL, STACK);
         (table, host, pid)
@@ -161,7 +154,7 @@ mod tests {
         let (mut table, mut host, pid) = setup();
         let launch = start(&mut table, &mut host, pid, pid, Mode::Fork).unwrap();
         reserve(&mut table, &launch).unwrap();
-        assert_eq!((launch.continuation, launch.root, launch.slot), (STACK, None, None));
+        assert_eq!((launch.continuation, launch.kept, launch.slot), (STACK, None, None));
         let child = table.get(launch.child).unwrap();
         assert_eq!((child.ppid, child.fork_child, child.vfork_child), (pid, false, false));
     }
@@ -174,34 +167,44 @@ mod tests {
         let tid = table.create_thread(pid, pid, 0, 0, 0).unwrap();
         let thread = table.get_mut(pid).unwrap().get_thread_mut(tid).unwrap();
         thread.slot = Some(slot.id);
-        let channel = slot.address as u64 + 2 * PAGE;
+        let channel = slot.address as u64 + PAGE;
         save(&mut host, channel, STACK);
         let launch = start(&mut table, &mut host, pid, tid, Mode::Fork).unwrap();
         reserve(&mut table, &launch).unwrap();
-        let root = ThreadRoot { address: slot.address, length: slot.length };
-        assert_eq!(launch.root, Some(root));
-        // The child's own mappings stay clear of the slot it still runs in.
+        let kept = slot.block.reserved;
+        assert_eq!(launch.kept, Some(kept));
+        // The child's own mappings stay clear of the variables, not of the slot.
         let child = table.get_mut(launch.child).unwrap();
-        assert_ne!(child.memory.reserve_host_region_at(slot.address, slot.length), slot.address);
+        let Region { address, length } = kept;
+        assert_ne!(child.memory.reserve_host_region_at(address, length), address);
+        assert_eq!(child.memory.reserve_host_region_at(slot.address, SLOT_LENGTH), slot.address);
 
         child.main_channel_addr = CHANNEL;
         let again = start(&mut table, &mut host, launch.child, launch.child, Mode::Fork).unwrap();
-        assert_eq!(again.root, Some(root));
+        assert_eq!(again.kept, Some(kept));
     }
 
     #[test]
     fn one_vfork_child_at_a_time_works_in_a_memory() {
         let (mut table, mut host, pid) = setup();
+        let thread = take_ready(table.get_mut(pid).unwrap(), &mut host, SlotUse::Thread, 1).unwrap();
+        let thread_slot = thread.address;
         let launch = start(&mut table, &mut host, pid, pid, Mode::Vfork).unwrap();
         reserve(&mut table, &launch).unwrap();
         let slot = launch.slot.unwrap();
         assert!(table.get(launch.child).unwrap().vfork_child);
+        // Its own mappings stay clear of its slot and of those of its parent's threads.
+        let child = table.get_mut(launch.child).unwrap();
+        let thread = thread.block.reserved;
+        for address in [slot.address, slot.block.reserved.address, thread_slot, thread.address] {
+            assert_ne!(child.memory.reserve_host_region_at(address, PAGE as usize), address);
+        }
         assert_eq!(start(&mut table, &mut host, pid, pid, Mode::Vfork), Err(Errno::EAGAIN));
         // An ordinary fork copies the memory.
         assert!(start(&mut table, &mut host, pid, pid, Mode::Fork).is_ok());
         returned(&mut table, pid, slot, Some(launch.child));
         let next = start(&mut table, &mut host, pid, pid, Mode::Vfork).unwrap();
-        assert_eq!(next.slot.unwrap().address, slot.address);
+        assert_eq!((next.slot.unwrap().address, next.slot.unwrap().block), (slot.address, slot.block));
     }
 
     /// A `vfork` child of a process, and that process.
@@ -274,7 +277,7 @@ mod tests {
         proc.main_channel_addr = CHANNEL;
         let slots = &mut proc.thread_slots;
         *slots = Default::default();
-        slots.configure(4, 100, 16).unwrap();
+        slots.configure(4, crate::thread_slots::TlsLayout::new(100, 16).unwrap());
         let next = start(&mut table, &mut host, pid, pid, Mode::Vfork).unwrap();
         returned(&mut table, pid, first.slot.unwrap(), Some(first.child));
         assert_eq!(table.get(first.child).unwrap().memory_pid(), first.child);

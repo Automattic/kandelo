@@ -4,10 +4,13 @@
  * The vfork child cannot exit until the process main thread performs pipe I/O.
  * Suspending the whole parent process would deadlock. Resuming the calling
  * pthread early would put THREAD_CALLER_RESUMED before CHILD_THREAD_EXIT.
+ * The child also maps memory, which must not be what the parent's threads use.
  */
 #include <errno.h>
 #include <pthread.h>
 #include <stddef.h>
+#include <string.h>
+#include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -54,6 +57,12 @@ static void *vforking_thread(void *unused) {
     if (pid == 0) {
         if (write_all(child_ready[1], "R", 1) != 0) _exit(91);
         if (read_one(child_release[0]) != 0) _exit(92);
+        /* The memory is its parent's, whose threads keep what they have. */
+        size_t size = 8 * 65536;
+        char *mine = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (mine == MAP_FAILED) _exit(94);
+        memset(mine, 0xff, size);
+        if (munmap(mine, size) != 0) _exit(95);
         if (MARKER("CHILD_THREAD_EXIT\n") != 0) _exit(93);
         _exit(0);
     }

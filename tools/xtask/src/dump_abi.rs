@@ -3710,10 +3710,6 @@ pub(crate) fn render_ts_module() -> String {
         shared::process_memory::MAIN_CHANNEL_SPILL_PAGE
     ));
     out.push_str(&format!(
-        "export const PROCESS_MEMORY_THREAD_SLOT_TLS_PAGE = {} as const;\n",
-        shared::process_memory::THREAD_SLOT_TLS_PAGE
-    ));
-    out.push_str(&format!(
         "export const PROCESS_MEMORY_THREAD_SLOT_FORK_SAVE_PAGE = {} as const;\n",
         shared::process_memory::THREAD_SLOT_FORK_SAVE_PAGE
     ));
@@ -6735,11 +6731,6 @@ fn process_memory_layout() -> Value {
     thread_slot.insert(
         "pages".into(),
         Value::Array(vec![
-            page(
-                "tls_control",
-                pm::THREAD_SLOT_TLS_PAGE,
-                "per-pthread TLS/control page",
-            ),
             page(
                 "fork_save_scratch",
                 pm::THREAD_SLOT_FORK_SAVE_PAGE,

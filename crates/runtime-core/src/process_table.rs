@@ -3489,7 +3489,7 @@ mod wait_tests {
         let pid = table.create_process().unwrap();
         let proc = table.get_mut(pid).unwrap();
         proc.memory.set_max_addr(3000 * 65536);
-        proc.thread_slots.configure(1, 100, 16).unwrap();
+        proc.thread_slots.configure(1, crate::thread_slots::TlsLayout::new(100, 16).unwrap());
         proc.thread_slots.take(&mut proc.memory, Thread, 1).unwrap();
         let child = table.fork_process_for_caller(pid, pid).unwrap();
         let child = table.get_mut(child).unwrap();

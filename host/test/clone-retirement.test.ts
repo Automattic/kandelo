@@ -32,7 +32,7 @@ import { sharedProgramFacts } from "../src/program/program-facts";
 const syscallSubmit = await kernelSyscallSubmitModules();
 const forkResumeStatus = new SharedArrayBuffer(4);
 /** The channel of a thread whose slot starts at address 0. */
-const CHANNEL = 2 * 65536;
+const CHANNEL = 65536;
 
 /** The real launcher, driver and kernel decisions with a doubled platform.
  * Only a Node Worker that the engine ended is known to have stopped. */
@@ -158,7 +158,7 @@ async function actualCloneRetirementControl(
     try {
       return threads.launch({
         pid, caller: pid, tid, fnPtr: 1, argPtr: 0, stackPtr: 0, tlsPtr: 0, ctidPtr: 0, memory, space: memory,
-        slot: { id, ...threadSlotAt(0, 4 * 65536, { offset: 0, byteLength: 65536 }) },
+        slot: threadSlotAt(id, 0, { offset: 3 * 65536, byteLength: 65536 }),
       } as ThreadLaunch, (start) => start());
     } finally { inTheCallersTurn = false; }
   };

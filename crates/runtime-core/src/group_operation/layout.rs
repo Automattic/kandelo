@@ -54,12 +54,12 @@ impl ProcessTable {
         if chunk.is_none_or(|chunk| u64::from(chunk) + u64::from(PAGE) > u64::from(extent) * u64::from(PAGE)) {
             return Err(Errno::EFAULT);
         }
-        let root = match process.get_thread(caller.tid) {
+        let kept = match process.get_thread(caller.tid) {
             Some(_) => {
                 let (address, length) = process.memory.group_thread_control_interval(caller)?;
-                Some(ThreadRoot { address, length })
+                Some(Region { address, length })
             }
-            None => process.thread_root,
+            None => process.kept_variables,
         };
         let main = u32::try_from(process.main_channel_addr).ok().filter(|main| *main != 0).ok_or(Errno::EFAULT)?;
         self.memory_groups().prepare_storage_fork(caller, child, epoch, host)?;
@@ -67,12 +67,12 @@ impl ProcessTable {
         let (store, admission) = self.memory_groups().storage_owner(child)?;
         store.initialize_fork_channel(&mut HostMemory { resource: store.resource(), host }, admission, main)?;
         let process = self.get_mut(child.pid).ok_or(Errno::ESRCH)?;
-        process.thread_root = root;
+        process.kept_variables = kept;
         process.main_channel_addr = main.into();
         Ok(ForkLaunch {
             child: child.pid,
             continuation: continuation.into(),
-            root,
+            kept,
             slot: None,
         })
     }
