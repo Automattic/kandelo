@@ -79,12 +79,6 @@ wasm = "klauncher.wasm"
 name = "notify-send"
 wasm = "notify-send.wasm"
 
-# The host-clipboard agent omarchydesktop starts: it turns offers on
-# /dev/kandelo/clipboard into the desktop's Wayland selection.
-[[outputs]]
-name = "kclipd"
-wasm = "kclipd.wasm"
-
 # The launcher is the computer's single `init.shellCommand`. It owns the
 # start order the desktop needs — compositor first (it takes DRM master and
 # drives KMS), then the clients once its socket exists — so the browser app
@@ -105,6 +99,7 @@ mode = 0o755
 artifact = "hyprland-wlcompositor.conf"
 guest_path = "/usr/share/kandelo/hyprland/wlcompositor.conf"
 
+# omarchydesktop also starts /usr/bin/kclipd, from the package of that name.
 [[runtime_files]]
 artifact = "omarchydesktop"
 guest_path = "/usr/bin/omarchydesktop"

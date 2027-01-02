@@ -5,11 +5,10 @@
  * per offer: struct kandelo_clipboard_record, then UTF-8 text). kclipd reads
  * each offer and makes it the desktop's Wayland selection through
  * ext_data_control_v1, the protocol clipboard tools use: it needs no window
- * and no keyboard focus, and it keeps working when a real Hyprland replaces
- * wlcompositor. Once the compositor has installed the selection, kclipd
- * writes an acknowledgement (status 0, or a negative errno) back to the
- * device, which is what the host waits for before it delivers the user's
- * paste chord.
+ * and no keyboard focus, and every compositor that offers it will do. Once
+ * the compositor has installed the selection, kclipd writes an
+ * acknowledgement (status 0, or a negative errno) back to the device, which
+ * is what the host waits for before it delivers the user's paste chord.
  *
  * In the other direction (copy-out), when anything else on the desktop sets
  * the selection, kclipd reads it as text and writes it to the device as a
@@ -416,7 +415,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc > 1 && strcmp(argv[1], "--version") == 0) {
-        fputs("kclipd (Kandelo wayland-demo) 0.1.0\n", stdout);
+        fputs("kclipd (Kandelo kclipd) 0.1.0\n", stdout);
         return 0;
     }
     /* A pasting client may close its end before reading everything (a

@@ -1,0 +1,15 @@
+script_path = "packages/registry/kclipd-docs/build-kclipd-docs.sh"
+inputs = [
+  "packages/registry/kclipd-docs/build-kclipd-docs.sh",
+  "crates/shared/src/lib.rs",
+  "images/vfs/scripts/create-deterministic-zip.sh",
+  "scripts/install-package-man-pages.sh",
+  "scripts/package-build-roots.sh",
+  "scripts/install-local-binary.sh",
+  "scripts/wasm-artifact-guards.sh",
+  "cargo:host-wasmtime",
+  "cargo:xtask",
+]
+repo_url    = "https://github.com/Automattic/kandelo.git"
+commit      = "UNPUBLISHED"
+revision    = 1

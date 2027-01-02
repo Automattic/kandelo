@@ -5668,7 +5668,7 @@ device and agent (below).
  /dev/kandelo/clipboard  ──►  kclipd (read one record, block when empty)
         ▲                          │ ext_data_control_v1 set_selection
         │ {seq, status}            ▼
- the answer (seq, status)    ◄── write(ack)   wlcompositor selection → foot
+ the answer (seq, status)    ◄── write(ack)   Sway's selection → foot
 ```
 
 - **The device** (`crates/runtime-core/src/clipboard.rs`) holds at most one
@@ -5690,11 +5690,12 @@ device and agent (below).
   call anyway, so nothing polls and an idle computer pays nothing. The timeout
   is one of the deadlines behind `kernel_wait_next_timeout_ns`. Only the paste
   gesture is browser-only: Node has no DOM `paste` event.
-- **kclipd** (`programs/kclipd.c`, started by `omarchydesktop`) speaks
-  `ext_data_control_v1` rather than reading the device inside the compositor,
-  so it keeps working when a real Hyprland replaces `wlcompositor`. It serves
-  pastes by writing into the pasting client's pipe without blocking, and logs
-  sequence numbers and lengths, never the text.
+- **kclipd** (`programs/kclipd.c`, the package `kclipd`) is an ordinary Wayland
+  client. It speaks `ext_data_control_v1`, so it works with every compositor
+  that offers it: Sway, which starts it from
+  `/usr/share/kandelo/sway/config`, and the retired `omarchydesktop`. It
+  serves pastes by writing into the pasting client's pipe without blocking, and
+  logs sequence numbers and lengths, never the text.
 - **The gesture** (`BrowserInputSource`, images that declare the `clipboard`
   runtime feature): a Cmd/Ctrl+V keydown is not cancelled, so the browser's
   own paste binding decides whether it was a paste. If `paste` fires within
@@ -5737,7 +5738,7 @@ it is never a file, so it cannot reach a persisted mount or a shared snapshot.
         │                         a request to the kernel, which waits
         │                         for up to 2 s
         ▼
- foot copies → wlcompositor selection → kclipd (ext_data_control_v1)
+ foot copies → Sway's selection → kclipd (ext_data_control_v1)
         │  reads the offer through a pipe, whole, ≤ 1 MiB
         ▼
  write(KIND_GUEST_TEXT record) ─► /dev/kandelo/clipboard: guest text
@@ -6618,7 +6619,7 @@ the client's status. It reaches the platform the way a Linux compositor does:
 
 cage offers no layer shell, data-control, tiling or multi-window layout, so
 the desktops (`wldesktop`, `omarchydesktop`, `hyprdesktop`) and their shell
-clients (Waybar, mako, quickshell, kclipd, qtgallery) stay on `wlcompositor`.
+clients (Waybar, mako, quickshell, qtgallery) stay on `wlcompositor`.
 
 The browser shell image carries cage as a lazy file, and its `cage` computer
 runs `cage -- foot`. Its profile asks for `kms`, `evdev-input` and the
@@ -6694,8 +6695,8 @@ the bottom of the workspace and runs its `status_command`. A config error
 starts swaynag, which reserves the top of the workspace, and a click on its
 "Exit sway" button ends the session with status 0.
 
-The browser shell image carries sway, swaybar, swaynag, swaymsg and swaybg
-as lazy files, and its `sway` and `sway-sfwbar` computers run sway on the
+The browser shell image carries sway, swaybar, swaynag, swaymsg, swaybg and
+kclipd as lazy files, and its `sway` and `sway-sfwbar` computers run sway on the
 GLES2 renderer. Like the `cage` computer they have a kgpu display, so a
 sway started again from the computer's shell on the pixman renderer still
 reaches the sink canvas, as CPU scanout. wlroots learns of a lost context
@@ -10505,8 +10506,8 @@ develop merge
   `/usr/bin/modeset` typed in a terminal runs the ordinary output, which
   prints the driver's one line and exits (`activity-launcher.spec.ts`).
 - **The `wlcompositor` desktops cannot start.** `wayland-demo`
-  (`wlcompositor`, `wlterm`, `wlclock`, `wlpaint`, `klauncher`,
-  `kclipd`) has no grouped output, and its compositor and clients make
+  (`wlcompositor`, `wlterm`, `wlclock`, `wlpaint`,
+  `klauncher`) has no grouped output, and its compositor and clients make
   dumb buffers, which a display computer gives only to memory-group
   processes. So its desktops and clients, and the Node smokes that run
   them (21 `wlcompositor`-family files and `kandelo-wayland.spec.ts`), are

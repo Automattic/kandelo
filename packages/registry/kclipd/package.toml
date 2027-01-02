@@ -1,0 +1,43 @@
+kind = "program"
+
+# kclipd, the clipboard agent of Kandelo's Wayland desktops. It shares text
+# between the host's clipboard (/dev/kandelo/clipboard) and the desktop's
+# selection (ext_data_control_v1), so it works with every compositor that
+# offers that protocol. A desktop starts it; this package depends on none.
+name = "kclipd"
+version = "0.1.0"
+kernel_abi = 57
+depends_on = [
+  "libwayland@1.26.0",
+  "libffi@0.1.0",
+  "wayland-protocols@1.47",
+]
+arches = ["wasm32"]
+
+[source]
+url = "https://github.com/Automattic/kandelo"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+provider = "repository"
+
+[license]
+spdx = "GPL-2.0-or-later"
+url = "https://github.com/Automattic/kandelo/blob/main/COPYING"
+
+[build]
+script_path = "packages/registry/kclipd/build-kclipd.sh"
+
+[[host_tools]]
+# Same constraint as libwayland, whose wire tables the output must match.
+name = "wayland-scanner"
+version_constraint = ">=1.24"
+probe = { args = ["--version"], version_regex = "wayland-scanner (\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "pkg-config"
+version_constraint = ">=0.29.2"
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[[outputs]]
+name = "kclipd"
+wasm = "kclipd.wasm"

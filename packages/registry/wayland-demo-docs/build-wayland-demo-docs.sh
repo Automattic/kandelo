@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Manual pages for Kandelo's Wayland desktop programs (wlcompositor, wlterm, wlclock, wlpaint, klauncher, kclipd, notify-send), as wayland-demo-docs.zip, a lazy archive mounted at /usr/.
+# Manual pages for Kandelo's Wayland desktop programs (wlcompositor, wlterm, wlclock, wlpaint, klauncher, notify-send), as wayland-demo-docs.zip, a lazy archive mounted at /usr/.
 # Kandelo writes these commands and their --help;
 # kandelo_man_pages_own_commands lays out what each prints inside Kandelo.
 set -euo pipefail
@@ -19,5 +19,4 @@ kandelo_man_pages_own_commands wayland-demo-docs wayland-demo 0.1.0 \
     wlclock.1="$OWNER/wlclock.wasm" \
     wlpaint.1="$OWNER/wlpaint.wasm" \
     klauncher.1="$OWNER/klauncher.wasm" \
-    kclipd.1="$OWNER/kclipd.wasm" \
     notify-send.1="$OWNER/notify-send.wasm"

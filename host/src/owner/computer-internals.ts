@@ -1095,7 +1095,7 @@ export abstract class ComputerInternals<Own extends { type: string }> {
 
   /**
    * Offer `text` as the host clipboard to the guest's clipboard agent
-   * (`/dev/kandelo/clipboard`, read by kclipd on the Omarchy desktop).
+   * (`/dev/kandelo/clipboard`, read by kclipd on the Sway desktops).
    * Resolves once the agent has installed it as the desktop's selection, or
    * with the reason it could not — no agent running, over the 1 MiB cap,
    * an agent error, or no answer within the timeout. CRLF line endings

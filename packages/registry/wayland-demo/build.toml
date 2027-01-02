@@ -21,8 +21,6 @@ inputs = [
   "examples/libs/libkwl/include/kwl.h",
   "programs/klauncher.c",
   "programs/notify-send.c",
-  "programs/kclipd.c",
-  "libc/musl-overlay/include/kandelo/clipboard.h",
   "packages/registry/wayland-demo/desktops/data/applications/clock.desktop",
   "packages/registry/wayland-demo/desktops/data/applications/kandelo-terminal.desktop",
   "packages/registry/wayland-demo/desktops/data/applications/nano.desktop",
@@ -76,4 +74,4 @@ inputs = [
 ]
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = ""
-revision    = 20
+revision    = 21

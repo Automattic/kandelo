@@ -1145,6 +1145,14 @@ name = "sfwbar-docs"
 class = "browser-product"
 
 [[packages]]
+name = "kclipd"
+class = "user-software"
+
+[[packages]]
+name = "kclipd-docs"
+class = "browser-product"
+
+[[packages]]
 name = "swaybg"
 class = "user-software"
 

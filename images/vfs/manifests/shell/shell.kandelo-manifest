@@ -154,6 +154,7 @@ archive url=programs/ncurses/terminfo.zip base=/usr fmode_policy=preserve packag
 /usr/bin/swaymsg f 0755 artifact=programs/sway/swaymsg.wasm lazy_url=kandelo-lazy:programs/sway/swaymsg.wasm package=sway id=swaymsg
 /usr/share/backgrounds/sway/Sway_Wallpaper_Blue_1920x1080.png f 0644 artifact=programs/sway/Sway_Wallpaper_Blue_1920x1080.png lazy_url=kandelo-lazy:programs/sway/Sway_Wallpaper_Blue_1920x1080.png package=sway id=sway-wallpaper
 /usr/bin/swaybg f 0755 artifact=programs/swaybg/swaybg.wasm lazy_url=kandelo-lazy:programs/swaybg/swaybg.wasm package=swaybg id=swaybg
+/usr/bin/kclipd f 0755 artifact=programs/kclipd.wasm lazy_url=kandelo-lazy:programs/kclipd.wasm package=kclipd id=kclipd
 /usr/bin/sfwbar f 0755 artifact=programs/sfwbar/sfwbar.wasm lazy_url=kandelo-lazy:programs/sfwbar/sfwbar.wasm package=sfwbar id=sfwbar
 /usr/bin/kandelo-sfwbar f 0755 artifact=programs/sfwbar/kandelo-sfwbar lazy_url=kandelo-lazy:programs/sfwbar/kandelo-sfwbar package=sfwbar id=kandelo-sfwbar
 /etc/xdg/sfwbar/sfwbar.config f 0644 artifact=programs/sfwbar/sfwbar.config lazy_url=kandelo-lazy:programs/sfwbar/sfwbar.config package=sfwbar id=sfwbar-config
@@ -417,6 +418,7 @@ lazy-archive url=kandelo-lazy:programs/wasm32/kandelo-cc-docs.zip base=/usr pack
 lazy-archive url=kandelo-lazy:programs/wasm32/kandelo-desktop-docs.zip base=/usr package=kandelo-desktop-docs id=kandelo-desktop-docs
 lazy-archive url=kandelo-lazy:programs/wasm32/kandelo-exchange-docs.zip base=/usr package=kandelo-exchange-docs id=kandelo-exchange-docs
 lazy-archive url=kandelo-lazy:programs/wasm32/kandelo-memgroup-docs.zip base=/usr package=kandelo-memgroup-docs id=kandelo-memgroup-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/kclipd-docs.zip base=/usr package=kclipd-docs id=kclipd-docs
 lazy-archive url=kandelo-lazy:programs/wasm32/less-docs.zip base=/usr package=less-docs id=less-docs
 lazy-archive url=kandelo-lazy:programs/wasm32/lhasa-docs.zip base=/usr package=lhasa-docs id=lhasa-docs
 lazy-archive url=kandelo-lazy:programs/wasm32/linux-run-docs.zip base=/usr package=linux-run-docs id=linux-run-docs
