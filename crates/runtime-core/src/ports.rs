@@ -36,7 +36,8 @@ pub(crate) struct Sharing {
     /// `SO_REUSEADDR`: with any other that set it.
     pub address: bool,
     /// `SO_REUSEPORT`: with any other that set it and is of the same effective
-    /// user, so that nobody can take a part of another user's datagrams.
+    /// user, so that nobody can take a part of another user's datagrams or
+    /// connections.
     pub port_of_user: Option<u32>,
 }
 
@@ -139,6 +140,19 @@ pub(crate) fn hold<A: Address>(
         crate::outside_pipes::mark_session();
     }
     Ok(())
+}
+
+/// Change how `owner` shares the ports it holds, for the sockets that ask for
+/// them from now on.
+pub(crate) fn share(owner: u64, sharing: impl Fn(&mut Sharing)) {
+    fn each<A>(table: &mut Table<A>, owner: u64, sharing: &impl Fn(&mut Sharing)) {
+        table.iter_mut().filter(|held| held.owner == owner).for_each(|held| sharing(&mut held.sharing));
+    }
+    let ports = ports();
+    each(&mut ports.tcp4, owner, &sharing);
+    each(&mut ports.tcp6, owner, &sharing);
+    each(&mut ports.udp4, owner, &sharing);
+    each(&mut ports.udp6, owner, &sharing);
 }
 
 /// Give up every port that `owner` holds.
@@ -338,23 +352,43 @@ pub(crate) fn sockets<A: Address>(transport: Transport, to: A, port: u16) -> imp
         .filter_map(|held| held.socket.retain().ok())
 }
 
-/// The server that listens at this address and port.
-pub(crate) fn listener<A: Address>(to: A, port: u16) -> Option<SocketEndpoint> {
-    sockets(Transport::Tcp, to, port).find(|socket| socket.borrow().state == SocketState::Listening)
+/// The server for a connection to this address and port from the port `client`.
+/// One that listens at the address comes before one that listens on every
+/// address.
+pub(crate) fn listener<A: Address>(to: A, port: u16, client: u16) -> Option<SocketEndpoint> {
+    one_listening(to, port, client).or_else(|| one_listening(A::ANY, port, client))
 }
 
 /// The server for a connection that the host brings. The host opens a port of
-/// the computer, not an address of the computer, so a server on that port will
+/// the host system, not an address of the computer, so a server on that port will
 /// do if none listens at the address.
-pub(crate) fn listener_for_host(to: Endpoint) -> Option<SocketEndpoint> {
-    fn on_port<A: Address>(port: u16) -> Option<SocketEndpoint> {
-        let table = A::table(Transport::Tcp);
-        table.iter().filter(|held| held.port == port).filter_map(|held| held.socket.retain().ok())
-            .find(|socket| socket.borrow().state == SocketState::Listening)
+pub(crate) fn listener_for_host(to: Endpoint, client: u16) -> Option<SocketEndpoint> {
+    fn on_port<A: Address>(port: u16, client: u16) -> Option<SocketEndpoint> {
+        let (address, _) = listening_on::<A>(port).next()?;
+        one_listening(address, port, client)
     }
-    listener(to.address, to.port)
-        .or_else(|| on_port::<[u8; 4]>(to.port))
-        .or_else(|| on_port::<[u8; 16]>(to.port))
+    listener(to.address, to.port, client)
+        .or_else(|| on_port::<[u8; 4]>(to.port, client))
+        .or_else(|| on_port::<[u8; 16]>(to.port, client))
+}
+
+/// The sockets that listen on this port, each with its address.
+fn listening_on<A: Address>(port: u16) -> impl Iterator<Item = (A, SocketEndpoint)> {
+    A::table(Transport::Tcp).iter().filter(move |held| held.port == port)
+        .filter_map(|held| Some((held.address, held.socket.retain().ok()?)))
+        .filter(|(_, socket)| socket.borrow().state == SocketState::Listening)
+}
+
+/// One of the sockets that listen at exactly this address and port.
+///
+/// Those that share it with `SO_REUSEPORT` divide its connections by the
+/// client's port. Clients' ports can follow a pattern (Linux tries even ones
+/// first), so they are mixed.
+fn one_listening<A: Address>(address: A, port: u16, client: u16) -> Option<SocketEndpoint> {
+    let servers = || listening_on::<A>(port).filter(|&(at, _)| at == address);
+    let mixed = u32::from(client).wrapping_mul(0x9e37_79b1);
+    let chosen = (u64::from(mixed) * servers().count() as u64) >> u32::BITS;
+    servers().nth(chosen as usize).map(|(_, socket)| socket)
 }
 
 /// Where servers listen for IPv4 clients, with their sockets' endpoint ids.
@@ -413,8 +447,8 @@ mod tests {
     use crate::process::test_host::NoopHost;
     use crate::process_table::ProcessTable;
     use crate::socket::{SocketInfo, SocketTable, SocketType};
-    use crate::syscalls::{sys_accept, sys_bind, sys_close, sys_connect, sys_getsockname, sys_listen, sys_socket};
-    use kandelo_shared::socket::{AF_INET, AF_INET6, SOCK_DGRAM, SOCK_STREAM};
+    use crate::syscalls::{sys_accept, sys_bind, sys_close, sys_connect, sys_getsockname, sys_listen, sys_setsockopt, sys_socket};
+    use kandelo_shared::socket::{AF_INET, AF_INET6, SOCK_DGRAM, SOCK_STREAM, SOL_SOCKET, SO_REUSEADDR, SO_REUSEPORT};
 
     fn automatic_ports(secret: u8, count: usize) -> Vec<u16> {
         let mut ephemeral = Ephemeral::new();
@@ -672,10 +706,10 @@ mod tests {
             let fd = sys_socket(process, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
             sys_bind(process, &mut host, fd, &sockaddr(address, PORT)).unwrap();
             sys_listen(process, &mut host, fd, 1).unwrap();
-            ids.push(listener(address, PORT).unwrap().borrow().endpoint_id);
+            ids.push(listener(address, PORT, 1).unwrap().borrow().endpoint_id);
         }
         let chosen = |address| {
-            listener_for_host(Endpoint { address, port: PORT }).map(|socket| socket.borrow().endpoint_id)
+            listener_for_host(Endpoint { address, port: PORT }, 1).map(|socket| socket.borrow().endpoint_id)
         };
         assert_eq!(chosen(LOCAL), Some(ids[0]));
         assert_eq!(chosen([10, 88, 0, 2]), Some(ids[1]));
@@ -683,6 +717,98 @@ mod tests {
         assert_eq!(chosen([192, 168, 1, 5]), Some(ids[0]));
         table.remove_process(pid).unwrap();
         assert_eq!(chosen(LOCAL), None);
+    }
+
+    #[test]
+    fn servers_that_share_a_port_divide_its_connections() {
+        const PORT: u16 = 64_911;
+        let mut host = NoopHost;
+        let mut table = ProcessTable::new();
+        let pid = table.create_process().unwrap();
+        let process = table.get_mut(pid).unwrap();
+        for (domain, any, own) in [
+            (AF_INET, &sockaddr([0; 4], PORT)[..], &sockaddr(LOCAL, PORT)[..]),
+            (AF_INET6, &sockaddr6([0; 16], PORT)[..], &sockaddr6(LOCAL6, PORT)[..]),
+        ] {
+            let mut open = |process: &mut _, option, address: &[u8]| {
+                let fd = sys_socket(process, &mut host, domain, SOCK_STREAM, 0).unwrap();
+                if option != 0 {
+                    sys_setsockopt(process, fd, SOL_SOCKET, option, 1).unwrap();
+                }
+                sys_bind(process, &mut host, fd, address).map(|()| fd)
+            };
+            let servers = [0; 4].map(|_| open(process, SO_REUSEPORT, any).unwrap());
+            // SO_REUSEADDR doesn't share a TCP port, and a bound socket that
+            // doesn't listen gets no connections.
+            for option in [0, SO_REUSEADDR] {
+                assert_eq!(open(process, option, any), Err(Errno::EADDRINUSE));
+            }
+            open(process, SO_REUSEPORT, any).unwrap();
+            for server in servers {
+                sys_listen(process, &mut NoopHost, server, 64).unwrap();
+            }
+            let mut connect = |process: &mut _, count| for _ in 0..count {
+                let client = sys_socket(process, &mut host, domain, SOCK_STREAM, 0).unwrap();
+                sys_connect(process, &mut host, client, own).unwrap();
+            };
+            let accepted = |process: &mut _, server| {
+                let mut count = 0;
+                while sys_accept(process, &mut NoopHost, server).is_ok() {
+                    count += 1;
+                }
+                count
+            };
+            connect(process, 200);
+            let counts = servers.map(|server| accepted(process, server));
+            assert_eq!(counts.iter().sum::<u32>(), 200);
+            assert!(counts.iter().all(|&count| count > 10), "{counts:?}");
+
+            // A server at the address itself gets all of its connections.
+            let nearer = sys_socket(process, &mut NoopHost, domain, SOCK_STREAM, 0).unwrap();
+            sys_setsockopt(process, nearer, SOL_SOCKET, SO_REUSEPORT, 1).unwrap();
+            sys_bind(process, &mut NoopHost, nearer, own).unwrap();
+            sys_listen(process, &mut NoopHost, nearer, 64).unwrap();
+            connect(process, 20);
+            assert_eq!(accepted(process, nearer), 20);
+            for fd in 0..1024 {
+                let _ = sys_close(process, &mut NoopHost, fd);
+            }
+        }
+        // Linux gives a client an even port if one is free.
+        let mut sockets = sockets_of(SocketDomain::Inet, SocketType::Stream, 2);
+        for index in 0..2 {
+            let endpoint = sockets.endpoint(index).unwrap();
+            endpoint.borrow_mut().state = SocketState::Listening;
+            hold(Transport::Tcp, endpoint, LOCAL, PORT, Sharing { address: false, port_of_user: Some(0) }).unwrap();
+        }
+        let first = sockets.endpoint(0).unwrap().borrow().endpoint_id;
+        let to_first = (40_000..41_000).step_by(2)
+            .filter(|&client| listener(LOCAL, PORT, client).unwrap().borrow().endpoint_id == first).count();
+        assert!((200..300).contains(&to_first), "{to_first}");
+        sockets.retire(0);
+        sockets.retire(1);
+        table.remove_process(pid).unwrap();
+    }
+
+    #[test]
+    fn options_set_after_bind_count_for_the_next_socket() {
+        const PORT: u16 = 64_912;
+        let mut host = NoopHost;
+        let mut table = ProcessTable::new();
+        let pid = table.create_process().unwrap();
+        let process = table.get_mut(pid).unwrap();
+        for (kind, option) in [(SOCK_DGRAM, SO_REUSEADDR), (SOCK_DGRAM, SO_REUSEPORT), (SOCK_STREAM, SO_REUSEPORT)] {
+            let [first, second] = [0; 2].map(|_| sys_socket(process, &mut host, AF_INET, kind, 0).unwrap());
+            sys_bind(process, &mut host, first, &sockaddr(LOCAL, PORT)).unwrap();
+            sys_setsockopt(process, second, SOL_SOCKET, option, 1).unwrap();
+            for (value, result) in [(0, Err(Errno::EADDRINUSE)), (1, Ok(()))] {
+                sys_setsockopt(process, first, SOL_SOCKET, option, value).unwrap();
+                assert_eq!(sys_bind(process, &mut host, second, &sockaddr(LOCAL, PORT)), result);
+            }
+            sys_close(process, &mut host, first).unwrap();
+            sys_close(process, &mut host, second).unwrap();
+        }
+        table.remove_process(pid).unwrap();
     }
 
     #[test]

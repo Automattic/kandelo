@@ -486,6 +486,7 @@ host/test/renameat2.test.ts	prepared-product
 host/test/retirement-checks.test.ts	prepared-product
 host/test/retro-emulators-cli-smoke.test.ts	prepared-product
 host/test/reusable-kernel-export-stack.test.ts	prepared-product
+host/test/reuse-port.test.ts	prepared-product
 host/test/rlimit-as.test.ts	prepared-product
 host/test/rlimit-fsize.test.ts	prepared-product
 host/test/rootfs-artifact-selection.test.ts	prepared-product

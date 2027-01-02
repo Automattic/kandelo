@@ -13757,15 +13757,23 @@ fn ipv4_multicast_interface_matches(interface_addr: [u8; 4], ingress_interface: 
     }
 }
 
-fn udp_port_sharing(proc: &Process, sock_idx: usize) -> Result<crate::ports::Sharing, Errno> {
+/// With which sockets this one shares the port it binds.
+fn port_sharing(proc: &Process, sock_idx: usize) -> Result<crate::ports::Sharing, Errno> {
     use kandelo_shared::socket::{SOL_SOCKET, SO_REUSEADDR, SO_REUSEPORT};
 
     let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
     let is_set = |option| sock.get_option(SOL_SOCKET, option).unwrap_or(0) != 0;
     Ok(crate::ports::Sharing {
-        address: is_set(SO_REUSEADDR),
+        address: shares_by_address(&sock) && is_set(SO_REUSEADDR),
         port_of_user: is_set(SO_REUSEPORT).then(|| proc.effective_uid()),
     })
+}
+
+/// Whether `SO_REUSEADDR` lets a socket share its port. For a TCP server it asks
+/// only to bind again at once after the last one on that port closed, which a
+/// Kandelo socket always can. Two TCP servers need `SO_REUSEPORT` to share.
+fn shares_by_address(sock: &crate::socket::SocketInfo) -> bool {
+    sock.sock_type == crate::socket::SocketType::Dgram
 }
 
 /// Choose the port for a bind that names none.
@@ -13790,7 +13798,7 @@ fn udp_bind_socket(
         return Err(Errno::EADDRNOTAVAIL);
     }
 
-    let sharing = udp_port_sharing(proc, sock_idx)?;
+    let sharing = port_sharing(proc, sock_idx)?;
     let assigned_port = if port == 0 {
         allocate_ephemeral_bind_port(|candidate| is_free(Transport::Udp, addr, candidate, Default::default()))?
     } else {
@@ -14411,7 +14419,7 @@ fn udp6_bind_socket(
         return Err(Errno::EADDRNOTAVAIL);
     }
 
-    let sharing = udp_port_sharing(proc, sock_idx)?;
+    let sharing = port_sharing(proc, sock_idx)?;
     let assigned_port = if port == 0 {
         allocate_ephemeral_bind_port(|candidate| is_free(Transport::Udp, addr, candidate, Default::default()))?
     } else {
@@ -15551,6 +15559,7 @@ pub fn sys_setsockopt(
     }
 
     let sock_idx = (-(ofd.host_handle + 1)) as usize;
+    let user = proc.effective_uid();
     let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
 
     match level {
@@ -15582,9 +15591,16 @@ pub fn sys_setsockopt(
                 }
                 Ok(())
             }
-            SO_REUSEADDR
-            | SO_REUSEPORT
-            | SO_KEEPALIVE
+            SO_REUSEADDR | SO_REUSEPORT => {
+                sock.set_option(level, optname, value)?;
+                let by_address = shares_by_address(&sock);
+                crate::ports::share(sock.endpoint_id, |sharing| match optname {
+                    SO_REUSEPORT => sharing.port_of_user = (value != 0).then_some(user),
+                    _ => sharing.address = by_address && value != 0,
+                });
+                Ok(())
+            }
+            SO_KEEPALIVE
             | SO_BROADCAST
             | SO_PASSCRED
             | SO_ATTACH_REUSEPORT_CBPF
@@ -15755,7 +15771,8 @@ pub fn sys_bind(
             } else {
                 port
             };
-            hold(Transport::Tcp, proc.sockets.endpoint(sock_idx)?, ip, assigned_port, Default::default())?;
+            let sharing = port_sharing(proc, sock_idx)?;
+            hold(Transport::Tcp, proc.sockets.endpoint(sock_idx)?, ip, assigned_port, sharing)?;
             let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
             sock.bind_addr = ip;
             sock.bind_port = assigned_port;
@@ -15791,10 +15808,11 @@ pub fn sys_bind(
             // also occupies the IPv4 port space and must conflict with an
             // AF_INET bind to the same port. Specific ::1 binds stay IPv6-only
             // and can coexist with 127.0.0.1.
+            let sharing = port_sharing(proc, sock_idx)?;
             let endpoint = proc.sockets.endpoint(sock_idx)?;
-            hold(Transport::Tcp, endpoint, ip, assigned_port, Default::default())?;
+            hold(Transport::Tcp, endpoint, ip, assigned_port, sharing)?;
             if dual_stack {
-                if let Err(err) = hold(Transport::Tcp, endpoint, [0; 4], assigned_port, Default::default()) {
+                if let Err(err) = hold(Transport::Tcp, endpoint, [0; 4], assigned_port, sharing) {
                     crate::ports::give_up(endpoint);
                     return Err(err);
                 }
@@ -16428,13 +16446,13 @@ fn sys_connect_impl(
                 // to model standard bind/listen/getsockname behavior and makes
                 // unsupported remote IPv6 fail deterministically instead of
                 // being mis-parsed as IPv4.
-                let listener = crate::ports::listener(ip6, port).ok_or(Errno::ECONNREFUSED)?;
                 let (client_addr6, bound_port, client_space) = {
                     let client = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
                     let addr = if is_unspecified_addr6(client.bind_addr6) { ip6 } else { client.bind_addr6 };
                     (addr, client.bind_port, client.buffer_space())
                 };
                 let client_port = if bound_port == 0 { crate::ports::peek_ephemeral() } else { bound_port };
+                let listener = crate::ports::listener(ip6, port, client_port).ok_or(Errno::ECONNREFUSED)?;
                 let (pipe_a_idx, pipe_b_idx, accept_wake_idx) =
                     enqueue_stream_connection(&listener.borrow(), client_space, |recv_pipe_idx, send_pipe_idx| {
                         crate::socket::PendingConnection {
@@ -16508,13 +16526,13 @@ fn sys_connect_impl(
                     return Ok(());
                 }
 
-                let listener = crate::ports::listener(ip, port).ok_or(Errno::ECONNREFUSED)?;
                 let (client_addr, bound_port, client_space) = {
                     let client = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
                     let addr = if client.bind_addr == [0; 4] { ip } else { client.bind_addr };
                     (addr, client.bind_port, client.buffer_space())
                 };
                 let client_port = if bound_port == 0 { crate::ports::peek_ephemeral() } else { bound_port };
+                let listener = crate::ports::listener(ip, port, client_port).ok_or(Errno::ECONNREFUSED)?;
                 let (pipe_a_idx, pipe_b_idx, accept_wake_idx) =
                     enqueue_stream_connection(&listener.borrow(), client_space, |recv_pipe_idx, send_pipe_idx| {
                         crate::socket::PendingConnection {
