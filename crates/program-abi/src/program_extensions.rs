@@ -244,6 +244,21 @@ pub mod loader_v3 {
     /// side module's `fork` in a program without the fork entry: it fails with
     /// `ENOSYS`.
     pub const FORK_STAND_IN: &str = "__kandelo_fork_unavailable";
+    /// The program's export that says where the list of a thread's own blocks
+    /// for libraries starts: `(variables: ptr) -> ptr`, from the address of the
+    /// program's own thread-local variables in that thread. It uses no stack
+    /// and no variable of the thread, so a host may call it before the thread
+    /// starts.
+    ///
+    /// A thread needs a block for each library with thread-local variables that
+    /// another thread loaded. The host maps it when it makes the library's
+    /// instance. A mapping starts with two pointer-wide words: the address of
+    /// the next one or 0, and its own length.
+    pub const THREAD_BLOCKS: &str = "__kandelo_thread_blocks";
+    /// The program's export that unmaps those blocks: `() -> ()`. Libc's
+    /// `pthread_exit` calls it. The host does for a thread that returns from
+    /// its start routine without it.
+    pub const RELEASE_THREAD_BLOCKS: &str = "__kandelo_release_thread_blocks";
     /// `GOT.mem` addresses the loader supplies itself: a module's own DSO
     /// handle (C++ `__cxa_atexit` registrations name it), which is the
     /// module's memory base, never a program symbol.

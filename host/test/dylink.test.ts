@@ -775,19 +775,21 @@ describe("thread-local variables", () => {
     expect([call(loaded, "get"), call(theirs, "get")]).toEqual([99, 7]);
 
     // A child of the other thread: `fork` restores its `__tls_base`.
-    const child = process.copy(), thread = child.thread();
+    const child = process.copy(), thread = child.thread({ threadBlocks: other.options.threadBlocks });
     thread.libraries.catchUp(process.list(loaded), COPIED);
     const copied = thread.libraries.get("tls.so")!;
     expect(call(copied, "get")).toBe(99);
     const global = (library: LoadedLibrary) => library.instance.exports.__tls_base as WebAssembly.Global;
     global(copied).value = global(theirs).value;
-    thread.libraries.adoptForkingThreadBlocks();
     expect(call(copied, "get")).toBe(7);
 
-    // Each unmaps its block when it ends, or when the library goes.
-    const block = Number(global(theirs).value);
-    expect(other.libraries.releaseThreadBlocks()).toEqual([]);
-    expect([process.unmapped, process.mapped.has(block)]).toEqual([[block], false]);
+    // Libc finds the block in the thread's list, and it goes with the library.
+    const block = Number(global(theirs).value) - 2 * ptrWidth;
+    const words = (thread: typeof other, address = thread.options.threadBlocks()) =>
+      [0, ptrWidth].map((at) => new DataView(process.memory.buffer).getUint32(address + at, true));
+    expect([words(one)[0], words(other)[0], words(other, block)]).toEqual([0, block, [0, 2 * ptrWidth + 4]]);
+    other.libraries.catchUp({ numbers: new Set(), libraries: [] }, THREAD);
+    expect([process.unmapped, words(other)[0]]).toEqual([[block], 0]);
     thread.libraries.remove(copied);
     expect(child.unmapped).toEqual([block, loaded.mapping!.address]);
   });

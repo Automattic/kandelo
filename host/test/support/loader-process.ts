@@ -18,10 +18,10 @@ export function loaderProcess(
   const mapped = new Map<number, number>();
   const unmapped: number[] = [];
   const images = new Map<number, Uint8Array>();
-  let count = 0;
+  let count = 0, threads = 0;
 
   const thread = (more: Partial<LibraryOptions> = {}, program: Readonly<Record<string, Function>> = {}) => {
-    const loaded: string[] = [];
+    const loaded: string[] = [], blocks = 512 + 8 * threads++;
     /** What libc would choose: the program's function, else the first library's. */
     const bindings: LibraryOptions["bindings"] = (name, rows): GuestModuleBindings => {
       const functions = new Map<string, Map<string, Function>>();
@@ -54,6 +54,7 @@ export function loaderProcess(
         if (!mapped.delete(address)) throw new Error(`nothing is mapped at ${address}`);
         unmapped.push(address);
       },
+      threadBlocks: () => blocks,
       ...more,
     };
     const libraries = new WorkerLibraries(options);

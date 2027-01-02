@@ -136,11 +136,15 @@ fn render() -> Rendered {
         "export const LOADER_ACTIVATION_FUNCTIONS = {:?} as const;\n\
          export const LOADER_ACTIVATION_FUNCTION_PREFIX = {:?} as const;\n\
          export const LOADER_FORK_STAND_IN = {:?} as const;\n\
+         export const LOADER_THREAD_BLOCKS = {:?} as const;\n\
+         export const LOADER_RELEASE_THREAD_BLOCKS = {:?} as const;\n\
          export const LOADER_DATA = {:?} as const;\n\
          export const LOADER_PROGRAM_EXPORTS = {:?} as const;\n",
         loader::ACTIVATION_FUNCTIONS,
         loader::ACTIVATION_FUNCTION_PREFIX,
         loader::FORK_STAND_IN,
+        loader::THREAD_BLOCKS,
+        loader::RELEASE_THREAD_BLOCKS,
         loader::LOADER_DATA,
         loader::PROGRAM_EXPORTS,
     ));

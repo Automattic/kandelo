@@ -159,9 +159,11 @@ import {
   LOADER_MAP,
   LOADER_MAX_IMPORTS,
   LOADER_MAX_LIBRARY_BYTES,
+  LOADER_RELEASE_THREAD_BLOCKS,
   LOADER_RETIRE,
   LOADER_MODULE,
   LOADER_REASON,
+  LOADER_THREAD_BLOCKS,
   LOADER_TLS_BASE,
   LOADER_INSPECT_VERSION,
   LOADER_MAP_VERSION,
@@ -781,12 +783,6 @@ export interface DlopenSupport {
     list: LibraryList,
     options: CatchUpOptions,
   ) => void;
-  /** Unmap this Worker's own side-module TLS blocks before its thread
-   *  exits, through its still-open channel. Answers the failures. */
-  releaseThreadLocalStorage: () => unknown[];
-  /** In a fork child, after its state is restored: track the forking thread's
-   *  own side-module TLS blocks (`WorkerLibraries.adoptForkingThreadBlocks`). */
-  adoptForkingThreadTls: () => void;
   /** Clear a fork parent's copied archive lock in ordinary child memory. */
   resetForkChildLock: () => void;
   readonly libraries: ProcessLibraries;
@@ -1229,6 +1225,9 @@ export function buildDlopenImports(
   /** `ProgramFacts.refusesLibraries`: refuse every mapping. */
   refusesMapping = false,
   realtimeClock?: RealtimeClockBinding,
+  /** The address of this thread's thread-local variables, unless it is the
+   * main thread. */
+  threadVariables?: number,
 ): DlopenSupport {
   if (
     !Number.isInteger(workerIdentity) ||
@@ -1938,6 +1937,7 @@ export function buildDlopenImports(
         ? cppExceptionTag
         : requireCppExceptionTag(exportedCppExceptionTag, "main module export");
 
+    const { [LOADER_THREAD_BLOCKS]: threadBlocks, __tls_base: tlsBase } = inst.exports;
     const loaded: WorkerLibraries = libraries = new WorkerLibraries({
       memory,
       table,
@@ -1945,6 +1945,14 @@ export function buildDlopenImports(
       programExports: inst.exports,
       map: mapMemory,
       unmap: unmapMemory,
+      threadBlocks: () => {
+        if (memoryOwnership === "borrowed") return 0;
+        if (typeof threadBlocks !== "function" || !(tlsBase instanceof WebAssembly.Global)) {
+          throw new Error("the program does not say where a thread's library blocks are");
+        }
+        const variables = threadVariables ?? Number(tlsBase.value);
+        return Number(threadBlocks(ptrWidth === 8 ? BigInt(variables) : variables));
+      },
       path: guestModulePath,
       dependencies: (moduleName, expectedCount) => {
         const record = guestRecord(moduleName);
@@ -2157,8 +2165,6 @@ export function buildDlopenImports(
   return {
     extensionImports,
     catchUp,
-    releaseThreadLocalStorage: () => libraries?.releaseThreadBlocks() ?? [],
-    adoptForkingThreadTls: () => libraries?.adoptForkingThreadBlocks(),
     resetForkChildLock,
     libraries: processLibraries,
     acquireArchiveWriter,
@@ -3116,10 +3122,6 @@ export async function centralizedWorkerMain(
         });
         restoresImports = false;
         moduleImports.closeSaved();
-        // The records restored each instance's __tls_base as the forking
-        // thread had it; a vfork child borrows the parent's blocks and
-        // owns none.
-        if (!borrowedForkChild) dlopenSupport.adoptForkingThreadTls();
       }
 
       // Signal ready
@@ -3809,21 +3811,6 @@ export async function centralizedThreadWorkerMain(
   // In-thread kernel: this thread's own kernel instance, if it
   // runs direct syscalls (see the process Worker's `directKernelForFaults`).
   let threadDirectKernel: DirectKernel | null = null;
-  // The thread's loader, once it exists: its side-module TLS blocks are
-  // unmapped through this thread's channel before the thread exits.
-  // Maintainer-approved host-runtime exception (docs/agent-guidance/
-  // host-runtime.md): block ownership lives here, not in the kernel, until
-  // the kernel can retire an exited task's mappings in a shared-memory
-  // group; then the kernel frees a thread's blocks on any exit and this
-  // bookkeeping goes.
-  let threadDlopenForExit: DlopenSupport | null = null;
-  const releaseThreadTls = (): void => {
-    // Nothing serves the channel then, and the memory goes anyway.
-    if (toldToLeave(memory, channelOffset)) return;
-    for (const failure of threadDlopenForExit?.releaseThreadLocalStorage() ?? []) {
-      console.warn(`pid=${pid} tid=${tid}: side-module TLS release failed: ${String(failure)}`);
-    }
-  };
   const importFailures = new ProcessImportFailures(() => exited);
   const acquirePthreadForkLock = (): boolean => {
     if (!processDlopenLock) {
@@ -4014,14 +4001,6 @@ export async function centralizedThreadWorkerMain(
       direct: threadDirectKernel?.syscall,
       grouped,
     });
-    // pthread_exit leaves through kernel_exit, whose SYS_EXIT retires this
-    // thread's channel: unmap its side-module TLS blocks first. A normal
-    // return does the same before sendThreadExit below.
-    const threadKernelExit = kernelImports.kernel_exit;
-    kernelImports.kernel_exit = (status: number): void => {
-      releaseThreadTls();
-      return threadKernelExit(status);
-    };
     if (hasForkInstrumentation) {
       kernelImports.kernel_fork = (mode) => threadInstance ? threadProcessContinuation!.called(mode) : -38; // ENOSYS
     } else {
@@ -4122,8 +4101,8 @@ export async function centralizedThreadWorkerMain(
       importFailures,
       facts.refusesLibraries,
       initData.realtimeClock,
+      tlsOffset,
     );
-    threadDlopenForExit = threadDlopenSupport;
     if (threadActivationRegistry) {
       threadTableReplication = createProcessTableReplicationOwner({
         generationAddress: processGenerationAddress,
@@ -4391,7 +4370,10 @@ export async function centralizedThreadWorkerMain(
     // parks this Worker forever; after slot reuse its stale atomic waiter can
     // steal the next pthread's first notify.
     if (!exited) {
-      releaseThreadTls();
+      // libc's `pthread_exit` does this, and only a thread of a direct `clone`
+      // returns here.
+      const releaseBlocks = instance.exports[LOADER_RELEASE_THREAD_BLOCKS];
+      if (typeof releaseBlocks === "function") releaseBlocks();
       sendThreadExit(memory, channelOffset, result, grouped?.wait32);
     }
   } catch (error) {

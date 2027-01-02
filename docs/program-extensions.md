@@ -744,6 +744,20 @@ block for a mapped module: the base the loader gave this thread (in a fork
 child, the forking thread's). `dlsym` of a thread-local symbol adds the symbol's
 offset to it, so each thread names its own object, as POSIX requires.
 
+A thread needs a block of its own for each library with thread-local variables
+that another thread loaded. The host maps it when it makes the library's
+instance in that thread. The mapping starts with two words of the program's pointer width: the
+address of the next such mapping of the thread, or 0, and its own length. The
+program's export `__kandelo_thread_blocks` takes the address of the
+thread's own (the program's) thread-local variables and answers where the list
+starts. It uses neither the stack nor a variable of the thread, so the host may
+call it before the thread starts. For the main thread the start is a variable of
+libc. For any other thread it is a word that the kernel reserves behind the
+thread's variables, at the next multiple of 8, and that is 0 at first. Libc's
+`pthread_exit` unmaps the whole list. The host calls the export
+`__kandelo_release_thread_blocks` for a thread that returns from its
+start routine without `pthread_exit`, as one that `clone` made directly does.
+
 **Symbols come from the dynamic symbol index only.** The SDK links
 executables and libraries with `--kandelo-table-bound-dynsym`, so the symbols
 that a library offers, or that `-rdynamic` selects, have rows in the module's

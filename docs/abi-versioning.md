@@ -6126,6 +6126,10 @@ way to do each of these:
 - **A thread's variables:** each pthread has a block of its own for them. Before,
   they shared a page with control data if they fitted there. A thread's slot has
   three pages now: fork scratch, syscall channel, channel spill.
+- **A thread's blocks for libraries:** a program that loads libraries exports
+  `__kandelo_thread_blocks` and `__kandelo_release_thread_blocks`. The blocks are
+  in a list in the thread's memory, and libc unmaps them when the thread
+  ends. Before, the host kept them and unmapped them in the thread's exit call.
 
 Every program, library and disk image must be built again. Kandelo refuses
 older programs before they run, and says so.
