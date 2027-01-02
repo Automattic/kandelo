@@ -1,7 +1,7 @@
 kind = "program"
 name = "cage-docs"
 version = "0.3.1"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = []
 
 [[host_tools]]

@@ -1,7 +1,7 @@
 kind = "program"
 name = "dosbox-pure-docs"
 version = "1.0-preview8"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = ["dosbox-pure@1.0-preview8", "bash@5.2.37", "coreutils@9.6", "kernel@0.1.0", "rootfs@0.1.0"]
 
 # Manual pages for Kandelo's dos-play launcher and dosbox-pure, its DOSBox Pure frontend, generated from what each prints for --help and

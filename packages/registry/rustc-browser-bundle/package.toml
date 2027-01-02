@@ -1,7 +1,7 @@
 kind = "program"
 name = "rustc-browser-bundle"
 version = "1.102.0-nightly-2026-12-17"
-kernel_abi = 56
+kernel_abi = 57
 arches = ["wasm32"]
 depends_on = ["rustc@1.102.0-nightly-2026-12-17"]
 

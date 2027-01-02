@@ -320,10 +320,7 @@ impl NativeRuntime {
                 function(v1::MODULE, v1::RESUME_IN_PLACE, vv)
             })
             .transpose()?;
-        // The map which `crate::resume_map` appends has the newer layout.
         if on_demand {
-            use wasm_posix_program_abi::program_extensions::resume_map_v1 as map;
-            function(map::MODULE, map::DECLARATION, vv)?;
             use wasm_posix_program_abi::program_extensions::fork_functions_v1 as functions;
             function(functions::MODULE, functions::DECLARATION, vv)?;
         }
@@ -345,7 +342,7 @@ impl NativeRuntime {
         let peek = replay(module, names::IMPORT_FRAME_PEEK, pp)?;
         // WHY: the resume slot indexes this module's own exported table, so
         // the peek comes from the interface that defines that contract rather
-        // than the ABI-56 `env` import paired with an imported table.
+        // than the older `env` import paired with an imported table.
         let resume_peek = replay(
             names::IMPORT_FORK_TABLES_MODULE,
             names::IMPORT_RESUME_PEEK,

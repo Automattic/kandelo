@@ -1,7 +1,7 @@
 kind = "program"
 name = "composer-docs"
 version = "2.10.3"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = [
   "composer@2.10.3",
   "php@8.5.13",

@@ -227,7 +227,11 @@
 /// 56: combine main's program-surface digest with kernel-owned graphics
 ///     sessions, shared contexts, acknowledged surfaces and retained storage.
 ///     One epoch covers the unpublished graphics compatibility effort.
-pub const ABI_VERSION: u32 = 56;
+/// 57: the old forms that no build produces any more are gone: earlier ways to
+///     load libraries, make system calls, capture a stack and resume a fork, and
+///     process-shared locks by requests 400 to 414. docs/abi-versioning.md
+///     ("ABI 57") lists each.
+pub const ABI_VERSION: u32 = 57;
 
 
 pub mod program_extensions;
@@ -523,42 +527,10 @@ pub mod abi {
     pub const WPK_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_CAPACITY: u32 = 4080;
     pub const WPK_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_KNOWN_FLAGS: u16 = 0;
     // Only the kernel reads and writes the references of a fork, in a layout of
-    // its own (`crates/process-runtime/src/references.rs`), which uses the
-    // owner and the magic. The rest describes what hosts wrote before. No
-    // program knows it, but each program's contract digest covers it, so it
-    // can only go with the next program ABI.
+    // its own (`crates/process-runtime/src/references.rs`).
     pub const WPK_FORK_REFERENCE_TRANSACTION_OWNER: u32 = 1;
     pub const WPK_FORK_REFERENCE_TRANSACTION_MAGIC: [u8; 4] = *b"KFRV";
-    pub const WPK_FORK_REFERENCE_TRANSACTION_VERSION: u16 = 2;
-    pub const WPK_FORK_REFERENCE_TRANSACTION_MANIFEST_SIZE: u16 = 96;
-    pub const WPK_FORK_REFERENCE_TRANSACTION_FLAG_SEALED: u32 = 1 << 0;
-    pub const WPK_FORK_REFERENCE_TRANSACTION_KNOWN_FLAGS: u32 =
-        WPK_FORK_REFERENCE_TRANSACTION_FLAG_SEALED;
     pub const WPK_FORK_REFERENCE_SEGMENT_MAGIC: [u8; 4] = *b"KFRS";
-    pub const WPK_FORK_REFERENCE_SEGMENT_HEADER_SIZE: u16 = 40;
-    pub const WPK_FORK_REFERENCE_SEGMENT_KNOWN_FLAGS: u16 = 0;
-    pub const WPK_FORK_REFERENCE_NODE_RECORD_SIZE: u16 = 48;
-    pub const WPK_FORK_REFERENCE_VECTOR_INDEX_SIZE: u16 = 16;
-    pub const WPK_FORK_REFERENCE_SECTION_NODES: u16 = 1;
-    pub const WPK_FORK_REFERENCE_SECTION_EDGES: u16 = 2;
-    pub const WPK_FORK_REFERENCE_SECTION_SCALARS: u16 = 3;
-    pub const WPK_FORK_REFERENCE_SECTION_VECTOR_INDEX: u16 = 4;
-    pub const WPK_FORK_REFERENCE_SECTION_VECTOR_ENTRIES: u16 = 5;
-    // As above: a host now writes a record for each imported global or table
-    // that it cannot make by itself (`host/src/program/fork-module-imports.ts`). These
-    // constants, and those of the table bindings below, describe one list of
-    // all of them, which nothing writes or reads any more.
-    pub const WPK_FORK_IMPORTED_GLOBAL_BINDINGS_OWNER: u32 = 2;
-    pub const WPK_FORK_IMPORTED_GLOBAL_BINDINGS_MAGIC: [u8; 4] = *b"KFBG";
-    pub const WPK_FORK_IMPORTED_GLOBAL_BINDINGS_VERSION: u16 = 1;
-    pub const WPK_FORK_IMPORTED_GLOBAL_BINDINGS_HEADER_SIZE: u16 = 24;
-    pub const WPK_FORK_IMPORTED_GLOBAL_BINDINGS_ENTRY_SIZE: u16 = 40;
-    pub const WPK_FORK_IMPORTED_GLOBAL_BINDINGS_KNOWN_FLAGS: u16 = 0;
-    pub const WPK_FORK_IMPORTED_GLOBAL_BINDING_RAW_NUMBER: u8 = 1;
-    pub const WPK_FORK_IMPORTED_GLOBAL_BINDING_RAW_BIGINT: u8 = 2;
-    pub const WPK_FORK_IMPORTED_GLOBAL_BINDING_RAW_REFERENCE: u8 = 3;
-    pub const WPK_FORK_IMPORTED_GLOBAL_BINDING_ACTIVATION_GLOBAL: u8 = 4;
-    pub const WPK_FORK_IMPORTED_GLOBAL_BINDING_BASE_IMPORT: u8 = 5;
     pub const WPK_FORK_GLOBAL_CATALOG_EXPORT_PREFIX: &str = "__wpk_fork_global_";
     pub const WPK_FORK_ACTIVATION_CONTINUATIONS_OWNER: u32 = 3;
     pub const WPK_FORK_ACTIVATION_CONTINUATIONS_MAGIC: [u8; 4] = *b"KFAC";
@@ -567,14 +539,7 @@ pub mod abi {
     pub const WPK_FORK_ACTIVATION_CONTINUATION_ENTRY_SIZE: u16 = 16;
     pub const WPK_FORK_ACTIVATION_CONTINUATIONS_KNOWN_FLAGS: u16 = 0;
     pub const WPK_FORK_ACTIVATION_CONTINUATION_ENTRY_KNOWN_FLAGS: u32 = 0;
-    pub const WPK_FORK_IMPORTED_TABLE_BINDINGS_OWNER: u32 = 4;
     pub const WPK_FORK_IMPORTED_TABLE_BINDINGS_MAGIC: [u8; 4] = *b"KFBT";
-    pub const WPK_FORK_IMPORTED_TABLE_BINDINGS_VERSION: u16 = 1;
-    pub const WPK_FORK_IMPORTED_TABLE_BINDINGS_HEADER_SIZE: u16 = 24;
-    pub const WPK_FORK_IMPORTED_TABLE_BINDINGS_ENTRY_SIZE: u16 = 24;
-    pub const WPK_FORK_IMPORTED_TABLE_BINDINGS_KNOWN_FLAGS: u16 = 0;
-    pub const WPK_FORK_IMPORTED_TABLE_BINDING_ACTIVATION_TABLE: u8 = 1;
-    pub const WPK_FORK_IMPORTED_TABLE_BINDING_BASE_IMPORT: u8 = 2;
     pub const WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX: &str = "__wpk_fork_table_";
     pub const WPK_FORK_MODULE_STATE_MIN_TABLE_PAGE_SHIFT: u8 = 4;
     pub const WPK_FORK_MODULE_STATE_MAX_TABLE_PAGE_SHIFT: u8 = 20;
@@ -699,13 +664,11 @@ pub mod abi {
     /// reaches program memory only through them and the bodies it copies, so
     /// a later rewrite of the program's memory accesses (shared-memory
     /// translation) applies to resume as well. With
-    /// `WPK_FORK_RESUME_MAP_FLAG_CONTINUATIONS`, the indices of what
+    /// `WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS`, the indices of what
     /// guest-local continuations resume through follow: the enter transport,
-    /// the site runner and the suspend function, the site table and the
-    /// cursor global. With `WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS`
-    /// instead, they are the enter transport, the site runner, the site
-    /// table, the cursor global, the functions that free a restored frame and
-    /// find the next caller, and the tag that unwinds a capture. With
+    /// the site runner, the site table, the cursor global, the functions that
+    /// free a restored frame and find the next caller, and the tag that
+    /// unwinds a capture. With
     /// `WPK_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS` they are the same
     /// without the enter transport and the site runner.
     /// Then, without `WPK_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES`, the count of functions
@@ -743,27 +706,13 @@ pub mod abi {
     /// stack starts. The instrumenter writes that code so that a rule finds it
     /// (`crates/fork-resume/src/landing.rs`), which is part of this format.
     ///
-    /// Version 6 writes the function index itself, a region count after the
-    /// call count, and every field. For each call it writes where that code
-    /// starts (minus the previous call's end), where the call's own code
-    /// starts (minus that) and where it ends (minus that), and after the calls
-    /// two integers for each region, which readers skip.
-    ///
-    /// A module whose map has the newest version imports
-    /// `program_extensions::resume_map_v1`, which hosts that only read the
-    /// older one refuse. See
-    /// `docs/plans/2026-12-18-on-demand-fork-resume-design.md`.
+    /// See `docs/plans/2026-12-18-on-demand-fork-resume-design.md`.
     pub const WPK_FORK_RESUME_MAP_SECTION: &str = "kandelo.wpk_fork.resume_map";
     pub const WPK_FORK_RESUME_MAP_MAGIC: [u8; 4] = *b"KFRM";
     pub const WPK_FORK_RESUME_MAP_VERSION: u16 = 7;
-    /// The version before, which generators still read: programs built with it
-    /// are installed in users' computers.
-    pub const WPK_FORK_RESUME_MAP_VERSION_6: u16 = 6;
     pub const WPK_FORK_RESUME_MAP_HEADER_SIZE: usize = 8;
-    /// The program links the SDK's guest-local continuations.
-    pub const WPK_FORK_RESUME_MAP_FLAG_CONTINUATIONS: u16 = 1 << 0;
-    /// The same, resumed one frame at a time (`kandelo.continuation-resume.v2`
-    /// and later).
+    /// The program links the SDK's guest-local continuations, which resume one
+    /// frame at a time (`kandelo.continuation-resume.v3`).
     pub const WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS: u16 = 1 << 1;
     /// A side module whose functions can be saved in the program's
     /// continuations (`kandelo.continuation-library.v1`). The map names the

@@ -1,7 +1,7 @@
 kind = "program"
 name = "help2man-docs"
 version = "1.49.3"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = []
 
 # Upstream manual pages for the `help2man` package.

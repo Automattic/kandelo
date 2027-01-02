@@ -1,7 +1,7 @@
 kind = "program"
 name = "zigcli-docs"
 version = "0.7.0-dev.20261009"
-kernel_abi = 56
+kernel_abi = 57
 arches = ["wasm32"]
 depends_on = ["zigcli@0.7.0-dev.20261009", "kernel@0.1.0", "rootfs@0.1.0"]
 

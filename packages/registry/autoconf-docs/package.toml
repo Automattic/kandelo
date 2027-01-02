@@ -1,7 +1,7 @@
 kind = "program"
 name = "autoconf-docs"
 version = "2.73"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = []
 
 # Upstream manual pages for the `autoconf` package.

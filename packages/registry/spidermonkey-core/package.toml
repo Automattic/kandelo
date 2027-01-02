@@ -1,7 +1,7 @@
 kind = "library"
 name = "spidermonkey-core"
 version = "153.7.0esr"
-kernel_abi = 56
+kernel_abi = 57
 arches = ["wasm32"]
 depends_on = ["libcxx@23.1.3"]
 

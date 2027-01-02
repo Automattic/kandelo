@@ -2,7 +2,7 @@
 kind = "program"
 name = "node-browser-bundle"
 version = "0.1.0"
-kernel_abi = 56
+kernel_abi = 57
 arches = ["wasm32"]
 depends_on = ["node@0.1.0", "node-amaro@1.1.11", "node-undici-llhttp@9.3.1"]
 

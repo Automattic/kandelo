@@ -22,7 +22,7 @@ version = "2.8.0"
 # and never runs `make install`. Upstream would have put its header in
 # include/syslog/syslog.h, a subdirectory, so it could not have shadowed
 # musl's <syslog.h> in any case.
-kernel_abi = 56
+kernel_abi = 57
 depends_on = []
 
 [source]

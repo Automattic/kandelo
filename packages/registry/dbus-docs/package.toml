@@ -1,7 +1,7 @@
 kind = "program"
 name = "dbus-docs"
 version = "1.14.10"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = []
 
 [[host_tools]]

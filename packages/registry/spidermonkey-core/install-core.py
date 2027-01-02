@@ -102,7 +102,7 @@ def install(obj, output, source, patch_receipt):
     private_manifest = output / 'share/kandelo/spidermonkey-private-headers.json'
     private_manifest.parent.mkdir(parents=True, exist_ok=True)
     private_manifest.write_text(json.dumps({
-        'schema': 1, 'engineVersion': '153.7.0esr', 'programAbi': 56,
+        'schema': 1, 'engineVersion': '153.7.0esr', 'programAbi': 57,
         'sourceArchiveSha256': provenance['sourceArchiveSha256'],
         'engineLibraries': records, 'headers': list(private_records.values()),
         'includeDirectory': 'include/mozjs-153/internal',
@@ -112,7 +112,7 @@ def install(obj, output, source, patch_receipt):
     identity = output / 'share/kandelo/spidermonkey-core.json'
     identity.parent.mkdir(parents=True, exist_ok=True)
     identity.write_text(json.dumps({'schema': 1, 'engine': 'SpiderMonkey',
-                                   'engineVersion': '153.7.0esr', 'programAbi': 56,
+                                   'engineVersion': '153.7.0esr', 'programAbi': 57,
                                    'target': 'wasm32-unknown-kandelo', 'shellIncluded': False,
                                    'sourceArchiveSha256': '7f8715ee7de2cf36a156216a9b1c7f26d1653010e65793bb2fce66e12edb6ea0',
                                    'libraries': records, 'buildInfo': config,

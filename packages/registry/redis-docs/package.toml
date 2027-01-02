@@ -1,7 +1,7 @@
 kind = "program"
 name = "redis-docs"
 version = "7.2.5"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = ["redis@7.2.5", "kernel@0.1.0", "rootfs@0.1.0"]
 
 # Manual page for redis-cli, generated from what the program

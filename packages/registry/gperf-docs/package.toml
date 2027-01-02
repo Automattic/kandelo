@@ -1,7 +1,7 @@
 kind = "program"
 name = "gperf-docs"
 version = "3.3"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = []
 
 # Upstream manual pages for the `gperf` package.

@@ -639,7 +639,7 @@ mod tests {
     #[test]
     fn grouped_support_admits_the_fork_tables_extension() {
         // A fork-instrumented grouped executable owns its resume table and
-        // imports the fork-tables accessors instead of the ABI-56 env tables.
+        // imports the fork-tables accessors instead of the older env tables.
         let bytes = module(
             &format!(
                 r#"{IMPORT}

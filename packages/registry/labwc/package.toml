@@ -5,7 +5,7 @@ kind = "program"
 # Upstream release commit: 97f28877a343e062f3178d201f0248cd9c2610cf
 name = "labwc"
 version = "0.20.2"
-kernel_abi = 56
+kernel_abi = 57
 arches = ["wasm32"]
 depends_on = [
   "wlroots@0.20.2",

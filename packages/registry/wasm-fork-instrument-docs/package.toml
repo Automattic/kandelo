@@ -1,7 +1,7 @@
 kind = "program"
 name = "wasm-fork-instrument-docs"
 version = "0.1.0"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = ["wasm-fork-instrument@0.1.0", "kernel@0.1.0", "rootfs@0.1.0"]
 
 # Manual pages for wasm-fork-instrument, Kandelo's fork instrumentation tool, generated from what each prints for --help and

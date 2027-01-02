@@ -12,7 +12,7 @@
 //! which this translator rewrites like any other source function.
 use anyhow::{Context, Result, ensure};
 use fork_resume::Program;
-use fork_resume::map::{self, ContinuationResume};
+use fork_resume::map;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use wasm_encoder as enc;
@@ -44,12 +44,6 @@ pub(crate) fn source_map<'a>(
     let Some(data) = found else {
         return Ok(None);
     };
-    // The output gets a map of the newest version, which only a source that
-    // has one declares (`program_extensions::resume_map_v1`).
-    ensure!(
-        data.get(4..6) == Some(&abi::WPK_FORK_RESUME_MAP_VERSION.to_le_bytes()),
-        "fork instrumentation wrote an older resume map; instrument the program again"
-    );
     ensure!(
         matches!(exports.get(functions::LOOKUP), Some((wasmparser::ExternalKind::Func, _))),
         "fork instrumentation wrote tables of the program's functions; instrument the program again"
@@ -114,16 +108,8 @@ pub(crate) fn attach(
             enter: function(dispatcher.enter),
             run: function(dispatcher.run),
         }),
-        resume: match named.resume {
-            ContinuationResume::Stack { suspend } => ContinuationResume::Stack {
-                suspend: function(suspend),
-            },
-            ContinuationResume::Frame { restored, leave, unwind } => ContinuationResume::Frame {
-                restored: function(restored),
-                leave: function(leave),
-                unwind,
-            },
-        },
+        restored: function(named.restored),
+        leave: function(named.leave),
         ..named
     });
     let functions = map::Functions {

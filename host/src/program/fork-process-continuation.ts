@@ -12,11 +12,8 @@ import {
   WPK_FORK_RESUME_IMPORT_TABLE,
 } from "../generated/abi";
 import {
-  CONTINUATION_RESUME2_MODULE,
-  CONTINUATION_RESUME2_SITES,
-  CONTINUATION_RESUME3_MODULE,
-  CONTINUATION_RESUME3_SITES,
-  FORK_RESUME_CONTINUATION_SITES,
+  CONTINUATION_RESUME_MODULE,
+  CONTINUATION_RESUME_SITES,
   FORK_RESUME_FRAME_COMMIT,
   FORK_RESUME_FRAME_RESERVE,
   FORK_RESUME_IN_PLACE,
@@ -36,13 +33,6 @@ const FRAME_NEXT = "__wpk_fork_frame_next";
  * sites, at `sites`, of module instance `activation` of the process.
  */
 export type ContinuationSitesImport = (activation: number, sites: number, count: number) => number;
-
-/** The same import of the earlier versions, whose sites are the program's. */
-export function programContinuationSites(
-  resolve: ContinuationSitesImport,
-): (sites: number, count: number) => number {
-  return (sites, count) => resolve(0, sites, count);
-}
 
 /** Where a Worker's fork is. */
 export type ForkPhase = "idle" | "capture" | "sealed-parent" | "parent-replay" | "child-replay" | "abort-replay";
@@ -151,7 +141,7 @@ export class ForkProcessContinuationCoordinator {
    * The `kandelo.fork-resume.v1` namespace for one activation: the same
    * frame storage as the `env` imports, for an on-demand program, whose
    * frames generated code resumes. It has no replay imports. With it, the
-   * `kandelo.continuation-resume` namespaces, which such a program declares
+   * `kandelo.continuation-resume.v3` namespace, which such a program declares
    * beside it for its guest-local continuations.
    */
   forkResumeImports(
@@ -165,17 +155,9 @@ export class ForkProcessContinuationCoordinator {
         [FORK_RESUME_FRAME_RESERVE]: reserve,
         [FORK_RESUME_FRAME_COMMIT]: commit,
         ...(resumeInPlace ? { [FORK_RESUME_IN_PLACE]: resumeInPlace } : {}),
-        ...(continuationSites
-          ? { [FORK_RESUME_CONTINUATION_SITES]: programContinuationSites(continuationSites) }
-          : {}),
       },
       ...(continuationSites
-        ? {
-            [CONTINUATION_RESUME2_MODULE]: {
-              [CONTINUATION_RESUME2_SITES]: programContinuationSites(continuationSites),
-            },
-            [CONTINUATION_RESUME3_MODULE]: { [CONTINUATION_RESUME3_SITES]: continuationSites },
-          }
+        ? { [CONTINUATION_RESUME_MODULE]: { [CONTINUATION_RESUME_SITES]: continuationSites } }
         : {}),
     };
   }

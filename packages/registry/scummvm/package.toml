@@ -14,7 +14,7 @@
 kind = "program"
 name = "scummvm"
 version = "2026.3.0"
-kernel_abi = 56
+kernel_abi = 57
 # The engine's -lEGL -lGLESv2 reach the SDK sysroot's Rust GL driver (Rust
 # GPU slice 8, ruling F16; the plugin build since slice 7 Task 9).
 depends_on = [

@@ -1028,7 +1028,7 @@ impl CombinedRuntime {
         )?;
         if on_demand {
             module.export(
-                wasm_posix_program_abi::program_extensions::fork_resume_v1::CONTINUATION_SITES_TABLE,
+                wasm_posix_program_abi::program_extensions::continuation_resume_v3::SITES_TABLE,
                 wasm_encoder::ExportKind::Table,
                 table,
             )?;

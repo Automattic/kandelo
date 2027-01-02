@@ -1,7 +1,7 @@
 kind = "program"
 name = "meson-docs"
 version = "1.12.1"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = []
 
 # Upstream manual page for the `meson` package.

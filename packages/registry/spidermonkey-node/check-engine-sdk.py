@@ -32,7 +32,7 @@ def prepare(args):
     core = json.loads(core_path.read_text())
     bridge = json.loads(bridge_path.read_text())
     common = {'schema': 1, 'engine': 'SpiderMonkey', 'engineVersion': '153.7.0esr',
-              'target': 'wasm32-unknown-kandelo', 'programAbi': 56}
+              'target': 'wasm32-unknown-kandelo', 'programAbi': 57}
     require(core, {**common, 'shellIncluded': False,
                    'sourceArchiveSha256': '7f8715ee7de2cf36a156216a9b1c7f26d1653010e65793bb2fce66e12edb6ea0'})
     require(bridge, {**common, 'legacyFrontendIncluded': False, 'nodeVersion': '26.13.0',

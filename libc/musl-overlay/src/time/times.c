@@ -5,8 +5,7 @@
 
 /* Kandelo: musl issues SYS_times, which the kernel does not route. Answering
  * here from getrusage and the monotonic clock gives the same numbers without
- * a new syscall descriptor, which would change the ABI-56 program surface
- * (docs/persistent-program-compatibility.md). Clock ticks are
+ * a system call of its own. Clock ticks are
  * sysconf(_SC_CLK_TCK), 100 per second. */
 
 #define TICKS_PER_SEC 100

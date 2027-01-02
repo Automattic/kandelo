@@ -1,7 +1,7 @@
 kind = "program"
 name = "d-browser-bundle"
 version = "1.43.0"
-kernel_abi = 56
+kernel_abi = 57
 arches = ["wasm32"]
 depends_on = ["ldc@1.43.0"]
 

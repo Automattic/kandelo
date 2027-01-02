@@ -1,7 +1,7 @@
 kind = "program"
 name = "curl"
 version = "8.11.1"
-kernel_abi = 56
+kernel_abi = 57
 # curl and libcurl come from the same upstream build graph, but they are
 # separate resolver packages. This transaction delegates to
 # build-libcurl.sh in `curl` package mode and publishes only curl.wasm. Keep

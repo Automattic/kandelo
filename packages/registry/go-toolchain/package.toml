@@ -1,7 +1,7 @@
 kind = "program"
 name = "go-toolchain"
 version = "1.28-devel"
-kernel_abi = 56
+kernel_abi = 57
 arches = ["wasm32"]
 
 [source]

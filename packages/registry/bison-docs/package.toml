@@ -1,7 +1,7 @@
 kind = "program"
 name = "bison-docs"
 version = "3.8.2"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = []
 
 # Upstream manual pages for the `bison` package.

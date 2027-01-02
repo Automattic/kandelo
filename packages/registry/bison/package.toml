@@ -1,7 +1,7 @@
 kind = "program"
 name = "bison"
 version = "3.8.2"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = []
 
 # GNU Bison. It runs the guest's /usr/bin/m4 to expand its skeletons, which

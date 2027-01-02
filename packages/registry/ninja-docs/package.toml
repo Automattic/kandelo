@@ -1,7 +1,7 @@
 kind = "program"
 name = "ninja-docs"
 version = "1.13.2"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = ["ninja@1.13.2", "kernel@0.1.0", "rootfs@0.1.0"]
 
 # Manual page for ninja, generated from what the program prints for

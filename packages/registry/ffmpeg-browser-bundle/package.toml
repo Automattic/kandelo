@@ -1,7 +1,7 @@
 kind = "program"
 name = "ffmpeg-browser-bundle"
 version = "9.0"
-kernel_abi = 56
+kernel_abi = 57
 arches = ["wasm32"]
 depends_on = ["ffmpeg@9.0"]
 

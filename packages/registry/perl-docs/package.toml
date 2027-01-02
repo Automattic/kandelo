@@ -1,7 +1,7 @@
 kind = "program"
 name = "perl-docs"
 version = "5.40.3"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = []
 
 # Upstream manual pages for the `perl` package (perl), generated

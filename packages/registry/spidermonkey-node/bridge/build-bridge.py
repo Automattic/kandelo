@@ -40,7 +40,7 @@ def build(args):
     root, work, core, output = args.repository, args.work, args.core, args.output
     identity_path = core / 'share/kandelo/spidermonkey-core.json'
     identity = json.loads(identity_path.read_text())
-    for key, value in {'engineVersion': '153.7.0esr', 'programAbi': 56,
+    for key, value in {'engineVersion': '153.7.0esr', 'programAbi': 57,
                        'target': 'wasm32-unknown-kandelo', 'shellIncluded': False,
                        'sourceArchiveSha256': '7f8715ee7de2cf36a156216a9b1c7f26d1653010e65793bb2fce66e12edb6ea0'}.items():
         if type(identity.get(key)) is not type(value) or identity.get(key) != value:
@@ -395,7 +395,7 @@ Cflags: -I${includedir}
     metadata.parent.mkdir(parents=True)
     metadata.write_text(json.dumps({
         'schema': 1, 'engine': 'SpiderMonkey', 'engineVersion': '153.7.0esr',
-        'nodeVersion': '26.13.0', 'programAbi': 56,
+        'nodeVersion': '26.13.0', 'programAbi': 57,
         'target': 'wasm32-unknown-kandelo', 'legacyFrontendIncluded': False,
         'engineIdentitySha256': digest(identity_path),
         'privateHeaderManifestSha256': identity['privateHeaderManifestSha256'],

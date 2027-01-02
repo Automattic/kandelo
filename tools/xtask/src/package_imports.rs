@@ -327,17 +327,12 @@ fn startup_failures(facts: &Imports) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wasm_posix_shared::program_extensions::{stack_v1, stack_v2};
+    use wasm_posix_shared::program_extensions::stack_v2 as stack;
 
     #[test]
     fn published_programs_use_the_same_versioned_extension_policy_as_runtime_loading() {
-        for ((memory, pointer), (module, name)) in [("", "i32"), ("i64", "i64")]
-            .into_iter()
-            .flat_map(|width| {
-                [(stack_v1::MODULE, stack_v1::IMPORT), (stack_v2::MODULE, stack_v2::IMPORT)]
-                    .map(|extension| (width, extension))
-            })
-        {
+        for (memory, pointer) in [("", "i32"), ("i64", "i64")] {
+            let (module, name) = (stack::MODULE, stack::IMPORT);
             let bytes = wat::parse_str(format!(
                 r#"(module
                 (import "env" "memory" (memory {memory} 1))
@@ -353,62 +348,56 @@ mod tests {
         for (module, name, kind, memory) in [
             (
                 "kandelo.stack.v3",
-                stack_v2::IMPORT,
+                stack::IMPORT,
                 "func (param i32 i32 i32) (result i32)",
                 "(memory 1)",
             ),
             (
-                stack_v2::MODULE,
-                stack_v1::IMPORT,
+                "kandelo.stack.v1",
+                "__kandelo_stack_capture_v1",
                 "func (param i32 i32 i32) (result i32)",
                 "(memory 1)",
             ),
+            (stack::MODULE, "unknown", "func", "(memory 1)"),
             (
-                "env",
-                stack_v2::IMPORT,
-                "func (param i32 i32 i32) (result i32)",
-                "(memory 1)",
-            ),
-            (stack_v1::MODULE, "unknown", "func", "(memory 1)"),
-            (
-                stack_v1::MODULE,
-                stack_v1::IMPORT,
+                stack::MODULE,
+                stack::IMPORT,
                 "global i32",
                 "(memory 1)",
             ),
             (
-                stack_v1::MODULE,
-                stack_v1::IMPORT,
+                stack::MODULE,
+                stack::IMPORT,
                 "func (param i64 i32 i32) (result i32)",
                 "(memory 1)",
             ),
             (
-                stack_v1::MODULE,
-                stack_v1::IMPORT,
+                stack::MODULE,
+                stack::IMPORT,
                 "func (param i32 i32) (result i32)",
                 "(memory 1)",
             ),
             (
-                stack_v1::MODULE,
-                stack_v1::IMPORT,
+                stack::MODULE,
+                stack::IMPORT,
                 "func (param i32 i32 i32) (result i64)",
                 "(memory 1)",
             ),
             (
-                stack_v1::MODULE,
-                stack_v1::IMPORT,
+                stack::MODULE,
+                stack::IMPORT,
                 "func (param i32 i32 i32) (result i32)",
                 "",
             ),
             (
-                stack_v1::MODULE,
-                stack_v1::IMPORT,
+                stack::MODULE,
+                stack::IMPORT,
                 "func (param i32 i32 i32) (result i32)",
                 "(memory 1) (memory 1)",
             ),
             (
                 "env",
-                stack_v1::IMPORT,
+                stack::IMPORT,
                 "func (param i32 i32 i32) (result i32)",
                 "(memory 1)",
             ),

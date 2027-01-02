@@ -100,7 +100,6 @@ export interface CapturedStack {
   readonly text: string;
   /** Whether each frame of Wasm is the program's, and no library's. */
   readonly known: boolean;
-  readonly version: 1 | 2;
   /** At most as many bytes as the response window has. */
   readonly capacity: number;
   readonly maximumFrames: number;
@@ -367,7 +366,7 @@ export class ForkResumeServiceClient {
     throw new Error(`${label}: the fork resume generator kept asking for programs`);
   }
 
-  /** The packet of `kandelo.stack.v1` or `.v2` for a captured stack. */
+  /** The packet of `kandelo.stack.v2` for a captured stack. */
   namedStack(stack: CapturedStack, program: () => ProgramBytes): Uint8Array {
     for (const bytes of [undefined, program]) {
       const channel = this.#open();

@@ -723,7 +723,7 @@ mod tests {
     use crate::syscalls::{sys_close, sys_dup, sys_fstat, sys_ioctl_local, sys_lseek, sys_read};
     use core::mem::size_of;
 
-    const ORDINARY: &[u8] = include_bytes!("../../../abi/program-fixtures/v56/echo.wasm");
+    const ORDINARY: &[u8] = include_bytes!("../../../abi/program-fixtures/v57/echo.wasm");
     const SIZE: u64 = 4 * GRANULE_BYTES;
 
     fn bytes_of<T: Copy>(value: T) -> alloc::vec::Vec<u8> {

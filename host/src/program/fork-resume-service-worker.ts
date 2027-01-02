@@ -184,7 +184,7 @@ export class ForkResumeService {
       const at = exports.wr_text(text.byteLength) >>> 0;
       new Uint8Array(memory.buffer).set(text, at);
       const length = exports.wr_stack(
-        text.byteLength, stack.known ? 1 : 0, stack.version, stack.capacity, stack.maximumFrames,
+        text.byteLength, stack.known ? 1 : 0, stack.capacity, stack.maximumFrames,
       ) >>> 0;
       return copy(exports.wr_record(), new Uint8Array(length));
     } catch (error) {

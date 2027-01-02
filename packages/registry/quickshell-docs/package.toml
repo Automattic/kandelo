@@ -1,7 +1,7 @@
 kind = "program"
 name = "quickshell-docs"
 version = "0.3.2"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = ["quickshell@0.3.2", "kernel@0.1.0", "rootfs@0.1.0"]
 
 # Manual pages for quickshell, which Quickshell ships without a manual page, generated from what each prints for --help and

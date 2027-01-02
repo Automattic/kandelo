@@ -1,7 +1,7 @@
 kind = "program"
 name = "sed"
 version = "4.9"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = []
 
 [source]

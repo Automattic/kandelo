@@ -1,7 +1,7 @@
 kind = "program"
 name = "ldc"
 version = "1.43.0"
-kernel_abi = 56
+kernel_abi = 57
 arches = ["wasm32"]
 # The in-guest D toolchain: LDC 1.43.0 with DRuntime and Phobos for
 # wasm32-unknown-kandelo-musl, and DUB 1.43.0, as LDC's own releases ship

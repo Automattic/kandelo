@@ -1,7 +1,7 @@
 kind = "program"
 name = "meson"
 version = "1.12.1"
-kernel_abi = 56
+kernel_abi = 57
 # The guest Python that runs Meson.
 depends_on = ["python-browser-bundle@3.13.3"]
 

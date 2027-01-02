@@ -1,7 +1,7 @@
 kind = "library"
 name = "toywasm-core"
 version = "0.0.0-rev.964e182c"
-kernel_abi = 56
+kernel_abi = 57
 arches = ["wasm32"]
 depends_on = []
 

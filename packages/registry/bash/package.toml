@@ -1,7 +1,7 @@
 kind = "program"
 name = "bash"
 version = "5.2.37"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = ["ncurses@6.5"]
 
 [source]

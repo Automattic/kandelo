@@ -36,7 +36,7 @@ import {
   WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET_64,
   WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET,
 } from "../generated/abi";
-import { FORK_RESUME_CONTINUATION_SITES_TABLE } from "../generated/program-extensions";
+import { CONTINUATION_RESUME_SITES_TABLE } from "../generated/program-extensions";
 import { moduleFunctions } from "./fork-function-catalog";
 import { processDataView, type ProcessMemorySource } from "./process-memory-views";
 import { forkResumeShapeKey, type ForkResumeClientStack } from "./fork-resume-service";
@@ -617,9 +617,9 @@ export function resolveContinuationSites(options: ContinuationSitesOptions): num
     throw new Error(`${label}: a fiber (guest-local continuation) resumed in a library that was closed`);
   }
   // Only the main program links the continuations, so it has the table.
-  const table = main.instance.exports[FORK_RESUME_CONTINUATION_SITES_TABLE];
+  const table = main.instance.exports[CONTINUATION_RESUME_SITES_TABLE];
   if (!(table instanceof WebAssembly.Table)) {
-    throw new Error(`${label}: on-demand program exports no ${FORK_RESUME_CONTINUATION_SITES_TABLE} table`);
+    throw new Error(`${label}: on-demand program exports no ${CONTINUATION_RESUME_SITES_TABLE} table`);
   }
   const view = processDataView(options.memory);
   const address = options.sites >>> 0;

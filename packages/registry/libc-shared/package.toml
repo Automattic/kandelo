@@ -5,7 +5,7 @@
 kind = "program"
 name = "libc-shared"
 version = "1.2.5"
-kernel_abi = 56
+kernel_abi = 57
 arches = ["wasm32"]
 depends_on = []
 

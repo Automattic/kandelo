@@ -4,17 +4,14 @@ use alloc::{format, string::String, vec::Vec};
 use wasmparser::{Parser, Payload, TypeRef};
 use wasm_posix_program_abi::program_extensions::{
     clock_v1 as clock, extension_import, is_extension_import_name, kgpu_v2 as kgpu2, klog_v1 as klog,
-    stack_v1 as stack, stack_v2 as stack2,
+    stack_v2 as stack,
     memory_group_growth_v1 as growth, stat_cache_v1 as stat_cache,
     loader_v1 as loader, loader_v2 as loader2, loader_v3 as loader3, psync_v1 as psync, stack_fault_v1 as stack_fault,
     fork_tables_v1 as fork_tables, memgroup_v1 as memgroup, syscall_submit_v1 as syscall_submit,
     syscall_submit_v2 as syscall_submit2,
-    fork_resume_v1 as fork_resume, continuation_resume_v1 as continuation_resume,
-    continuation_resume_v2 as continuation_resume2, continuation_resume_v3 as continuation_resume3,
+    fork_resume_v1 as fork_resume, continuation_resume_v3 as continuation_resume,
     continuation_library_v1 as continuation_library, fork_functions_v1 as fork_functions,
-    resume_map_v1 as resume_map,
-    ABI56_LOADER_IMPORTS,
-    RESERVED_MODULE_PREFIX,
+    ABI56_LOADER_IMPORTS, RESERVED_MODULE_PREFIX,
 };
 
 pub fn uses_abi56_loader(facts: &ArtifactFacts) -> bool {
@@ -25,7 +22,6 @@ pub fn uses_abi56_loader(facts: &ArtifactFacts) -> bool {
 
 pub const IMPLEMENTED: &[&str] = &[
     stack::MODULE,
-    stack2::MODULE,
     klog::MODULE,
     kgpu2::MODULE,
     loader::MODULE,
@@ -38,26 +34,23 @@ pub const IMPLEMENTED: &[&str] = &[
     fork_tables::MODULE,
     fork_resume::MODULE,
     continuation_resume::MODULE,
-    continuation_resume2::MODULE,
-    continuation_resume3::MODULE,
     continuation_library::MODULE,
-    resume_map::MODULE,
     fork_functions::MODULE,
     memgroup::MODULE,
     syscall_submit::MODULE,
     syscall_submit2::MODULE,
 ];
 
-/// The ABI-56 `env` table and resume import that `kandelo.fork-tables.v1`
+/// The older `env` table and resume import that `kandelo.fork-tables.v1`
 /// replaces. A module uses one form or the other, never both.
-const ABI56_FORK_TABLE_IMPORTS: &[&str] = &[
+const OLDER_FORK_TABLE_IMPORTS: &[&str] = &[
     wasm_posix_program_abi::abi::WPK_FORK_RESUME_IMPORT_TABLE,
     wasm_posix_program_abi::abi::WPK_FORK_RESUME_IMPORT_PEEK,
     wasm_posix_program_abi::abi::WPK_FORK_REFERENCE_IMPORT_GC_TRANSIT,
 ];
 
 /// Whether an artifact owns its fork resume table through
-/// `kandelo.fork-tables.v1` instead of importing the ABI-56 `env` table.
+/// `kandelo.fork-tables.v1` instead of importing the older `env` table.
 pub fn declares_fork_tables(facts: &ArtifactFacts) -> bool {
     facts
         .import_descriptors
@@ -68,10 +61,10 @@ pub fn declares_fork_tables(facts: &ArtifactFacts) -> bool {
 fn describe_fork_tables_failures(facts: &ArtifactFacts, failures: &mut Vec<String>) {
     if facts.import_descriptors.iter().any(|import| {
         import.module == wasm_posix_program_abi::abi::WPK_FORK_FRAME_IMPORT_MODULE
-            && ABI56_FORK_TABLE_IMPORTS.contains(&import.name.as_str())
+            && OLDER_FORK_TABLE_IMPORTS.contains(&import.name.as_str())
     }) {
         failures.push(format!(
-            "artifact mixes ABI-56 fork table imports with {}",
+            "artifact mixes older fork table imports with {}",
             fork_tables::MODULE
         ));
     }
@@ -193,18 +186,6 @@ fn describe_fork_resume_failures(facts: &ArtifactFacts, failures: &mut Vec<Strin
             fork_resume::IN_PLACE_TABLE
         ));
     }
-    // A program with guest-local continuations names the table their resume
-    // code goes in.
-    if facts.import_descriptors.iter().any(|import| {
-        import.module == fork_resume::MODULE && import.name == fork_resume::CONTINUATION_SITES
-    }) && !exports_funcref_table(facts, fork_resume::CONTINUATION_SITES_TABLE, 1)
-    {
-        failures.push(format!(
-            "{} requires one exported 32-bit funcref table {} of at least one slot",
-            fork_resume::CONTINUATION_SITES,
-            fork_resume::CONTINUATION_SITES_TABLE
-        ));
-    }
 }
 
 fn exports_funcref_table(facts: &ArtifactFacts, name: &str, minimum: u64) -> bool {
@@ -281,51 +262,16 @@ fn describe_continuation_resume_failures(
     supported: &[&str],
     failures: &mut Vec<String>,
 ) {
-    let declares = |module: &str| {
-        supported.contains(&module)
-            && facts
-                .import_descriptors
-                .iter()
-                .any(|import| import.module == module)
-    };
-    let whole_stack = declares(continuation_resume::MODULE);
-    let by_function: Vec<&str> = [continuation_resume2::MODULE, continuation_resume3::MODULE]
-        .into_iter()
-        .filter(|module| declares(module))
-        .collect();
-    // One resume map describes one way of resuming, so a program declares one.
-    let conflict = |module: &str, other: &str| format!("artifact mixes {module} with {other}");
-    if whole_stack && declares_fork_resume(facts) {
-        failures.push(conflict(continuation_resume::MODULE, fork_resume::MODULE));
+    let module = continuation_resume::MODULE;
+    if !supported.contains(&module) || !facts.import_descriptors.iter().any(|import| import.module == module) {
+        return;
     }
-    if let [first, second] = by_function[..] {
-        failures.push(conflict(first, second));
-    }
-    let by_fork_resume = facts.import_descriptors.iter().any(|import| {
-        import.module == fork_resume::MODULE && import.name == fork_resume::CONTINUATION_SITES
-    });
-    for module in by_function {
-        if whole_stack {
-            failures.push(conflict(continuation_resume::MODULE, module));
-        }
-        if by_fork_resume {
-            failures.push(conflict(module, fork_resume::CONTINUATION_SITES));
-        }
-    }
-    for (module, table) in [
-        (continuation_resume::MODULE, continuation_resume::SITES_TABLE),
-        (continuation_resume2::MODULE, continuation_resume2::SITES_TABLE),
-        (continuation_resume3::MODULE, continuation_resume3::SITES_TABLE),
-    ] {
-        if !declares(module) {
-            continue;
-        }
-        describe_resume_map_failures(facts, module, failures);
-        if !exports_funcref_table(facts, table, 1) {
-            failures.push(format!(
-                "{module} requires one exported 32-bit funcref table {table} of at least one slot"
-            ));
-        }
+    describe_resume_map_failures(facts, module, failures);
+    let table = continuation_resume::SITES_TABLE;
+    if !exports_funcref_table(facts, table, 1) {
+        failures.push(format!(
+            "{module} requires one exported 32-bit funcref table {table} of at least one slot"
+        ));
     }
 }
 
@@ -368,9 +314,7 @@ pub fn loader_version(facts: &ArtifactFacts) -> Option<u8> {
 /// continuations, and the program has no part in a fork.
 pub fn resumes_continuations_alone(facts: &ArtifactFacts) -> bool {
     let imports = |module: &str| facts.import_descriptors.iter().any(|entry| entry.module == module);
-    imports(continuation_resume::MODULE)
-        || ((imports(continuation_resume2::MODULE) || imports(continuation_resume3::MODULE))
-            && !imports(fork_resume::MODULE))
+    imports(continuation_resume::MODULE) && !imports(fork_resume::MODULE)
 }
 
 /// Whether a program that loads libraries suspends guest-local continuations
@@ -380,9 +324,7 @@ pub fn resumes_continuations_alone(facts: &ArtifactFacts) -> bool {
 /// exports, and one built before `kandelo.continuation-library.v1` not at all.
 pub fn suspends_continuations(facts: &ArtifactFacts) -> bool {
     facts.import_descriptors.iter().any(|entry| {
-        [continuation_resume::MODULE, continuation_resume2::MODULE, continuation_resume3::MODULE]
-            .contains(&entry.module.as_str())
-            || (entry.module == fork_resume::MODULE && entry.name == fork_resume::CONTINUATION_SITES)
+        entry.module == continuation_resume::MODULE
     }) || facts.exports.contains_key(continuation_library::KIND)
 }
 
@@ -462,14 +404,8 @@ pub fn describe_failures(facts: &ArtifactFacts, supported: &[&str]) -> Vec<Strin
             Some(fork_resume::function)
         } else if import.module == continuation_resume::MODULE {
             Some(continuation_resume::function)
-        } else if import.module == continuation_resume2::MODULE {
-            Some(continuation_resume2::function)
-        } else if import.module == continuation_resume3::MODULE {
-            Some(continuation_resume3::function)
         } else if import.module == continuation_library::MODULE {
             Some(continuation_library::function)
-        } else if import.module == resume_map::MODULE {
-            Some(resume_map::function)
         } else if import.module == fork_functions::MODULE {
             Some(fork_functions::function)
         } else {
@@ -606,7 +542,7 @@ mod tests {
         // The program's own function table stays at index 0.
         assert_eq!(facts.imported_table_count, 0);
 
-        // The ABI-56 env form needs no extension support.
+        // The older env form needs no extension support.
         let old = r#"(import "env" "__wpk_fork_resume_table" (table 1 funcref))
                      (import "env" "__wpk_fork_ref_gc_transit" (table 1 anyref))
                      (import "env" "__wpk_fork_resume_peek" (func (param i32) (result i32)))"#;
@@ -676,14 +612,13 @@ mod tests {
         for (module, name, kind) in [
             (
                 "kandelo.stack.v3",
-                stack2::IMPORT,
+                stack::IMPORT,
                 "func (param i32 i32 i32) (result i32)",
             ),
             // Each version supplies only its own import.
-            (stack2::MODULE, stack::IMPORT, "func (param i32 i32 i32) (result i32)"),
-            (stack::MODULE, stack2::IMPORT, "func (param i32 i32 i32) (result i32)"),
-            ("env", stack2::IMPORT, "func (param i32 i32 i32) (result i32)"),
-            (stack2::MODULE, stack2::IMPORT, "func (param i64 i32 i32) (result i32)"),
+            ("kandelo.stack.v1", "__kandelo_stack_capture_v1", "func (param i32 i32 i32) (result i32)"),
+            ("env", stack::IMPORT, "func (param i32 i32 i32) (result i32)"),
+            (stack::MODULE, stack::IMPORT, "func (param i64 i32 i32) (result i32)"),
             (
                 "env",
                 stack::IMPORT,
@@ -729,60 +664,46 @@ mod tests {
     }
 
     #[test]
-    fn continuation_resume_extensions_need_no_fork_surface() {
+    fn continuation_resume_needs_no_fork_surface() {
         use wasm_posix_program_abi::abi;
-        for (module, name) in [
-            (continuation_resume::MODULE, continuation_resume::SITES),
-            (continuation_resume2::MODULE, continuation_resume2::SITES),
+        let (module, name) = (continuation_resume::MODULE, continuation_resume::SITES);
+        let import = format!(r#"(import "{module}" "{name}" (func (param i32 i32 i32) (result i32)))"#);
+        let header = format!(r#"(@custom "{}" "\00")"#, abi::WPK_FORK_RESUME_HEADER_SECTION);
+        let map = format!(r#"(@custom "{}" "\00")"#, abi::WPK_FORK_RESUME_MAP_SECTION);
+        let table = |name: &str| format!(r#"(table (export "{name}") 1 funcref)"#);
+        let functions = table(abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT);
+        let sites = table(continuation_resume::SITES_TABLE);
+        let failures = |body: &str, supported: &[&str]| {
+            let bytes = wat::parse_str(format!("(module {body} (memory 1))")).unwrap();
+            let facts = read_artifact_facts(&bytes).unwrap();
+            assert!(!declares_fork_resume(&facts));
+            describe_failures(&facts, supported)
+        };
+        let accepted = format!("{import} {functions} {sites} {header} {map}");
+        assert_eq!(failures(&accepted, IMPLEMENTED), Vec::<String>::new());
+        // A host without the extension refuses the program before it runs.
+        assert!(!failures(&accepted, &[]).is_empty());
+        let earlier = |module: &str, name: &str| {
+            format!(r#"(import "{module}" "{name}" (func (param i32 i32) (result i32))) {functions} {sites} {header} {map}"#)
+        };
+        for refused in [
+            format!("{import} {functions} {sites} {map}"),
+            format!("{import} {functions} {sites} {header}"),
+            format!("{import} {functions} {sites} {header} {map} {map}"),
+            format!("{import} {sites} {header} {map}"),
+            format!("{import} {functions} {header} {map}"),
+            // Retired with program ABI 57.
+            earlier("kandelo.continuation-resume.v1", "__kandelo_continuation_resume_sites_v1"),
+            earlier("kandelo.continuation-resume.v2", "__kandelo_continuation_resume_sites_v2"),
+            earlier(fork_resume::MODULE, "__kandelo_continuation_sites_v1"),
+            format!(r#"(import "kandelo.resume-map.v1" "__kandelo_resume_map_v1" (func)) {accepted}"#),
+            // Unknown names and signatures.
+            format!(r#"(import "{module}" "__kandelo_unknown_v1" (func)) {accepted}"#),
+            earlier(module, name),
         ] {
-            let import = format!(
-                r#"(import "{module}" "{name}" (func (param i32 i32) (result i32)))"#
-            );
-            let header = format!(r#"(@custom "{}" "\00")"#, abi::WPK_FORK_RESUME_HEADER_SECTION);
-            let map = format!(r#"(@custom "{}" "\00")"#, abi::WPK_FORK_RESUME_MAP_SECTION);
-            let table = |name: &str| format!(r#"(table (export "{name}") 1 funcref)"#);
-            let functions = table(abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT);
-            let sites = table(continuation_resume::SITES_TABLE);
-            let failures = |body: &str, supported: &[&str]| {
-                let bytes = wat::parse_str(format!("(module {body} (memory 1))")).unwrap();
-                let facts = read_artifact_facts(&bytes).unwrap();
-                assert!(!declares_fork_resume(&facts) || body.contains(fork_resume::MODULE));
-                describe_failures(&facts, supported)
-            };
-            let accepted = format!("{import} {functions} {sites} {header} {map}");
-            assert_eq!(failures(&accepted, IMPLEMENTED), Vec::<String>::new());
-            // A host without the extension refuses the program before it runs.
-            assert!(!failures(&accepted, &[]).is_empty());
-            for refused in [
-                format!("{import} {functions} {sites} {map}"),
-                format!("{import} {functions} {sites} {header}"),
-                format!("{import} {functions} {sites} {header} {map} {map}"),
-                format!("{import} {sites} {header} {map}"),
-                format!("{import} {functions} {header} {map}"),
-                // One program resumes its continuations one way.
-                format!(
-                    r#"(import "{}" "{}" (func (param i32 i32) (result i32))) {accepted}"#,
-                    fork_resume::MODULE,
-                    fork_resume::CONTINUATION_SITES
-                ),
-                format!(
-                    r#"(import "{}" "{}" (func (param i32 i32) (result i32)))
-                       (import "{}" "{}" (func (param i32 i32) (result i32)))
-                       {functions} {sites} {header} {map}"#,
-                    continuation_resume::MODULE,
-                    continuation_resume::SITES,
-                    continuation_resume2::MODULE,
-                    continuation_resume2::SITES
-                ),
-                // Unknown names and signatures.
-                format!(r#"(import "{module}" "__kandelo_unknown_v1" (func)) {accepted}"#),
-                format!(
-                    r#"(import "{module}" "{name}" (func (param i32) (result i32)))
-                       {functions} {sites} {header} {map}"#
-                ),
-            ] {
-                assert!(!failures(&refused, IMPLEMENTED).is_empty(), "{refused}");
-            }
+            let bytes = wat::parse_str(format!("(module {refused} (memory 1))")).unwrap();
+            let facts = read_artifact_facts(&bytes).unwrap();
+            assert!(!describe_failures(&facts, IMPLEMENTED).is_empty(), "{refused}");
         }
     }
 
@@ -842,22 +763,6 @@ mod tests {
         assert!(declares_fork_resume(&facts));
         // A host without the extension refuses the program before it runs.
         assert!(!describe_failures(&facts, &[]).is_empty());
-
-        // The same for the layout of its map, for which it declares one name.
-        let declared = |name: &str, params: &str| {
-            let import = format!(r#"(import "{}" "{name}" (func {params}))"#, resume_map::MODULE);
-            let bytes = wat::parse_str(format!("(module {import} {accepted} (memory 1))")).unwrap();
-            read_artifact_facts(&bytes).unwrap()
-        };
-        let facts = declared(resume_map::DECLARATION, "");
-        assert!(describe_failures(&facts, IMPLEMENTED).is_empty());
-        assert!(!describe_failures(&facts, &[module]).is_empty());
-        for refused in [
-            declared(resume_map::DECLARATION, "(param i32)"),
-            declared("__kandelo_resume_map_v2", ""),
-        ] {
-            assert!(!describe_failures(&refused, IMPLEMENTED).is_empty());
-        }
 
         // A function that returns the program's functions replaces the table.
         let in_place = format!(r#"(table (export "{}") 1 funcref)"#, fork_resume::IN_PLACE_TABLE);
@@ -964,33 +869,20 @@ mod tests {
     /// What declares each interface, without the sections and tables that it
     /// needs too: only the failures of the imports are looked at.
     #[test]
-    fn a_program_resumes_its_continuations_one_way() {
+    fn requests_for_resume_code_take_the_memorys_pointer() {
         let import = |module: &str, name: &str, types: &str| format!(r#"(import "{module}" "{name}" (func {types}))"#);
-        let failures = |imports: &[&String], memory: &str, supported: &[&str]| {
-            let imports: String = imports.iter().map(|import| import.as_str()).collect();
+        let failures = |imports: &str, memory: &str, supported: &[&str]| {
             let bytes = wat::parse_str(format!("(module {imports} (memory {memory} 1))")).unwrap();
             describe_failures(&read_artifact_facts(&bytes).unwrap(), supported).join("\n")
         };
-        let sites = "(param i32 i32) (result i32)";
-        let fork = import(fork_resume::MODULE, fork_resume::FRAME_COMMIT, "(param i32)");
-        let in_fork = import(fork_resume::MODULE, fork_resume::CONTINUATION_SITES, sites);
-        let first = import(continuation_resume::MODULE, continuation_resume::SITES, sites);
-        let second = import(continuation_resume2::MODULE, continuation_resume2::SITES, sites);
-        let third = import(continuation_resume3::MODULE, continuation_resume3::SITES, "(param i32 i32 i32) (result i32)");
-        for beside in [[&fork, &second], [&fork, &third], [&fork, &in_fork]] {
-            assert!(!failures(&beside, "", IMPLEMENTED).contains("mixes"), "{beside:?}");
-        }
-        for mixed in [[&fork, &first], [&in_fork, &second], [&in_fork, &third], [&first, &second], [&first, &third], [&second, &third]] {
-            assert!(failures(&mixed, "", IMPLEMENTED).contains("mixes"), "{mixed:?}");
-        }
-
-        let wide = import(continuation_resume3::MODULE, continuation_resume3::SITES, "(param i32 i64 i32) (result i32)");
+        let narrow = import(continuation_resume::MODULE, continuation_resume::SITES, "(param i32 i32 i32) (result i32)");
+        let wide = import(continuation_resume::MODULE, continuation_resume::SITES, "(param i32 i64 i32) (result i32)");
         let signature = "incompatible function signature";
-        assert!(!failures(&[&third], "", IMPLEMENTED).contains(signature));
-        assert!(failures(&[&third], "i64", IMPLEMENTED).contains(signature));
-        assert!(!failures(&[&wide], "i64", IMPLEMENTED).contains(signature));
-        assert!(failures(&[&wide], "", IMPLEMENTED).contains(signature));
-        assert!(failures(&[&third], "", &[]).contains("unsupported required program extension"));
+        assert!(!failures(&narrow, "", IMPLEMENTED).contains(signature));
+        assert!(failures(&narrow, "i64", IMPLEMENTED).contains(signature));
+        assert!(!failures(&wide, "i64", IMPLEMENTED).contains(signature));
+        assert!(failures(&wide, "", IMPLEMENTED).contains(signature));
+        assert!(failures(&narrow, "", &[]).contains("unsupported required program extension"));
     }
 
     #[test]

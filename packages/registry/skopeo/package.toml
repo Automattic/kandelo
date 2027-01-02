@@ -1,7 +1,7 @@
 kind = "program"
 name = "skopeo"
 version = "1.25.2"
-kernel_abi = 56
+kernel_abi = 57
 arches = ["wasm32"]
 # The kernel runs golang.org/x/sys's mkerrors helper while the recipe
 # generates the SDK's x/sys port (scripts/kandelo-go-package.sh).

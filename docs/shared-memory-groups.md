@@ -303,7 +303,7 @@ the old virtual page count or -1 on allocation refusal. A grouped artifact
 without this exact import is rejected. These identities come from
 `crates/program-abi/src/program_extensions.rs` and the normal SDK translator;
 readers must validate them, rather than infer compatibility from a report title.
-Program ABI 56, host adapter 40, kernel group protocol 1 and mapping-description
+The program ABI, the host adapter, kernel group protocol 1 and mapping-description
 protocol 6 are separately versioned contracts.
 
 The historical research candidate was called **format4**. That label is not the

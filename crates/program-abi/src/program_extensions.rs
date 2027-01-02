@@ -6,9 +6,17 @@
 //! base programs request none. Never accept a new interface under an old name.
 pub const RESERVED_MODULE_PREFIX: &str = "kandelo.";
 
-pub mod stack_v1 {
-    pub const MODULE: &str = "kandelo.stack.v1";
-    pub const IMPORT: &str = "__kandelo_stack_capture_v1";
+/// A program's capture of its own stack, for its backtraces.
+///
+/// A record with `FRAME_INLINED` is a function that was inlined into the next
+/// record: the two describe the same engine frame (same function index and PC).
+/// Records are innermost first, so an engine frame with inlined code is its
+/// innermost inlined function's record, the outer inlined ones, then the engine
+/// frame's own record. `maximum_frames` and `MAX_FRAMES` count records, and an
+/// engine frame's records are never split by truncation.
+pub mod stack_v2 {
+    pub const MODULE: &str = "kandelo.stack.v2";
+    pub const IMPORT: &str = "__kandelo_stack_capture_v2";
     /// (pointer, capacity:u32, maximum_frames:u32) -> i32. A positive return
     /// is the packet length; errors are negative values and do not set errno.
     pub const MAX_PACKET_BYTES: u32 = 65536;
@@ -16,7 +24,7 @@ pub mod stack_v1 {
     pub const MAX_NAME_BYTES: u32 = 4096;
     pub const MAX_FILE_BYTES: u32 = 16384;
     pub const MAGIC: u32 = u32::from_le_bytes(*b"KSTK");
-    pub const VERSION: u16 = 1;
+    pub const VERSION: u16 = 2;
     pub const HEADER_BYTES: u32 = 48;
     pub const FRAME_HEADER_BYTES: u32 = 32;
     pub const FLAG_TRUNCATED: u16 = 1;
@@ -25,75 +33,14 @@ pub mod stack_v1 {
     pub const FRAME_HAS_NAME: u32 = 2;
     pub const FRAME_HAS_SOURCE: u32 = 4;
     pub const FRAME_MODULE_KNOWN: u32 = 8;
+    pub const FRAME_INLINED: u32 = 16;
     pub const UNKNOWN_FUNCTION: u32 = u32::MAX;
     pub const INVALID_ARGUMENT: i32 = -22;
     pub const INVALID_ADDRESS: i32 = -14;
     pub const BUFFER_TOO_SMALL: i32 = -105;
 
-    /// All unsigned wire constants, also rendered into the host. Offsets are
-    /// fixed-width little-endian byte positions.
-    pub const WIRE: &[(&str, u32)] = &[
-        ("MAX_PACKET_BYTES", MAX_PACKET_BYTES),
-        ("MAX_FRAMES", MAX_FRAMES),
-        ("MAX_NAME_BYTES", MAX_NAME_BYTES),
-        ("MAX_FILE_BYTES", MAX_FILE_BYTES),
-        ("MAGIC", MAGIC),
-        ("VERSION", VERSION as u32),
-        ("HEADER_BYTES", HEADER_BYTES),
-        ("FRAME_HEADER_BYTES", FRAME_HEADER_BYTES),
-        ("FLAG_TRUNCATED", FLAG_TRUNCATED as u32),
-        ("FLAG_MODULE_UNRESOLVED", FLAG_MODULE_UNRESOLVED as u32),
-        ("FRAME_HAS_PC", FRAME_HAS_PC),
-        ("FRAME_HAS_NAME", FRAME_HAS_NAME),
-        ("FRAME_HAS_SOURCE", FRAME_HAS_SOURCE),
-        ("FRAME_MODULE_KNOWN", FRAME_MODULE_KNOWN),
-        ("UNKNOWN_FUNCTION", UNKNOWN_FUNCTION),
-        ("VERSION_OFFSET", 4),
-        ("FLAGS_OFFSET", 6),
-        ("COUNT_OFFSET", 8),
-        ("LENGTH_OFFSET", 12),
-        ("MODULE_HASH_OFFSET", 16),
-        ("FRAME_FLAGS_OFFSET", 4),
-        ("FRAME_PC_OFFSET", 8),
-        ("FRAME_LINE_OFFSET", 16),
-        ("FRAME_COLUMN_OFFSET", 20),
-        ("FRAME_NAME_LENGTH_OFFSET", 24),
-        ("FRAME_FILE_LENGTH_OFFSET", 28),
-    ];
-    pub const ERRORS: &[(&str, i32)] = &[
-        ("INVALID_ARGUMENT", INVALID_ARGUMENT),
-        ("INVALID_ADDRESS", INVALID_ADDRESS),
-        ("BUFFER_TOO_SMALL", BUFFER_TOO_SMALL),
-    ];
-}
-
-/// Stack capture with inlined functions.
-///
-/// v2 has v1's signature, limits, errors and packet layout; only the header
-/// version and one frame flag differ. A record with `FRAME_INLINED` is a
-/// function that was inlined into the next record: the two describe the same
-/// engine frame (same function index and PC). Records stay innermost first,
-/// so an engine frame with inlined code is its innermost inlined function's
-/// record, the outer inlined ones, then the engine frame's own record.
-/// `maximum_frames` and `MAX_FRAMES` count records, and an engine frame's
-/// records are never split by truncation.
-///
-/// WHY a new version: v1's meanings are immutable, and a v1 reader treats
-/// every record as its own engine frame. v1 stays served unchanged beside v2.
-pub mod stack_v2 {
-    pub use super::stack_v1::{
-        BUFFER_TOO_SMALL, ERRORS, FLAG_MODULE_UNRESOLVED, FLAG_TRUNCATED, FRAME_HAS_NAME,
-        FRAME_HAS_PC, FRAME_HAS_SOURCE, FRAME_HEADER_BYTES, FRAME_MODULE_KNOWN, HEADER_BYTES,
-        INVALID_ADDRESS, INVALID_ARGUMENT, MAGIC, MAX_FILE_BYTES, MAX_FRAMES, MAX_NAME_BYTES,
-        MAX_PACKET_BYTES, UNKNOWN_FUNCTION,
-    };
-    pub const MODULE: &str = "kandelo.stack.v2";
-    pub const IMPORT: &str = "__kandelo_stack_capture_v2";
-    pub const VERSION: u16 = 2;
-    pub const FRAME_INLINED: u32 = 16;
-
     /// All unsigned wire constants, also rendered into the host and the Rust
-    /// std backend: v1's, with this version and `FRAME_INLINED`.
+    /// std backend. Offsets are fixed-width little-endian byte positions.
     pub const WIRE: &[(&str, u32)] = &[
         ("MAX_PACKET_BYTES", MAX_PACKET_BYTES),
         ("MAX_FRAMES", MAX_FRAMES),
@@ -123,37 +70,11 @@ pub mod stack_v2 {
         ("FRAME_NAME_LENGTH_OFFSET", 24),
         ("FRAME_FILE_LENGTH_OFFSET", 28),
     ];
-
-    #[cfg(test)]
-    mod tests {
-        /// v2 differs from v1 only in its version and the added flag.
-        #[test]
-        fn v2_wire_is_v1_with_its_version_and_the_inlined_flag() {
-            let (v1, v2) = (super::super::stack_v1::WIRE, super::WIRE);
-            let value = |wire: &[(&str, u32)], key: &str| {
-                wire.iter()
-                    .find(|(name, _)| *name == key)
-                    .map(|(_, value)| *value)
-            };
-            assert_eq!(
-                (value(v1, "VERSION"), value(v2, "VERSION")),
-                (Some(1), Some(2))
-            );
-            assert_eq!(
-                (value(v1, "FRAME_INLINED"), value(v2, "FRAME_INLINED")),
-                (None, Some(16))
-            );
-            let shared = |(name, _): &&(&str, u32)| *name != "VERSION" && *name != "FRAME_INLINED";
-            assert!(v1.iter().filter(shared).eq(v2.iter().filter(shared)));
-            // The new flag is a bit no v1 frame flag uses.
-            let flags = super::FRAME_HAS_PC
-                | super::FRAME_HAS_NAME
-                | super::FRAME_HAS_SOURCE
-                | super::FRAME_MODULE_KNOWN;
-            assert_eq!(flags & super::FRAME_INLINED, 0);
-            assert!(super::FRAME_INLINED.is_power_of_two());
-        }
-    }
+    pub const ERRORS: &[(&str, i32)] = &[
+        ("INVALID_ARGUMENT", INVALID_ARGUMENT),
+        ("INVALID_ADDRESS", INVALID_ADDRESS),
+        ("BUFFER_TOO_SMALL", BUFFER_TOO_SMALL),
+    ];
 }
 
 /// The kernel message ring, read the way `klogctl(type, buf, len)` reads it.
@@ -870,11 +791,11 @@ pub mod stack_fault_v1 {
 /// program's own function table from index 0. Some engines compile
 /// `call_indirect` through a nonzero table much more slowly (Chromium's
 /// baseline tier), so every C function-pointer call paid for the two
-/// ABI-56 fork tables, `env.__wpk_fork_resume_table` and
+/// older fork tables, `env.__wpk_fork_resume_table` and
 /// `env.__wpk_fork_ref_gc_transit`. A module importing this interface
 /// defines and exports its own resume table instead, and reaches the
 /// host-owned Wasm-GC transit slots through function imports, which do not
-/// shift table indices. Programs built before it keep the `env` tables.
+/// shift table indices. No build produces the `env` tables any more.
 pub mod fork_tables_v1 {
     pub const MODULE: &str = "kandelo.fork-tables.v1";
     /// `(type_diagnostic: i32) -> i32`. The process-wide resume slot of the
@@ -948,17 +869,6 @@ pub mod fork_resume_v1 {
     pub const RESUME_IN_PLACE: &str = "__kandelo_fork_resume_in_place_v1";
     /// A funcref table of at least one slot.
     pub const IN_PLACE_TABLE: &str = "__kandelo_fork_resume_in_place";
-    /// `(sites: P, count: i32) -> i32`. Imported only by a program that links
-    /// the SDK's guest-local continuations. `sites` is `count` pairs of
-    /// little-endian u32: the activation and call ordinals of saved frames
-    /// this instance has no resume code for. The host generates it, puts one
-    /// function per pair, in order, in new consecutive slots of the table
-    /// exported as `CONTINUATION_SITES_TABLE`, and returns the first slot.
-    /// Each function has type `() -> R`, R being the results of the frame's
-    /// function.
-    pub const CONTINUATION_SITES: &str = "__kandelo_continuation_sites_v1";
-    /// A growable funcref table. Slot 0 is the program's own.
-    pub const CONTINUATION_SITES_TABLE: &str = "__kandelo_continuation_sites";
 
     /// The value types of each function, in the binary shorthand encoding,
     /// with [`POINTER`] standing for the process memory's pointer type: see
@@ -971,7 +881,6 @@ pub mod fork_resume_v1 {
         (FRAME_RESERVE, &[POINTER], &[POINTER]),
         (FRAME_COMMIT, &[POINTER], &[]),
         (RESUME_IN_PLACE, &[], &[]),
-        (CONTINUATION_SITES, &[POINTER, I32], &[I32]),
     ];
 
     /// The value type [`POINTER`] stands for in a process whose memory has
@@ -983,30 +892,6 @@ pub mod fork_resume_v1 {
             _ => None,
         }
     }
-
-    /// The declared signature of one function of this interface.
-    pub fn function(name: &str) -> Option<(&'static [u8], &'static [u8])> {
-        FUNCTIONS
-            .iter()
-            .find(|(candidate, _, _)| *candidate == name)
-            .map(|(_, params, results)| (*params, *results))
-    }
-}
-
-/// Declares that the module's resume map has the layout of
-/// `WPK_FORK_RESUME_MAP_VERSION`. Without it the map is of version 6.
-///
-/// WHY: the map's layout is part of `fork_resume_v1`, the
-/// `continuation_resume` versions and `continuation_library_v1`. A host reads
-/// the map only when a frame resumes, so a host that knows them but not the
-/// new layout would run the program until its first fork. It refuses this
-/// module before instantiation instead, and one declaration serves all of
-/// those interfaces, which otherwise did not change.
-pub mod resume_map_v1 {
-    pub const MODULE: &str = "kandelo.resume-map.v1";
-    /// `() -> ()`. Never called: importing it is the declaration.
-    pub const DECLARATION: &str = "__kandelo_resume_map_v1";
-    pub const FUNCTIONS: &[(&str, &[u8], &[u8])] = &[(DECLARATION, &[], &[])];
 
     /// The declared signature of one function of this interface.
     pub fn function(name: &str) -> Option<(&'static [u8], &'static [u8])> {
@@ -1048,86 +933,29 @@ pub mod fork_functions_v1 {
     }
 }
 
-/// Resume code for the guest-local continuations of a program that cannot
-/// fork (`wasm-fork-instrument --resume on-demand`).
-///
-/// WHY not `fork_resume_v1`, whose continuation sites import does the same:
-/// that interface declares a fork-instrumented program, which must carry the
-/// fork capabilities, controls and module state. A program that only uses the
-/// SDK's continuations has none of them, so it declares only what it needs.
-pub mod continuation_resume_v1 {
-    pub const MODULE: &str = "kandelo.continuation-resume.v1";
-    /// `(sites: P, count: i32) -> i32`, P being the process memory's pointer
-    /// type. The contract of `fork_resume_v1::CONTINUATION_SITES`, for the
-    /// table this program exports as `SITES_TABLE`.
-    pub const SITES: &str = "__kandelo_continuation_resume_sites_v1";
-    /// A growable funcref table. Slot 0 is the program's own.
-    pub const SITES_TABLE: &str = super::fork_resume_v1::CONTINUATION_SITES_TABLE;
-    /// Value types as in `fork_resume_v1::FUNCTIONS`.
-    pub const FUNCTIONS: &[(&str, &[u8], &[u8])] = &[(
-        SITES,
-        &[super::fork_resume_v1::POINTER, super::fork_resume_v1::I32],
-        &[super::fork_resume_v1::I32],
-    )];
-
-    /// The declared signature of one function of this interface.
-    pub fn function(name: &str) -> Option<(&'static [u8], &'static [u8])> {
-        FUNCTIONS
-            .iter()
-            .find(|(candidate, _, _)| *candidate == name)
-            .map(|(_, params, results)| (*params, *results))
-    }
-}
-
-/// Resume code for guest-local continuations that brings back one saved
+/// Resume code for the SDK's guest-local continuations
+/// (`wasm-fork-instrument --resume on-demand`). It brings back one saved
 /// function at a time: a resume runs only the innermost one, and each of its
-/// callers when it returns or throws. A program that can fork declares this
-/// beside `fork_resume_v1`; one that cannot declares it alone. The instrumenter
-/// now produces `continuation_resume_v3`.
-///
-/// WHY a new version: what a program does for its resume code to work (its
-/// resume map's layout and the functions the map names) is part of the
-/// extension's version. `continuation_resume_v1` and
-/// `fork_resume_v1::CONTINUATION_SITES` bring back every saved function at
-/// once, and hosts keep serving programs built for them.
-pub mod continuation_resume_v2 {
-    pub const MODULE: &str = "kandelo.continuation-resume.v2";
-    /// `(sites: P, count: i32) -> i32`, as `continuation_resume_v1::SITES`.
-    /// The slots receive functions that follow the resume map's
-    /// `WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS` contract.
-    pub const SITES: &str = "__kandelo_continuation_resume_sites_v2";
-    /// A growable funcref table. Slot 0 is the program's own.
-    pub const SITES_TABLE: &str = super::fork_resume_v1::CONTINUATION_SITES_TABLE;
-    /// Value types as in `fork_resume_v1::FUNCTIONS`.
-    pub const FUNCTIONS: &[(&str, &[u8], &[u8])] = &[(
-        SITES,
-        &[super::fork_resume_v1::POINTER, super::fork_resume_v1::I32],
-        &[super::fork_resume_v1::I32],
-    )];
-
-    /// The declared signature of one function of this interface.
-    pub fn function(name: &str) -> Option<(&'static [u8], &'static [u8])> {
-        FUNCTIONS
-            .iter()
-            .find(|(candidate, _, _)| *candidate == name)
-            .map(|(_, params, results)| (*params, *results))
-    }
-}
-
-/// Resume code for guest-local continuations, one saved function at a time as
-/// in `continuation_resume_v2`, whose stacks may hold functions of side
-/// modules. A request therefore names the module instance its sites belong to.
+/// callers when it returns or throws. The stack may hold functions of side
+/// modules. A program that can fork declares this beside `fork_resume_v1`; one
+/// that cannot declares it alone, and has no fork capabilities, controls or
+/// module state.
 pub mod continuation_resume_v3 {
     use super::fork_resume_v1::{I32, POINTER};
 
     pub const MODULE: &str = "kandelo.continuation-resume.v3";
-    /// `(activation: i32, sites: P, count: i32) -> i32`:
-    /// `continuation_resume_v2::SITES` for functions of one module instance.
-    /// Activation 0 is the program; any other is the side module that
-    /// imported it as `continuation_library_v1::ACTIVATION`.
+    /// `(activation: i32, sites: P, count: i32) -> i32`, P being the process
+    /// memory's pointer type. `sites` is `count` pairs of little-endian u32:
+    /// the activation and call ordinals of saved frames this instance has no
+    /// resume code for. The host generates it, puts one function per pair, in
+    /// order, in new consecutive slots of the table exported as `SITES_TABLE`,
+    /// and returns the first slot. The functions follow the resume map's
+    /// `WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS` contract. Activation 0 is
+    /// the program; any other is the side module that imported it as
+    /// `continuation_library_v1::ACTIVATION`.
     pub const SITES: &str = "__kandelo_continuation_resume_sites_v3";
     /// A growable funcref table. Slot 0 is the program's own.
-    pub const SITES_TABLE: &str = super::fork_resume_v1::CONTINUATION_SITES_TABLE;
+    pub const SITES_TABLE: &str = "__kandelo_continuation_sites";
     /// Value types as in `fork_resume_v1::FUNCTIONS`.
     pub const FUNCTIONS: &[(&str, &[u8], &[u8])] = &[(SITES, &[I32, POINTER, I32], &[I32])];
 
@@ -1165,7 +993,7 @@ pub mod continuation_library_v1 {
     pub const RECORD: &str = "__kandelo_continuation_library_record_v1";
     /// Mutable i32: the node of the saved frame that resumed code restores.
     pub const CURSOR: &str = "__kandelo_continuation_library_cursor_v1";
-    pub const SITES_TABLE: &str = super::fork_resume_v1::CONTINUATION_SITES_TABLE;
+    pub const SITES_TABLE: &str = super::continuation_resume_v3::SITES_TABLE;
     pub const RESERVE: &str = "__kandelo_continuation_library_reserve_v1";
     pub const COMMIT: &str = "__kandelo_continuation_library_commit_v1";
     pub const VECTOR_BEGIN: &str = "__kandelo_continuation_library_vector_begin_v1";
@@ -1257,7 +1085,6 @@ pub mod clock_v1 {
 /// Every implemented extension, by module and its single function import.
 /// Each has the signature `(pointer, i32, i32) -> i32`.
 pub const EXTENSIONS: &[(&str, &str)] = &[
-    (stack_v1::MODULE, stack_v1::IMPORT),
     (stack_v2::MODULE, stack_v2::IMPORT),
     (klog_v1::MODULE, klog_v1::IMPORT),
     (kgpu_v2::MODULE, kgpu_v2::IMPORT),
@@ -1286,10 +1113,7 @@ pub fn is_extension_import_name(name: &str) -> bool {
     name == memory_group_growth_v1::IMPORT
         || fork_tables_v1::function(name).is_some()
         || fork_resume_v1::function(name).is_some()
-        || continuation_resume_v1::function(name).is_some()
-        || continuation_resume_v2::function(name).is_some()
         || continuation_resume_v3::function(name).is_some()
-        || resume_map_v1::function(name).is_some()
         || fork_functions_v1::function(name).is_some()
         || continuation_library_v1::function(name).is_some()
         || continuation_library_v1::is_global(name)

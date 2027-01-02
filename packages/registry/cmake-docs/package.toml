@@ -1,7 +1,7 @@
 kind = "program"
 name = "cmake-docs"
 version = "4.5.0"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = []
 
 [[host_tools]]

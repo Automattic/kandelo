@@ -1,7 +1,7 @@
 kind = "program"
 name = "swaybg-docs"
 version = "1.2.1"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = []
 
 [[host_tools]]

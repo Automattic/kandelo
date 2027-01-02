@@ -1,7 +1,7 @@
 kind = "program"
 name = "gcc-aliases"
 version = "0.1.0"
-kernel_abi = 56
+kernel_abi = 57
 arches = ["wasm32"]
 depends_on = ["kandelo-sdk-browser-bundle@23.1.3"]
 

@@ -1,7 +1,7 @@
 kind = "program"
 name = "swift"
 version = "6.4.2"
-kernel_abi = 56
+kernel_abi = 57
 arches = ["wasm32"]
 # The in-guest Swift compiler: swift-frontend 6.4.2 and the Swift standard
 # library for wasm32-unknown-kandelo-musl. swift-browser-bundle stages this

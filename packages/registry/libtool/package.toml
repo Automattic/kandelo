@@ -1,7 +1,7 @@
 kind = "program"
 name = "libtool"
 version = "2.6.2"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = []
 
 # GNU Libtool: libtoolize, its m4 macros and ltmain.sh, and a libtool script

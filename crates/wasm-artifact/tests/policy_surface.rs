@@ -152,7 +152,7 @@ fn check_against_catalog(module: &[u8]) {
 #[test]
 fn matches_the_existing_catalog_on_frozen_programs_and_modern_type_models() {
     let directory =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../abi/program-fixtures/v55");
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../abi/program-fixtures/v56");
     let mut checked = 0;
     for entry in std::fs::read_dir(directory).unwrap() {
         let path = entry.unwrap().path();

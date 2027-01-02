@@ -33,9 +33,7 @@
 //! (activation, call), found through a table of the program. The function
 //! resumes only its own frame. It takes the results of the call it stopped
 //! at, or the exception that call threw, and when it is done it hands its own
-//! to its saved caller's function in the same way ([`peel`]'s `Shape`). A
-//! program built before `kandelo.continuation-resume.v2` gets functions that
-//! resume every saved frame, each calling the next.
+//! to its saved caller's function in the same way ([`peel`]'s `Shape`).
 //!
 //! The layout of the generated module is the contract in
 //! `wasm_posix_program_abi::abi::WPK_FORK_RESUME_GENERATED_*`. See

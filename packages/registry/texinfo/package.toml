@@ -1,7 +1,7 @@
 kind = "program"
 name = "texinfo"
 version = "7.3"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = []
 
 # GNU Texinfo: makeinfo/texi2any (Perl, without its optional XS modules),

@@ -1,7 +1,7 @@
 kind = "program"
 name = "swaybar-docs"
 version = "1.12"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = ["sway@1.12", "kernel@0.1.0", "rootfs@0.1.0"]
 
 # Manual pages for swaybar, which sway ships without a page of its own (sway-bar(5) documents its configuration), generated from what each prints for --help and

@@ -4,7 +4,7 @@ kind = "library"
 
 name = "libuuid"
 version = "2.40.2"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = []
 arches = ["wasm32"]
 

@@ -2420,10 +2420,6 @@ pub(crate) fn render_ts_module() -> String {
             u64::from(shared::abi::WPK_FORK_RESUME_MAP_VERSION),
         ),
         (
-            "WPK_FORK_RESUME_MAP_VERSION_6",
-            u64::from(shared::abi::WPK_FORK_RESUME_MAP_VERSION_6),
-        ),
-        (
             "WPK_FORK_RESUME_HEADER_VERSION",
             u64::from(shared::abi::WPK_FORK_RESUME_HEADER_VERSION),
         ),
@@ -8716,23 +8712,11 @@ fn program_artifact() -> Value {
         WPK_FORK_EXCEPTION_IMPORT_ACTIVATION, WPK_FORK_GC_CODEC_FIELD_RECORD_SIZE,
         WPK_FORK_GC_CODEC_HEADER_SIZE, WPK_FORK_GC_CODEC_LAYOUT_RECORD_SIZE,
         WPK_FORK_GC_CODEC_MAGIC, WPK_FORK_GC_CODEC_SECTION, WPK_FORK_GC_CODEC_VERSION,
-        WPK_FORK_IMPORTED_GLOBAL_BINDING_ACTIVATION_GLOBAL,
-        WPK_FORK_IMPORTED_GLOBAL_BINDING_BASE_IMPORT, WPK_FORK_IMPORTED_GLOBAL_BINDING_RAW_BIGINT,
-        WPK_FORK_IMPORTED_GLOBAL_BINDING_RAW_NUMBER,
-        WPK_FORK_IMPORTED_GLOBAL_BINDING_RAW_REFERENCE,
-        WPK_FORK_IMPORTED_GLOBAL_BINDINGS_ENTRY_SIZE,
-        WPK_FORK_IMPORTED_GLOBAL_BINDINGS_HEADER_SIZE,
-        WPK_FORK_IMPORTED_GLOBAL_BINDINGS_KNOWN_FLAGS, WPK_FORK_IMPORTED_GLOBAL_BINDINGS_MAGIC,
-        WPK_FORK_IMPORTED_GLOBAL_BINDINGS_OWNER, WPK_FORK_IMPORTED_GLOBAL_BINDINGS_VERSION,
         WPK_FORK_IMPORTED_GLOBAL_FLAG_MUTABLE, WPK_FORK_IMPORTED_GLOBAL_FLAG_SHARED,
         WPK_FORK_IMPORTED_GLOBAL_KNOWN_FLAGS, WPK_FORK_IMPORTED_GLOBALS_HEADER_SIZE,
         WPK_FORK_IMPORTED_GLOBALS_MAGIC, WPK_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE,
         WPK_FORK_IMPORTED_GLOBALS_SECTION, WPK_FORK_IMPORTED_GLOBALS_VERSION,
-        WPK_FORK_IMPORTED_TABLE_BINDING_ACTIVATION_TABLE,
-        WPK_FORK_IMPORTED_TABLE_BINDING_BASE_IMPORT, WPK_FORK_IMPORTED_TABLE_BINDINGS_ENTRY_SIZE,
-        WPK_FORK_IMPORTED_TABLE_BINDINGS_HEADER_SIZE, WPK_FORK_IMPORTED_TABLE_BINDINGS_KNOWN_FLAGS,
-        WPK_FORK_IMPORTED_TABLE_BINDINGS_MAGIC, WPK_FORK_IMPORTED_TABLE_BINDINGS_OWNER,
-        WPK_FORK_IMPORTED_TABLE_BINDINGS_VERSION, WPK_FORK_IMPORTED_TABLE_FLAG_TABLE64,
+        WPK_FORK_IMPORTED_TABLE_FLAG_TABLE64,
         WPK_FORK_IMPORTED_TABLE_KNOWN_FLAGS, WPK_FORK_IMPORTED_TABLES_HEADER_SIZE,
         WPK_FORK_IMPORTED_TABLES_MAGIC, WPK_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE,
         WPK_FORK_IMPORTED_TABLES_SECTION, WPK_FORK_IMPORTED_TABLES_VERSION,
@@ -8772,15 +8756,8 @@ fn program_artifact() -> Value {
         WPK_FORK_MODULE_STATE_TABLE_DESCRIPTOR_PAYLOAD_SIZE,
         WPK_FORK_MODULE_STATE_TABLE_FLAG_SPARSE_OVERRIDES, WPK_FORK_MODULE_STATE_TABLE_KNOWN_FLAGS,
         WPK_FORK_MODULE_STATE_TABLE_PAGE_HEADER_SIZE, WPK_FORK_MODULE_STATE_TABLE_PAGE_SHIFT,
-        WPK_FORK_MODULE_STATE_TABLE_RUN_HEADER_SIZE, WPK_FORK_REFERENCE_NODE_RECORD_SIZE,
-        WPK_FORK_REFERENCE_SECTION_EDGES, WPK_FORK_REFERENCE_SECTION_NODES,
-        WPK_FORK_REFERENCE_SECTION_SCALARS, WPK_FORK_REFERENCE_SECTION_VECTOR_ENTRIES,
-        WPK_FORK_REFERENCE_SECTION_VECTOR_INDEX, WPK_FORK_REFERENCE_SEGMENT_HEADER_SIZE,
-        WPK_FORK_REFERENCE_SEGMENT_KNOWN_FLAGS, WPK_FORK_REFERENCE_SEGMENT_MAGIC,
-        WPK_FORK_REFERENCE_TRANSACTION_FLAG_SEALED, WPK_FORK_REFERENCE_TRANSACTION_KNOWN_FLAGS,
-        WPK_FORK_REFERENCE_TRANSACTION_MAGIC, WPK_FORK_REFERENCE_TRANSACTION_MANIFEST_SIZE,
-        WPK_FORK_REFERENCE_TRANSACTION_OWNER, WPK_FORK_REFERENCE_TRANSACTION_VERSION,
-        WPK_FORK_REFERENCE_VECTOR_INDEX_SIZE, WPK_FORK_PROCESS_IMPORT, WPK_FORK_REQUIRED_EXPORTS,
+        WPK_FORK_MODULE_STATE_TABLE_RUN_HEADER_SIZE,
+        WPK_FORK_PROCESS_IMPORT, WPK_FORK_REQUIRED_EXPORTS,
         WPK_FORK_REQUIRED_IMPORTS, WPK_FORK_REQUIRED_TABLE_IMPORTS, WPK_FORK_STATIC_ROOT_CATALOG_EXPORT,
         WPK_FORK_STATIC_ROOT_CATALOG_HEADER_SIZE, WPK_FORK_STATIC_ROOT_CATALOG_MAGIC,
         WPK_FORK_STATIC_ROOT_CATALOG_SECTION, WPK_FORK_STATIC_ROOT_CATALOG_VERSION,
@@ -9183,109 +9160,7 @@ fn program_artifact() -> Value {
         json!(WPK_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_VERSION),
     );
 
-    let mut reference_transaction_payload: JsonMap = BTreeMap::new();
-    reference_transaction_payload.insert(
-        "known_flags".into(),
-        json!(WPK_FORK_REFERENCE_TRANSACTION_KNOWN_FLAGS),
-    );
-    reference_transaction_payload
-        .insert("magic".into(), json!(WPK_FORK_REFERENCE_TRANSACTION_MAGIC));
-    reference_transaction_payload.insert(
-        "manifest_size".into(),
-        json!(WPK_FORK_REFERENCE_TRANSACTION_MANIFEST_SIZE),
-    );
-    reference_transaction_payload.insert(
-        "node_record_size".into(),
-        json!(WPK_FORK_REFERENCE_NODE_RECORD_SIZE),
-    );
-    reference_transaction_payload
-        .insert("owner".into(), json!(WPK_FORK_REFERENCE_TRANSACTION_OWNER));
-    reference_transaction_payload.insert(
-        "sealed_flag".into(),
-        json!(WPK_FORK_REFERENCE_TRANSACTION_FLAG_SEALED),
-    );
-    reference_transaction_payload.insert(
-        "sections".into(),
-        json!([
-            {"number": WPK_FORK_REFERENCE_SECTION_NODES, "name": "nodes"},
-            {"number": WPK_FORK_REFERENCE_SECTION_EDGES, "name": "edges"},
-            {"number": WPK_FORK_REFERENCE_SECTION_SCALARS, "name": "scalars"},
-            {"number": WPK_FORK_REFERENCE_SECTION_VECTOR_INDEX, "name": "vector_index"},
-            {"number": WPK_FORK_REFERENCE_SECTION_VECTOR_ENTRIES, "name": "vector_entries"}
-        ]),
-    );
-    reference_transaction_payload.insert(
-        "segment_header_size".into(),
-        json!(WPK_FORK_REFERENCE_SEGMENT_HEADER_SIZE),
-    );
-    reference_transaction_payload.insert(
-        "segment_known_flags".into(),
-        json!(WPK_FORK_REFERENCE_SEGMENT_KNOWN_FLAGS),
-    );
-    reference_transaction_payload.insert(
-        "segment_magic".into(),
-        json!(WPK_FORK_REFERENCE_SEGMENT_MAGIC),
-    );
-    reference_transaction_payload.insert(
-        "vector_index_size".into(),
-        json!(WPK_FORK_REFERENCE_VECTOR_INDEX_SIZE),
-    );
-    reference_transaction_payload.insert(
-        "version".into(),
-        json!(WPK_FORK_REFERENCE_TRANSACTION_VERSION),
-    );
 
-    let mut imported_global_bindings_payload: JsonMap = BTreeMap::new();
-    imported_global_bindings_payload.insert(
-        "binding_kinds".into(),
-        json!([
-            {"number": WPK_FORK_IMPORTED_GLOBAL_BINDING_RAW_NUMBER, "name": "raw_number"},
-            {"number": WPK_FORK_IMPORTED_GLOBAL_BINDING_RAW_BIGINT, "name": "raw_bigint"},
-            {"number": WPK_FORK_IMPORTED_GLOBAL_BINDING_RAW_REFERENCE, "name": "raw_reference"},
-            {"number": WPK_FORK_IMPORTED_GLOBAL_BINDING_ACTIVATION_GLOBAL, "name": "activation_global"},
-            {"number": WPK_FORK_IMPORTED_GLOBAL_BINDING_BASE_IMPORT, "name": "base_import"}
-        ]),
-    );
-    imported_global_bindings_payload.insert(
-        "entry_fields".into(),
-        json!([
-            {"name": "consumer_activation", "offset": 0, "size": 4},
-            {"name": "consumer_owner", "offset": 4, "size": 4},
-            {"name": "source_activation", "offset": 8, "size": 4},
-            {"name": "source_owner", "offset": 12, "size": 4},
-            {"name": "reserved", "offset": 16, "size": 4},
-            {"name": "recipe_id", "offset": 20, "size": 4},
-            {"name": "raw_bits", "offset": 24, "size": 8},
-            {"name": "binding_kind", "offset": 32, "size": 1},
-            {"name": "import_flags", "offset": 33, "size": 1},
-            {"name": "value_type", "offset": 34, "size": 1},
-            {"name": "reserved", "offset": 35, "size": 5}
-        ]),
-    );
-    imported_global_bindings_payload.insert(
-        "entry_size".into(),
-        json!(WPK_FORK_IMPORTED_GLOBAL_BINDINGS_ENTRY_SIZE),
-    );
-    imported_global_bindings_payload.insert(
-        "header_size".into(),
-        json!(WPK_FORK_IMPORTED_GLOBAL_BINDINGS_HEADER_SIZE),
-    );
-    imported_global_bindings_payload.insert(
-        "known_flags".into(),
-        json!(WPK_FORK_IMPORTED_GLOBAL_BINDINGS_KNOWN_FLAGS),
-    );
-    imported_global_bindings_payload.insert(
-        "magic_bytes".into(),
-        json!(WPK_FORK_IMPORTED_GLOBAL_BINDINGS_MAGIC),
-    );
-    imported_global_bindings_payload.insert(
-        "owner".into(),
-        json!(WPK_FORK_IMPORTED_GLOBAL_BINDINGS_OWNER),
-    );
-    imported_global_bindings_payload.insert(
-        "version".into(),
-        json!(WPK_FORK_IMPORTED_GLOBAL_BINDINGS_VERSION),
-    );
 
     let mut activation_continuations_payload: JsonMap = BTreeMap::new();
     activation_continuations_payload.insert(
@@ -9325,56 +9200,6 @@ fn program_artifact() -> Value {
         json!(WPK_FORK_ACTIVATION_CONTINUATIONS_VERSION),
     );
 
-    let mut imported_table_bindings_payload: JsonMap = BTreeMap::new();
-    imported_table_bindings_payload.insert(
-        "binding_kinds".into(),
-        json!([
-            {
-                "number": WPK_FORK_IMPORTED_TABLE_BINDING_ACTIVATION_TABLE,
-                "name": "activation_table"
-            },
-            {
-                "number": WPK_FORK_IMPORTED_TABLE_BINDING_BASE_IMPORT,
-                "name": "base_import"
-            }
-        ]),
-    );
-    imported_table_bindings_payload.insert(
-        "entry_fields".into(),
-        json!([
-            {"name": "consumer_activation", "offset": 0, "size": 4},
-            {"name": "consumer_owner", "offset": 4, "size": 4},
-            {"name": "source_activation", "offset": 8, "size": 4},
-            {"name": "source_owner", "offset": 12, "size": 4},
-            {"name": "reserved", "offset": 16, "size": 4},
-            {"name": "binding_kind", "offset": 20, "size": 1},
-            {"name": "reserved", "offset": 21, "size": 3}
-        ]),
-    );
-    imported_table_bindings_payload.insert(
-        "entry_size".into(),
-        json!(WPK_FORK_IMPORTED_TABLE_BINDINGS_ENTRY_SIZE),
-    );
-    imported_table_bindings_payload.insert(
-        "header_size".into(),
-        json!(WPK_FORK_IMPORTED_TABLE_BINDINGS_HEADER_SIZE),
-    );
-    imported_table_bindings_payload.insert(
-        "known_flags".into(),
-        json!(WPK_FORK_IMPORTED_TABLE_BINDINGS_KNOWN_FLAGS),
-    );
-    imported_table_bindings_payload.insert(
-        "magic_bytes".into(),
-        json!(WPK_FORK_IMPORTED_TABLE_BINDINGS_MAGIC),
-    );
-    imported_table_bindings_payload.insert(
-        "owner".into(),
-        json!(WPK_FORK_IMPORTED_TABLE_BINDINGS_OWNER),
-    );
-    imported_table_bindings_payload.insert(
-        "version".into(),
-        json!(WPK_FORK_IMPORTED_TABLE_BINDINGS_VERSION),
-    );
 
     let mut module_state_payloads: JsonMap = BTreeMap::new();
     module_state_payloads.insert(
@@ -9390,14 +9215,6 @@ fn program_artifact() -> Value {
         Value::Object(element_segments_payload.into_iter().collect()),
     );
     module_state_payloads.insert(
-        "imported_global_bindings".into(),
-        Value::Object(imported_global_bindings_payload.into_iter().collect()),
-    );
-    module_state_payloads.insert(
-        "imported_table_bindings".into(),
-        Value::Object(imported_table_bindings_payload.into_iter().collect()),
-    );
-    module_state_payloads.insert(
         "module".into(),
         Value::Object(module_payload.into_iter().collect()),
     );
@@ -9408,10 +9225,6 @@ fn program_artifact() -> Value {
     module_state_payloads.insert(
         "replay_events".into(),
         Value::Object(replay_events_payload.into_iter().collect()),
-    );
-    module_state_payloads.insert(
-        "reference_transaction".into(),
-        Value::Object(reference_transaction_payload.into_iter().collect()),
     );
     module_state_payloads.insert(
         "table".into(),
@@ -11526,23 +11339,8 @@ mod tests {
             json!(1)
         );
         assert_eq!(
-            fork["module_state"]["record_payloads"]["imported_global_bindings"]["entry_size"],
-            json!(40)
-        );
-        assert_eq!(
-            fork["module_state"]["record_payloads"]["imported_global_bindings"]["binding_kinds"]
-                .as_array()
-                .unwrap()
-                .len(),
-            5
-        );
-        assert_eq!(
             fork["module_state"]["record_payloads"]["activation_continuations"]["entry_size"],
             json!(16)
-        );
-        assert_eq!(
-            fork["module_state"]["record_payloads"]["imported_table_bindings"]["entry_size"],
-            json!(24)
         );
         assert_eq!(fork["imported_tables"]["record_header_size"], json!(24));
         assert_eq!(fork["gc_codec"]["magic_bytes"], json!([75, 70, 71, 67]));

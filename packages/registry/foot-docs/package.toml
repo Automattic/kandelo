@@ -1,7 +1,7 @@
 kind = "program"
 name = "foot-docs"
 version = "1.17.2"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = []
 
 [[host_tools]]

@@ -48,7 +48,7 @@ impl ProvenanceImports {
         ensure!(
             !inputs.imports.iter().any(|import| import.module == abi::HOST_IMPORT_MODULE
                 && import.name == abi::IMPORT_TRANSIT_TABLE),
-            "input already imports the ABI-56 GC transit table"
+            "input already imports the older GC transit table"
         );
         let anyref = ValType::Ref(RefType::ANYREF);
         let transit_get = signatures.import(

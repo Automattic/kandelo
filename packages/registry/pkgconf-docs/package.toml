@@ -1,7 +1,7 @@
 kind = "program"
 name = "pkgconf-docs"
 version = "3.0.10"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = []
 
 # Upstream manual pages for the `pkgconf` package.

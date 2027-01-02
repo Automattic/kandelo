@@ -1,7 +1,7 @@
 kind = "program"
 name = "libtool-docs"
 version = "2.6.2"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = [
   "libtool@2.6.2",
   "autoconf@2.73",

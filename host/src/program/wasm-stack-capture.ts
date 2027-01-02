@@ -1,5 +1,5 @@
 /**
- * A program's capture of its own stack (`kandelo.stack.v1` and `.v2`,
+ * A program's capture of its own stack (`kandelo.stack.v2`,
  * docs/program-extensions.md), in the Worker that runs it.
  *
  * WHY TypeScript: only the engine can walk the stack, it gives text, and only
@@ -43,15 +43,12 @@ export function captureWasmStackText(): string {
  * for this Worker's program. */
 export type NameStack = (stack: Omit<CapturedStack, "key">) => Uint8Array;
 
-/** `version` selects the packet: 1 for `kandelo.stack.v1`, 2 for
- * `kandelo.stack.v2`. */
 export function createStackCaptureImport(
   memory: ProcessMemorySource,
   ptrWidth: 4 | 8,
   name: NameStack,
   singleGuestModule: () => boolean,
   capture: () => string = captureWasmStackText,
-  version: 1 | 2 = 1,
 ): (pointer: WasmGuestPointer, capacity: number, maximumFrames: number) => number {
   return (pointer, capacity, maximumFrames) => {
     if (!Number.isInteger(capacity) || capacity < 0 || capacity > wire.STACK_MAX_PACKET_BYTES || !Number.isInteger(maximumFrames) || maximumFrames < 1 || maximumFrames > wire.STACK_MAX_FRAMES) return wire.STACK_INVALID_ARGUMENT;
@@ -63,7 +60,7 @@ export function createStackCaptureImport(
     } catch { return wire.STACK_INVALID_ADDRESS; }
     let packet: Uint8Array;
     try {
-      packet = name({ text: capture(), known: singleGuestModule(), version, capacity, maximumFrames });
+      packet = name({ text: capture(), known: singleGuestModule(), capacity, maximumFrames });
     } catch { return wire.STACK_INVALID_ARGUMENT; }
     // Look at the memory again: it can grow while the packet is made.
     try {

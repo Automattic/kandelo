@@ -24,16 +24,15 @@
 //! - `wr_record()` and `wr_record_length()`: the record that libc reads of it.
 //!   The length is a negative errno for a library that libc cannot map.
 //!
-//! For programs that capture their own stack (`kandelo.stack.v1`, `.v2`), in an
+//! For programs that capture their own stack (`kandelo.stack.v2`), in an
 //! instance that serves the whole computer:
 //!
 //! - `wr_debug(length)`: read what a program of `length` bytes says of its
 //!   functions and lines, and keep it instead of the last program's. 0, or -1 if it cannot be read.
 //! - `wr_text(length)`: where the host puts that many bytes of UTF-8, the
 //!   engine's text of the stack.
-//! - `wr_stack(length, known, version, capacity, maximum)`: make the packet of
-//!   that text for the program, in `version` 1 or 2, of at most `capacity` bytes
-//!   and `maximum` frames. `known` is 0 while a frame can be of a library.
+//! - `wr_stack(length, known, capacity, maximum)`: make the packet of that text
+//!   for the program, of at most `capacity` bytes and `maximum` frames. `known` is 0 while a frame can be of a library.
 //!   Returns the packet's length, or 0 if the text is no UTF-8; the packet is at
 //!   `wr_record()`.
 #![cfg_attr(target_arch = "wasm32", no_std)]
@@ -196,12 +195,11 @@ mod module {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn wr_stack(length: usize, known: u32, version: u32, capacity: usize, maximum: usize) -> usize {
+    pub extern "C" fn wr_stack(length: usize, known: u32, capacity: usize, maximum: usize) -> usize {
         let Some(Ok(text)) = TEXT.get().get(..length).map(core::str::from_utf8) else { return 0 };
         let packet = capture(Capture {
             text,
             module: DEBUG.get().as_ref().filter(|_| known != 0),
-            inlined: version != 1,
             capacity,
             maximum_frames: maximum,
         });

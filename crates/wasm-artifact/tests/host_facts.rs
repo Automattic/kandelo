@@ -18,9 +18,9 @@ fn imports_keep_their_order_kinds_and_exact_types() {
         (import "m" "g\"\n\\\u{e9}" (global (mut i64)))
         (import "m" "b" (func (param i64 externref (ref $s)) (result i32)))
         (import "m" "t" (tag))
-        (func (export "__abi_version") (result i32) i32.const 56))"#);
+        (func (export "__abi_version") (result i32) i32.const 57))"#);
     assert_eq!(facts["ptrWidth"], 8);
-    assert_eq!(facts["abi"], 56);
+    assert_eq!(facts["abi"], 57);
     assert_eq!(facts["failures"], json!([]));
     assert_eq!(facts["canFork"], false);
     assert_eq!(facts["imports"], json!([
@@ -32,7 +32,7 @@ fn imports_keep_their_order_kinds_and_exact_types() {
 #[test]
 fn what_the_kernel_refuses_is_refused_with_the_same_words() {
     let old = r#"(module (func (export "__abi_version") (result i32) i32.const 12))"#;
-    assert_eq!(facts(old)["failures"], json!(["ABI 12, expected 56"]));
+    assert_eq!(facts(old)["failures"], json!(["ABI 12, expected 57"]));
     let file = judge(b"#!/bin/sh\n", None);
     let file: Value = serde_json::from_str(&file).unwrap();
     assert_eq!(file["failures"], json!(["not a WebAssembly module"]));
@@ -40,7 +40,7 @@ fn what_the_kernel_refuses_is_refused_with_the_same_words() {
 
 #[test]
 fn the_contract_is_checked_when_it_is_given() {
-    let program = wat::parse_str(r#"(module (func (export "__abi_version") (result i32) i32.const 56))"#).unwrap();
+    let program = wat::parse_str(r#"(module (func (export "__abi_version") (result i32) i32.const 57))"#).unwrap();
     let judged = |bytes: &[u8]| -> Value {
         serde_json::from_str(&judge(bytes, Some(&[1; 32]))).unwrap()
     };
@@ -54,7 +54,7 @@ fn the_contract_is_checked_when_it_is_given() {
 #[test]
 fn a_program_may_import_from_env_only_what_a_host_supplies() {
     let failures = |imports: &str| facts(&format!(
-        r#"(module {imports} (func (export "__abi_version") (result i32) i32.const 56))"#))["failures"].clone();
+        r#"(module {imports} (func (export "__abi_version") (result i32) i32.const 57))"#))["failures"].clone();
     assert_eq!(failures(r#"(import "env" "re_search" (func))"#),
         json!(["the program needs env.re_search, which this version of Kandelo does not provide. Build it again, or install a current copy."]));
     let named = |imports: &str| failures(imports)[0].as_str().unwrap().split(", which").next().unwrap().to_owned();
