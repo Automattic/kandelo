@@ -18,9 +18,11 @@ source "$SCRIPT_DIR/required-host-exports.sh"
 
 cd "$REPO_ROOT"
 
-if ! cargo -V | grep -q 'nightly'; then
+# A released cargo also takes -Z options when RUSTC_BOOTSTRAP=1 is set, as
+# when Kandelo's kernel is built inside Kandelo.
+if ! cargo -Z help >/dev/null 2>&1; then
     if command -v nix >/dev/null 2>&1; then
-        echo "build-kernel: active cargo is not nightly; re-entering scripts/dev-shell.sh" >&2
+        echo "build-kernel: active cargo does not accept -Z options; re-entering scripts/dev-shell.sh" >&2
         exec bash "$REPO_ROOT/scripts/dev-shell.sh" bash "$SCRIPT_DIR/build-kernel.sh"
     fi
     echo "build-kernel: active cargo does not support -Z build-std and nix is unavailable" >&2
