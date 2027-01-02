@@ -4,6 +4,7 @@ Status: confirmed on Playwright Firefox 159.0, macOS 27.2.1 on an Apple
 M5 Max (WebGL renderer string "Apple M1, or similar"). Not tested on a
 released Firefox, on Linux or Windows, or on GPUs other than Apple
 silicon.
+Firefox 162.0 does not show it (below).
 
 ## Defect
 
@@ -23,6 +24,13 @@ correct, and λ is never above the upper bound. The likely cause is that
 fragment's own triangle; the internal cause is not established.
 
 The same effect appears with 2D, 3D and cube textures.
+
+## Firefox 160 and later
+
+The suite did not reproduce this on Playwright Firefox 162.0 (firefox-1586)
+on 2027-01-01, macOS on an Apple M5 Max. The likely cause is Firefox's move
+from Apple's OpenGL to Metal. [`FIREFOX-INVARIANT-POSITION-IGNORED`](../FIREFOX-INVARIANT-POSITION-IGNORED/entry.md#firefox-160-and-later)
+says where Firefox still uses OpenGL, and which two runs would decide it.
 
 ## Why Kandelo is affected
 
@@ -154,9 +162,15 @@ Not filed. The maintainer is holding this draft for now (2026-12-10).
 
 ## Removal criteria
 
-There is no workaround to remove. When a Firefox build no longer
-reproduces, record the observation. If it is a released Firefox
-(`firefox-stable`), set the status to `fixed-upstream`, rerun
-`scripts/run-graphics-cts.sh gles3 firefox functional.texture.mipmap` and
-the same for `gles2`, and remove the Firefox projected-mipmap known gap
-from `docs/graphics/kgpu-conformance.md` and `docs/browser-support.md`.
+There is no workaround to remove. When a released Firefox
+(`firefox-stable`) does not reproduce, record it, set the status to
+`fixed-upstream`, and rerun
+
+```
+scripts/run-graphics-cts.sh gles3 firefox functional.texture.mipmap
+```
+
+Run both `gles2` and `gles3`.
+Then say in `docs/graphics/kgpu-conformance.md` and `docs/browser-support.md`
+which Firefox versions and Macs still have the gap. The entry is retired
+when Kandelo supports none of them.

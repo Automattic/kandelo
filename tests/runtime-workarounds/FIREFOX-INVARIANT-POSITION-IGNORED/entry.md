@@ -4,6 +4,7 @@ Status: confirmed on Playwright Firefox 155.0 and 159.0, macOS 27.2.1 on
 arm64 (WebGL renderer string "Apple M1, or similar"; the 159.0 run was on
 an Apple M5 Max). Not tested on a released Firefox, on Linux or Windows,
 or on GPUs other than Apple silicon.
+Firefox 162.0 does not show it (below).
 
 ## Defect
 
@@ -22,6 +23,26 @@ shader's passed. The standalone page reproduces one shape: dEQP's
 `invariance.highp.common_subexpression_1`, two shaders sharing the
 subexpressions `1e20 * a_input.zzxx` and a product of `1e9`/`1e-9`
 factors.
+
+## Firefox 160 and later
+
+The suite did not reproduce this on Playwright Firefox 162.0 (firefox-1586)
+on 2027-01-01, macOS on an Apple M5 Max. Five other Firefox WebGL defects
+disappeared in the same run. The likely cause is that Firefox 160 draws WebGL
+on macOS with ANGLE on Metal instead of Apple's OpenGL
+([bug 2079810](https://bugzilla.mozilla.org/show_bug.cgi?id=2079810)). That
+would leave the defect in place wherever Firefox still uses OpenGL:
+
+- Firefox before 160, which includes ESR 153;
+- macOS before 12 and Macs with more than one GPU
+  ([bug 2053067](https://bugzilla.mozilla.org/show_bug.cgi?id=2053067)), and
+  from Firefox 161 on Macs with an NVIDIA GPU
+  ([bug 2092355](https://bugzilla.mozilla.org/show_bug.cgi?id=2092355));
+- a profile with `webgl.disable-angle` set to true.
+
+None of these was run. Two runs would decide it: this page on released
+Firefox 162, and on Firefox 162 with `webgl.disable-angle=true`, which should
+reproduce it again. The suite's record does not name the renderer.
 
 ## Why Kandelo is affected
 
@@ -58,8 +79,8 @@ A workaround would have to keep Firefox's shader compiler from
 reassociating or sharing the position's subexpressions with other outputs,
 for example by computing `gl_Position` in a separate function the compiler
 must not inline, or by emitting the shader twice. Neither is known to work
-in Firefox's pipeline (ANGLE, then the Metal compiler on this machine), and
-each costs code and performance in every vertex shader on every engine.
+in the affected pipeline (Firefox's shader translator, then the compiler of
+Apple's OpenGL), and each costs code and performance in every vertex shader on every engine.
 
 ## Evidence
 
@@ -128,9 +149,15 @@ Not filed. The maintainer is holding this draft for now (2026-11-29).
 
 ## Removal criteria
 
-There is no workaround to remove. When a Firefox build no longer
-reproduces, record the observation. If it is a released Firefox
-(`firefox-stable`), set the status to `fixed-upstream`, rerun
-`scripts/run-graphics-cts.sh gles2 firefox functional.shaders.invariance`
-and the same for `gles3`, and remove the Firefox invariance known gap from
-`docs/graphics/kgpu-conformance.md` and `docs/browser-support.md`.
+There is no workaround to remove. When a released Firefox
+(`firefox-stable`) does not reproduce, record it, set the status to
+`fixed-upstream`, and rerun
+
+```
+scripts/run-graphics-cts.sh gles2 firefox functional.shaders.invariance
+```
+
+Run both `gles2` and `gles3`.
+Then say in `docs/graphics/kgpu-conformance.md` and `docs/browser-support.md`
+which Firefox versions and Macs still have the gap. The entry is retired
+when Kandelo supports none of them.

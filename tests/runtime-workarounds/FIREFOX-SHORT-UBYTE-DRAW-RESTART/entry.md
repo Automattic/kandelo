@@ -1,6 +1,7 @@
 # FIREFOX-SHORT-UBYTE-DRAW-RESTART
 
-Status: confirmed on Playwright Firefox 159.0, macOS. Not filed upstream.
+Status: confirmed on Playwright Firefox 159.0, macOS. Firefox 162.0 does not
+show it (below). Not filed upstream.
 
 ## Defect
 
@@ -14,6 +15,13 @@ primitives that joining across the restart index makes. A draw too short
 for one primitive draws nothing (OpenGL ES 3.0.6 §2.6.1) and must change
 no state. `UNSIGNED_SHORT` indices are unaffected, as are counts of 0,
 `POINTS`, and counts of at least one primitive.
+
+## Firefox 160 and later
+
+The suite did not reproduce this on Playwright Firefox 162.0 (firefox-1586)
+on 2027-01-01, macOS on an Apple M5 Max. The likely cause is Firefox's move
+from Apple's OpenGL to Metal. [`FIREFOX-INVARIANT-POSITION-IGNORED`](../FIREFOX-INVARIANT-POSITION-IGNORED/entry.md#firefox-160-and-later)
+says where Firefox still uses OpenGL, and which two runs would decide it.
 
 ## Why Kandelo is affected
 
@@ -69,7 +77,9 @@ release Firefox and another OS before filing; reports are human-only.
 
 ## Removal criteria
 
-The skip is correct OpenGL ES behavior on any engine and can stay.
+The skip is correct OpenGL ES behavior on any engine, costs one comparison
+for each draw and saves the record of an empty one, so it stays. Only the
+tags go.
 When released Firefox versions that Kandelo supports no longer
 reproduce `repro/repro.html`, drop the tags at the skip in `check_draw`
 and in `incomplete_primitives_send_no_draw`, and retire this entry.
