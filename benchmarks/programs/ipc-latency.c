@@ -3,9 +3,11 @@
  * Unix stream sockets (64-byte messages unless noted):
  *   unix_send_recv_us_per_op  — send then recv in one thread; nothing waits
  *   unix_message_us_per_op    — the same with sendmsg and recvmsg
+ *   unix_fork_and_send_ms     — fork, and take 16 MiB from the new process
  *   unix_round_trip_us        — a message to another process and back, both
  *                               sides in blocking recv
- *   unix_mbps                 — 16 MiB from another process, 16 KiB a call
+ *   unix_mbps                 — 16 MiB from another process, 16 KiB a call,
+ *                               after the messages
  * tcp_*: the same over TCP to a listener in the same computer, and
  *   tcp_connection_us         — connect, wait in epoll, accept with the
  *                               peer's address, set options, close both ends
@@ -141,45 +143,57 @@ static void reap(pid_t pid) {
     must(waitpid(pid, &status, 0) == pid && status == 0, "peer");
 }
 
-static void round_trips(int tcp) {
+static void send_bulk(int fd) {
+    static char buf[CHUNK];
+    for (size_t sent = 0; sent < BULK; ) {
+        size_t want = BULK - sent < CHUNK ? BULK - sent : CHUNK;
+        ssize_t n = send(fd, buf, want, 0);
+        must(n > 0, "send");
+        sent += n;
+    }
+}
+
+/* Take the rest of a transfer, of which `received` bytes have come. */
+static void recv_bulk(int fd, size_t received) {
+    static char buf[CHUNK];
+    while (received < BULK) {
+        size_t want = BULK - received < CHUNK ? BULK - received : CHUNK;
+        ssize_t n = recv(fd, buf, want, 0);
+        must(n > 0, "recv");
+        received += n;
+    }
+}
+
+/* WHY one peer for all three: after a fork, the host still has work to do in
+ * the background. A transfer takes about 10 ms, so most of it would share the
+ * processor with that work, and would seem slower the earlier fork returns.
+ * The first transfer is timed together with the fork. By the time of the
+ * second one, the peer has answered all the messages. */
+static void other_process(int tcp) {
     char buf[MESSAGE] = { 0 };
     int fd;
+    double start = now_us();
     pid_t pid = peer(tcp, &fd);
     if (pid == 0) {
-        while (recv(fd, buf, MESSAGE, 0) == MESSAGE)
-            must(send(fd, buf, MESSAGE, 0) == MESSAGE, "echo");
+        send_bulk(fd);
+        for (int i = -200; i < ROUND_TRIPS; i++)
+            must(recv(fd, buf, MESSAGE, 0) == MESSAGE && send(fd, buf, MESSAGE, 0) == MESSAGE, "echo");
+        send_bulk(fd);
         _exit(0);
     }
-    double start = 0;
+    recv_bulk(fd, 0);
+    printf("%s_fork_and_send_ms=%f\n", family(tcp), (now_us() - start) / 1e3);
+
     for (int i = -200; i < ROUND_TRIPS; i++) {
         if (i == 0) start = now_us();
         must(send(fd, buf, MESSAGE, 0) == MESSAGE, "send");
         must(recv(fd, buf, MESSAGE, 0) == MESSAGE, "recv");
     }
     printf("%s_round_trip_us=%f\n", family(tcp), (now_us() - start) / ROUND_TRIPS);
-    close(fd);
-    reap(pid);
-}
 
-static void bulk(int tcp) {
-    static char buf[CHUNK];
-    int fd;
-    pid_t pid = peer(tcp, &fd);
-    if (pid == 0) {
-        for (size_t sent = 0; sent < BULK; ) {
-            size_t want = BULK - sent < CHUNK ? BULK - sent : CHUNK;
-            ssize_t n = send(fd, buf, want, 0);
-            must(n > 0, "send");
-            sent += n;
-        }
-        _exit(0);
-    }
     must(recv(fd, buf, 1, 0) == 1, "recv");
-    double start = now_us();
-    size_t received = 1;
-    ssize_t n;
-    while ((n = recv(fd, buf, CHUNK, 0)) > 0) received += n;
-    must(received == BULK, "bulk");
+    start = now_us();
+    recv_bulk(fd, 1);
     printf("%s_mbps=%f\n", family(tcp), (BULK / 1048576.0) / ((now_us() - start) / 1e6));
     close(fd);
     reap(pid);
@@ -261,8 +275,7 @@ static void readiness(int how) {
 int main(void) {
     for (int tcp = 0; tcp < 2; tcp++) {
         one_thread(tcp);
-        round_trips(tcp);
-        bulk(tcp);
+        other_process(tcp);
     }
     connections();
     counters();
