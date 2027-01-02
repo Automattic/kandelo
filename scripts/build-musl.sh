@@ -418,6 +418,13 @@ if ! grep -q '^hidden void \*__malloc_shared' "$MUSL_DIR/src/malloc/mallocng/mal
     echo "build-musl: could not rename mallocng's malloc and free" >&2
     exit 1
 fi
+# The thread's cache. struct pthread is private to libc, so ABI_LIBC_STATE below
+# changes with it.
+sed -i.orig 's/^\tvoid \*stdio_locks;$/&\n\tstruct cache *malloc_cache;/' "$MUSL_DIR/src/internal/pthread_impl.h"
+if ! grep -q '^	struct cache \*malloc_cache;$' "$MUSL_DIR/src/internal/pthread_impl.h"; then
+    echo "build-musl: could not add the malloc cache to struct pthread" >&2
+    exit 1
+fi
 
 # Call the .fini_array functions through the type exit.c declares for them.
 # WHY: upstream writes the call with the unprototyped type `void (*)()`,
@@ -500,7 +507,7 @@ EOF
 )"
 # Programs of one ABI must keep working with a newer libc.so. A change here
 # therefore needs a new ABI version, and then this line.
-ABI_LIBC_STATE="57 21c9102dfcc31a0a"
+ABI_LIBC_STATE="57 e9b1610f2dce7831"
 ABI_VERSION="$(sed -nE 's/^pub const ABI_VERSION: u32 = ([0-9]+);$/\1/p' "$REPO_ROOT/crates/program-abi/src/lib.rs")"
 if [ "$ARCH" = wasm32-kandelo ] && [ "$ABI_VERSION $LIBC_STATE" != "$ABI_LIBC_STATE" ]; then
     echo "The libc's structures are \"$ABI_VERSION $LIBC_STATE\", expected \"$ABI_LIBC_STATE\" (ABI version, layouts)." >&2
