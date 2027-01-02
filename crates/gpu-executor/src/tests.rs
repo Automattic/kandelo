@@ -231,23 +231,6 @@ fn clear_and_readback_records_calls() {
 }
 
 #[test]
-fn version_23_stream_from_an_already_linked_program_runs() {
-    // A GL program links the driver statically, so one linked before the
-    // version 24 bump keeps submitting version 23 streams. Their records are
-    // encoded as before, and the executor runs them unchanged.
-    let mut exec = recording();
-    create(&mut exec, 7);
-    let mut s = clear_and_read(7);
-    s[4..6].copy_from_slice(&kgpu_stream::KGPU_STREAM_MIN_VERSION.to_le_bytes());
-    let dst = [ext(0x2000, 64)];
-    let r = submit(7, 1, s.len(), &[(KGPU_ACCESS_WRITE, &dst)]);
-    assert_eq!(exec.answer(&r, &s), completion(CompletionKind::Retired, 7, 1, 0));
-    let mut expected = vec![Call::CreateContext { context: 7 }];
-    expected.extend(clear_and_read_calls(7, target(1, 0, 64)));
-    assert_eq!(exec.backend().calls, expected);
-}
-
-#[test]
 fn stream_context_mismatch_faults_context() {
     let mut exec = recording();
     create(&mut exec, 7);
@@ -1311,11 +1294,6 @@ fn es3_limits_refuse_only_the_contexts_that_ask_for_them() {
     assert_eq!(run(&mut exec, 7, 1, &es3), completion(CompletionKind::Retired, 7, 1, 0));
     assert_eq!(run(&mut exec, 7, 2, &es3), completion(CompletionKind::Retired, 7, 2, 0));
     assert_eq!(exec.backend().parameter_queries, queried + kgpu_stream::REQUIRED_LIMITS_ES3.len());
-
-    // A version 23 stream cannot ask: the record is newer than it.
-    let mut old = stream(7, |e| e.command(&Command::RequireEs3Limits).unwrap());
-    old[4..6].copy_from_slice(&kgpu_stream::KGPU_STREAM_MIN_VERSION.to_le_bytes());
-    assert_faults_before_running(&old, EPROTO);
 }
 
 #[test]
@@ -1944,21 +1922,12 @@ fn attach_unknown_object_faults() {
             attach(1, fb::DEPTH_ATTACHMENT, fb::RENDERBUFFER, 2, fb::RENDERBUFFER)]),
         ENOENT,
     );
-    // Names, formats, sizes, attachment points, kinds, targets and levels
-    // outside GLES 2.0's are EINVAL in a version 23 stream (OpenGL ES
-    // 3.0's are version 24's, `es3_framebuffer_records`); duplicates
-    // EEXIST.
-    let v23 = |commands: &[Command]| {
-        let mut s = encode(commands);
-        s[4..6].copy_from_slice(&23u16.to_le_bytes());
-        s
-    };
+    // Unknown names, formats, sizes, attachment points, kinds, targets and
+    // levels are EINVAL; duplicates EEXIST.
     assert_faults_before_running(&encode(&[rb_create(0)]), EINVAL);
     assert_faults_before_running(&encode(&[rb_create(1), rb_create(1)]), EEXIST);
     assert_faults_before_running(&encode(&[Command::FramebufferCreate { framebuffer: 0 }]), EINVAL);
     assert_faults_before_running(&encode(&[fb_create, fb_create]), EEXIST);
-    // DEPTH24_STENCIL8: a WebGL 2 format, but no GLES 2.0 one.
-    assert_faults_before_running(&v23(&[rb_create(1), rb_storage(1, 0x88F0, 1, 1)]), EINVAL);
     assert_faults_before_running(&encode(&[rb_create(1), rb_storage(1, tex::RGB32F, 1, 1)]), EINVAL);
     // GL_OES_rgb8_rgba8's two formats are storage like Table 4.5's.
     let mut exec = recording();
@@ -1977,18 +1946,12 @@ fn attach_unknown_object_faults() {
     assert_faults_before_running(&encode(&[rb_create(1), rb_storage(1, fb::RGB565, max + 1, 1)]), EINVAL);
     assert_faults_before_running(&encode(&[rb_create(1), rb_storage(1, fb::RGB565, 1, -1)]), EINVAL);
     let with_rb = |a: Command| encode(&[fb_create, rb_create(2), a]);
-    assert_faults_before_running(&v23(&[fb_create, rb_create(2), attach(1, 0x8CE1, fb::RENDERBUFFER, 2, fb::RENDERBUFFER)]), EINVAL);
     assert_faults_before_running(&with_rb(attach(1, 0x8CE4, fb::RENDERBUFFER, 2, fb::RENDERBUFFER)), EINVAL);
     assert_faults_before_running(&with_rb(attach(1, fb::COLOR_ATTACHMENT0, 0x1234, 2, fb::RENDERBUFFER)), EINVAL);
     assert_faults_before_running(&with_rb(attach(1, fb::COLOR_ATTACHMENT0, fb::RENDERBUFFER, 2, tex::TEXTURE_2D)), EINVAL);
     assert_faults_before_running(&with_rb(attach(1, fb::COLOR_ATTACHMENT0, fb::NONE, 2, 0)), EINVAL);
     let with_tex = |a: Command| encode(&[fb_create, Command::TextureCreate { texture: 2, target: tex::TEXTURE_CUBE_MAP }, a]);
     assert_faults_before_running(&with_tex(attach(1, fb::COLOR_ATTACHMENT0, fb::TEXTURE, 2, tex::TEXTURE_2D)), EINVAL);
-    let level1 = Command::FramebufferAttach(kgpu_stream::FramebufferAttach {
-        framebuffer: 1, attachment: fb::COLOR_ATTACHMENT0, kind: fb::TEXTURE, name: 2,
-        target: tex::CUBE_MAP_POSITIVE_X, level: 1,
-    });
-    assert_faults_before_running(&v23(&[fb_create, Command::TextureCreate { texture: 2, target: tex::TEXTURE_CUBE_MAP }, level1]), EINVAL);
     let level99 = Command::FramebufferAttach(kgpu_stream::FramebufferAttach {
         framebuffer: 1, attachment: fb::COLOR_ATTACHMENT0, kind: fb::TEXTURE, name: 2,
         target: tex::CUBE_MAP_POSITIVE_X, level: 99,
@@ -2078,10 +2041,6 @@ fn blit_invalidate_and_multisample_records() {
     let max = kgpu_stream::limits::MAX_RENDERBUFFER_SIZE;
     assert_faults_before_running(&ms(RenderbufferStorageMultisample { width: max + 1, ..storage }), EINVAL);
     assert_faults_before_running(&encode(&[Command::RenderbufferStorageMultisample(storage)]), ENOENT);
-    // A version 23 stream has none of them.
-    let mut s = encode(&[rb_create(3), Command::RenderbufferStorageMultisample(storage)]);
-    s[4..6].copy_from_slice(&23u16.to_le_bytes());
-    assert_faults_before_running(&s, EPROTO);
 }
 
 #[test]
@@ -2169,10 +2128,6 @@ fn es3_framebuffer_records() {
     assert_faults_before_running(&clear(ClearBuffer { drawbuffer: 4, ..color }), EINVAL);
     assert_faults_before_running(&clear(ClearBuffer { buffer: fb::CLEAR_DEPTH, ..color }), EINVAL);
     assert_faults_before_running(&encode(&[Command::ClearBuffer(color)]), EINVAL);
-    // A version 23 stream has none of them, nor OpenGL ES 3.0's read types.
-    let mut s = encode(&[fb_create, buffers(1, fb::READ_NONE)]);
-    s[4..6].copy_from_slice(&23u16.to_le_bytes());
-    assert_faults_before_running(&s, EPROTO);
 }
 
 #[test]
@@ -2799,13 +2754,6 @@ fn vertex_records_follow_webgl() {
         let s = encode(&[Command::BufferCreate { buffer: 1 }, Command::AttribPointer(p), Command::BufferDestroy { buffer: 1 }]);
         assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0), "{p:?}");
     }
-    // ES 3.0's types are newer than a version 23 stream.
-    for type_ in vtx::ES3_TYPES {
-        let p = AttribPointer { type_, size: 4, ..base };
-        let mut old = with(p);
-        old[4..6].copy_from_slice(&kgpu_stream::KGPU_STREAM_MIN_VERSION.to_le_bytes());
-        assert_faults_before_running(&old, EINVAL);
-    }
 }
 
 #[test]
@@ -3055,10 +3003,6 @@ fn feedback_programs_give_the_backend_their_varyings() {
         );
         assert_eq!(calls_after(&exec, before), [Call::DestroyContext { context: 7 }], "{command:?}");
     }
-    // A version 23 stream cannot carry one.
-    let mut old = encode(&[capturing_program(5, 1, 1, 1, SEPARATE_ATTRIBS)]);
-    old[4..6].copy_from_slice(&kgpu_stream::KGPU_STREAM_MIN_VERSION.to_le_bytes());
-    assert_faults_before_running(&old, EPROTO);
 }
 
 #[test]
@@ -3192,10 +3136,9 @@ fn uniform_data_uploads_inline_and_staged() {
 }
 
 #[test]
-fn es3_uniform_types_need_a_version_24_stream() {
+fn es3_uniform_types_upload() {
     // OpenGL ES 3.0's unsigned and non-square matrix uniforms upload as any
-    // other type does, in a version 24 stream; a version 23 stream, which
-    // only a driver without them writes, may not name them.
+    // other type does.
     use kgpu_stream::uni::{FLOAT_MAT2x3, INLINE, UNSIGNED_INT_VEC2};
     let uniforms = [(0, "_ku", UNSIGNED_INT_VEC2), (1, "_km", FLOAT_MAT2x3)];
     let mut exec = recording();
@@ -3222,15 +3165,6 @@ fn es3_uniform_types_need_a_version_24_stream() {
             Call::Uniform { context: 7, program: 5, location: 1, count: 1, type_: FLOAT_MAT2x3, values: matrix },
         ]
     );
-
-    let mut exec = recording();
-    create(&mut exec, 7);
-    let memory = program_memory(&mut exec, &[], &uniforms);
-    let mut s = encode(&[create_program(5, 0, 2)]);
-    s[4..6].copy_from_slice(&kgpu_stream::KGPU_STREAM_MIN_VERSION.to_le_bytes());
-    let tables: &[(u32, &[Extent])] =
-        &[(KGPU_ACCESS_READ, &memory[0..1]), (KGPU_ACCESS_READ, &memory[1..2]), (KGPU_ACCESS_READ, &memory[2..3])];
-    assert_eq!(run_with(&mut exec, 1, &s, tables), completion(CompletionKind::ContextLost, 7, 1, EINVAL));
 }
 
 #[test]
@@ -4025,19 +3959,6 @@ fn instancing_records_follow_webgl_2() {
         let s = encode(&[setup, tri(0, 3, 2)]);
         assert_eq!(run(&mut exec, 7, 2, &s), completion(CompletionKind::ContextLost, 7, 2, EINVAL), "{setup:?}");
     }
-
-    // A version 23 stream cannot carry them: each is newer than it.
-    for command in [
-        Command::AttribIPointer(ipointer),
-        Command::AttribCurrentI { index: 0, unsigned: false, value: [0; 4] },
-        Command::AttribDivisor { index: 0, divisor: 1 },
-        tri(0, 3, 1),
-        indexed(1, draw::UNSIGNED_SHORT, 0, 1),
-    ] {
-        let mut old = encode(&[command]);
-        old[4..6].copy_from_slice(&kgpu_stream::KGPU_STREAM_MIN_VERSION.to_le_bytes());
-        assert_faults_before_running(&old, EPROTO);
-    }
 }
 
 /// Context 7 with surface 1 bound and program 5 in use, capturing two
@@ -4176,13 +4097,6 @@ fn feedback_records_fault_before_running() {
     let s = encode(&[Command::FeedbackDraw(FeedbackDraw { ranges: with(range(2, 0, 8), none, none), ..good })]);
     assert_eq!(run(&mut exec, 7, 2, &s), completion(CompletionKind::ContextLost, 7, 2, EINVAL));
     assert_faults_before_running(&encode(&[Command::AttribDetach { index: vtx::MAX_ATTRIBS }]), EINVAL);
-
-    // A version 23 stream cannot carry either record.
-    for command in [Command::FeedbackDraw(good), Command::AttribDetach { index: 0 }] {
-        let mut old = encode(&[command]);
-        old[4..6].copy_from_slice(&kgpu_stream::KGPU_STREAM_MIN_VERSION.to_le_bytes());
-        assert_faults_before_running(&old, EPROTO);
-    }
 }
 
 #[test]
@@ -4363,18 +4277,11 @@ fn pack_reads_land_in_the_other_twin() {
     unknown.push(read(0, 0, 1, 1, 0, 4, false));
     assert_faults_before_running(&encode(&unknown), ENOENT);
 
-    // A version 23 stream can carry neither record, nor an ES 3.0 usage.
+    // An OpenGL ES 3.0 usage.
     let es3_usage = [Command::BufferCreate { buffer: 1 }, data(1, 4, buf::STATIC_COPY, buf::NO_SOURCE)];
     let mut exec = recording();
     create(&mut exec, 7);
     assert_eq!(run(&mut exec, 7, 1, &encode(&es3_usage)), completion(CompletionKind::Retired, 7, 1, 0));
-    let copy = Command::BufferCopy { read: 1, write: 1, read_offset: 0, write_offset: 0, size: 0 };
-    for commands in [&es3_usage[..], &[copy][..], &[read(0, 0, 0, 0, 0, 0, false)][..]] {
-        let mut old = encode(commands);
-        old[4..6].copy_from_slice(&kgpu_stream::KGPU_STREAM_MIN_VERSION.to_le_bytes());
-        let status = if commands.len() == 2 { EINVAL } else { EPROTO };
-        assert_faults_before_running(&old, status);
-    }
 }
 
 #[test]
@@ -7120,18 +7027,6 @@ fn sized_copies_reach_the_backend_as_one_copy() {
         create(&mut exec, 7);
         assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::ContextLost, 7, 1, EINVAL), "{bad:?}");
     }
-    // A version 23 stream, which only a driver without OpenGL ES 3.0
-    // writes, names neither, and faults before running.
-    for c in [Command::TextureCopy(copy), Command::TextureCopySub(sub)] {
-        let mut s = stream(7, |e| {
-            e.surface_create(SURFACE, 64, 64, 0, 0, 0).unwrap();
-            e.surface_bind(SURFACE).unwrap();
-            e.texture_create(1, tex::TEXTURE_2D).unwrap();
-            e.command(&c).unwrap();
-        });
-        s[4..6].copy_from_slice(&kgpu_stream::KGPU_STREAM_MIN_VERSION.to_le_bytes());
-        assert_faults_before_running(&s, EINVAL);
-    }
 }
 
 #[test]
@@ -7333,7 +7228,7 @@ fn replay_capture_packs_and_replays_to_the_same_calls() {
 fn replay_version_mismatch_fails_loudly() {
     let (capture, _, _) = captured_session();
     let mut replay = pack(&capture, [0; 32]).unwrap();
-    let old = kgpu_stream::KGPU_STREAM_MIN_VERSION - 1;
+    let old = kgpu_stream::KGPU_STREAM_VERSION - 1;
     replay[10..12].copy_from_slice(&old.to_le_bytes());
     let message = format!(
         "replay recorded at stream version {old}; this executor is {}; re-record with `scripts/record-kgpu-replays.sh`",
@@ -7762,14 +7657,11 @@ fn volume_images_follow_their_limits() {
     // size at level 0, halving with each level; a 2D array image has at
     // most MAX_ARRAY_TEXTURE_LAYERS layers at every level.
     let none = tex::NO_BUFFER;
-    let runs = |target: u32, command: Command, version: Option<u16>| {
-        let mut s = stream(7, |e| {
+    let runs = |target: u32, command: Command| {
+        let s = stream(7, |e| {
             e.texture_create(5, target).unwrap();
             e.command(&command).unwrap();
         });
-        if let Some(version) = version {
-            s[4..6].copy_from_slice(&version.to_le_bytes());
-        }
         let mut exec = recording();
         create(&mut exec, 7);
         run(&mut exec, 7, 1, &s).status
@@ -7797,7 +7689,7 @@ fn volume_images_follow_their_limits() {
         (tex::TEXTURE_3D, image(tex::TEXTURE_2D_ARRAY, 1, 1, 1), EINVAL),
         (tex::TEXTURE_2D_ARRAY, image(tex::TEXTURE_2D_ARRAY, 4, 1, 1), 0),
     ] {
-        assert_eq!(runs(target, command, None), status, "{target:#x} {command:?}");
+        assert_eq!(runs(target, command), status, "{target:#x} {command:?}");
     }
     // A sub-image's region starts at or past 0 in each size and lies
     // within the limits.
@@ -7824,19 +7716,10 @@ fn volume_images_follow_their_limits() {
         let want = if status == 0 { CompletionKind::Retired } else { CompletionKind::ContextLost };
         assert_eq!(run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_READ, &src)]), completion(want, 7, 1, status), "{t:?}");
     }
-    // A version 23 stream, which only a driver without these targets
-    // writes, creates and binds none of them and sets no WRAP_R.
-    let v23 = Some(kgpu_stream::KGPU_STREAM_MIN_VERSION);
     let wrap_r = Command::TextureParam { texture: 5, pname: tex::TEXTURE_WRAP_R, value: tex::REPEAT };
     let bind = |target| Command::TextureBind { unit: 0, target, texture: 0 };
-    assert_eq!(runs(tex::TEXTURE_2D, wrap_r, v23), EINVAL);
-    assert_eq!(runs(tex::TEXTURE_2D, wrap_r, None), 0);
-    assert_eq!(runs(tex::TEXTURE_2D, bind(tex::TEXTURE_3D), v23), EINVAL);
-    assert_eq!(runs(tex::TEXTURE_2D, bind(tex::TEXTURE_2D_ARRAY), v23), EINVAL);
-    assert_eq!(runs(tex::TEXTURE_2D, bind(tex::TEXTURE_3D), None), 0);
-    let mut s = stream(7, |e| e.texture_create(5, tex::TEXTURE_3D).unwrap());
-    s[4..6].copy_from_slice(&kgpu_stream::KGPU_STREAM_MIN_VERSION.to_le_bytes());
-    assert_faults_before_running(&s, EINVAL);
+    assert_eq!(runs(tex::TEXTURE_2D, wrap_r), 0);
+    assert_eq!(runs(tex::TEXTURE_2D, bind(tex::TEXTURE_3D)), 0);
 }
 
 #[test]
@@ -8113,24 +7996,19 @@ fn es3_texture_params_reach_the_backend() {
             float(tex::TEXTURE_MAX_LOD, 3.25),
         ]
     );
-    let runs = |pname, value, version: u16| {
-        let mut s = stream(7, |e| {
+    let runs = |pname, value| {
+        let s = stream(7, |e| {
             e.texture_create(5, tex::TEXTURE_2D).unwrap();
             e.command(&Command::TextureParam { texture: 5, pname, value }).unwrap();
         });
-        s[4..6].copy_from_slice(&version.to_le_bytes());
         let mut exec = recording();
         create(&mut exec, 7);
         run(&mut exec, 7, 1, &s).status
     };
-    let v23 = kgpu_stream::KGPU_STREAM_MIN_VERSION;
-    let v24 = kgpu_stream::KGPU_STREAM_VERSION;
-    assert_eq!(runs(tex::TEXTURE_BASE_LEVEL, 1, v23), EINVAL);
-    assert_eq!(runs(tex::TEXTURE_MAX_LOD, 0, v23), EINVAL);
-    assert_eq!(runs(tex::TEXTURE_BASE_LEVEL, -1i32 as u32, v24), EINVAL);
-    assert_eq!(runs(tex::TEXTURE_COMPARE_MODE, tex::LINEAR, v24), EINVAL);
-    assert_eq!(runs(tex::TEXTURE_COMPARE_FUNC, draw::ALWAYS + 1, v24), EINVAL);
-    assert_eq!(runs(tex::TEXTURE_MAX_LEVEL, 0, v24), 0);
+    assert_eq!(runs(tex::TEXTURE_BASE_LEVEL, -1i32 as u32), EINVAL);
+    assert_eq!(runs(tex::TEXTURE_COMPARE_MODE, tex::LINEAR), EINVAL);
+    assert_eq!(runs(tex::TEXTURE_COMPARE_FUNC, draw::ALWAYS + 1), EINVAL);
+    assert_eq!(runs(tex::TEXTURE_MAX_LEVEL, 0), 0);
 }
 
 #[test]
@@ -8284,14 +8162,6 @@ fn sampler_records_are_refused_outside_their_rules() {
     let mut exec = recording();
     create(&mut exec, 7);
     assert_eq!(run(&mut exec, 7, 1, &s).status, ENOSPC);
-    // Version 23 streams have no sampler records at all.
-    let mut v23 = stream(7, |e| {
-        e.command(&Command::SamplerCreate { sampler: 3 }).unwrap();
-    });
-    v23[4..6].copy_from_slice(&kgpu_stream::KGPU_STREAM_MIN_VERSION.to_le_bytes());
-    let mut exec = recording();
-    create(&mut exec, 7);
-    assert_eq!(run(&mut exec, 7, 1, &v23).status, EPROTO);
 }
 
 /// An occlusion query of `target` on context 7, as `QueryBegin` and

@@ -7457,17 +7457,12 @@ alpha bytes still go through a draw. dma-buf images keep their four
 32-bit formats. A `GL_RGB16F_EXT` renderbuffer is refused (Known gaps).
 
 **OpenGL ES 3.0 streams (stream version 24).** The executor accepts
-stream versions 23 and 24 (`KGPU_STREAM_MIN_VERSION` to
-`KGPU_STREAM_VERSION`): a GL program links the driver statically, so a
-program linked before version 24 keeps writing version 23 streams and
-keeps running. A version never changes the encoding of a record an
-earlier accepted version defined; it only adds records, and each record
-names the version that added it (`Op::since`), so a newer record in an
-older stream is malformed (`EPROTO`). Version 24 adds `RequireEs3Limits`
+this version only. A GL program links the driver statically, so the
+kernel refuses the stream of a program that was linked with another one
+(`EINVAL`) and says so in its log. Version 24 adds `RequireEs3Limits`
 (above) and OpenGL ES 3.0's uniform types to program interface tables:
 `uint`, `uvec2`-`uvec4` and the six non-square matrices, uploaded with
-WebGL 2's `uniform{1-4}uiv` and `uniformMatrix{NxM}fv`. A version 23
-table that names one is refused (`EINVAL`). It also adds ES 3.0's six
+WebGL 2's `uniform{1-4}uiv` and `uniformMatrix{NxM}fv`. It also adds ES 3.0's six
 read and copy buffer usages, which only hint, and two buffer records.
 `BufferCopy` (op 60) is `copyBufferSubData` between two buffers.
 WebGL 2 fixes a buffer's type at its first bind and refuses copies
