@@ -139,6 +139,9 @@ pub fn start(
     syscall_trace::log_calls(width(wire::LOG_CALLS_32, 4) | width(wire::LOG_CALLS_64, 8));
     set_budgets(&record)?;
     crate::netif::set_way_out(record.has(wire::WAY_OUT), record.has(wire::WAY_OUT_TAKES_UDP));
+    if record.has(wire::DEVICES_OPEN) {
+        crate::devfs::open_to_everyone();
+    }
 
     // Files without a time of their own get this one.
     match image_build_determinism::epoch_sec() {
@@ -394,6 +397,20 @@ mod tests {
     fn a_computer_without_an_image_starts() {
         assert_eq!(begin(&record(&[])), Ok(None));
         assert_eq!(begin(&record(&[(wire::GROUP_BYTES, 1 << 30), (wire::GROUPS, 4)])), Ok(None));
+    }
+
+    #[test]
+    fn a_computer_can_start_with_its_devices_open_to_everyone() {
+        use crate::devfs::{access, reset_access};
+        use crate::syscalls::VirtualDevice::*;
+        let modes = || [Dsp, Mice, Kmsg, Null].map(|device| access(device).mode);
+        reset_access();
+        begin(&record(&[])).unwrap();
+        assert_eq!(modes(), [0o660, 0o660, 0o444, 0o666]);
+        begin(&record(&[(wire::FLAGS, wire::DEVICES_OPEN)])).unwrap();
+        assert_eq!(modes(), [0o666, 0o666, 0o444, 0o666]);
+        assert_eq!(access(Dsp).gid, kandelo_shared::device_groups::AUDIO);
+        reset_access();
     }
 
     #[test]

@@ -13,7 +13,7 @@ import { startLinuxWorkerService } from "../../linux/worker-service";
 export type { ProcessGenerationEvent } from "../../shared/process-generation-observation";
 export type { SpawnOptions } from "../computer";
 import {
-  checkNames, checkStart, Computer, COMPUTER_OPTIONS, splitOptions, type ComputerOptions, type Names,
+  checkDeviceAccess, checkNames, checkStart, Computer, COMPUTER_OPTIONS, splitOptions, type ComputerOptions, type Names,
 } from "../computer";
 import { internals, setInternals } from "../internals";
 export { internals };
@@ -222,6 +222,7 @@ export class NodeComputer extends Computer {
   constructor(options: NodeComputerOptions = {}, internal: InternalNodeOptions = {}) {
     super();
     checkNames("NodeComputer", options, NODE_OPTIONS);
+    checkDeviceAccess(options.deviceAccess);
     setInternals(this, new NodeComputerInternals({ ...options, ...internal }));
   }
 

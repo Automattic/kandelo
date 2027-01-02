@@ -72,6 +72,15 @@ pub(crate) fn set_access(device: VirtualDevice, access: Access) {
     with_change(device, |change| *change = Some(access));
 }
 
+/// Open the devices that have a group to everyone. Only before the first
+/// program: later it would undo what root has set.
+pub(crate) fn open_to_everyone() {
+    use VirtualDevice::*;
+    for device in [InputEvent { device: 0 }, InputEvent { device: 1 }, Mice, Clipboard, Fb0, DriCard0, Dsp] {
+        set_access(device, Access { mode: 0o666, ..Access::first(device) });
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn reset_access() {
     CHANGES.with(|changes| *changes.lock() = [None; 15]);

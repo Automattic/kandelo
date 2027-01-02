@@ -4803,6 +4803,7 @@ fn computer_start_wire() -> Value {
             "diskMustExist": wire::DISK_MUST_EXIST,
             "wayOut": wire::WAY_OUT,
             "wayOutTakesUdp": wire::WAY_OUT_TAKES_UDP,
+            "devicesOpen": wire::DEVICES_OPEN,
         },
     })
 }

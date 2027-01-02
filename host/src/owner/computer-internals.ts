@@ -273,6 +273,7 @@ export abstract class ComputerInternals<Own extends { type: string }> {
         exchange: { activation: options.exchange?.activation },
         forkCopy: options.forkCopy,
         directSyscalls: options.directSyscalls,
+        devicesOpen: options.deviceAccess === "everyone",
         defaultThreadSlots: options.defaultThreadSlots,
         mostTasks: options.mostTasks,
       },

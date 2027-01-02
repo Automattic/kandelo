@@ -288,8 +288,8 @@ finds no device that it can open and reports `dsp: No such audio device`, not
 - A program that a page or a Node.js program starts with `uid` needs
   `groups: Object.values(DEVICE_GROUPS)` (from `@kandelo/host`), or starts through
   `login`.
-- An image that wants to let everyone in runs `chmod 666` for the device in a
-  boot service.
+- To let every program in, start the computer with `deviceAccess: "everyone"`. An
+  image cannot ask for this. Its root can run `chmod 666` for a single device.
 - An image with an `/etc/group` of its own needs all three lines. `configureDemoLogin`
   (`images/vfs/lib/demo-login.ts`) adds them.
 
@@ -734,6 +734,7 @@ The rest are types: `BrowserComputerOptions`, `BrowserCorsProxyConfig`,
 |---|---|---|
 | `maxWorkers` | both | How many programs of the largest size may run at once |
 | `maxProgramMemoryBytes` | both | How large the memory of one program may become |
+| `deviceAccess` | both | `"groups"`, or `"everyone"` to let every program use the [keyboard, clipboard, sound and screen](architecture.md#who-may-open-the-devices) |
 | `onHostDiagnostic` | both | Gets messages of Kandelo itself that are no output of a program |
 | `onStdout` | both | Gets what programs write to standard output |
 | `onStderr` | both | Gets what programs write to standard error |
