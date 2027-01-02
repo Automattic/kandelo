@@ -76,6 +76,17 @@ export function encodeClipboardText(text: string): Uint8Array | null {
   return bytes.byteLength > KANDELO_CLIPBOARD_MAX_TEXT_BYTES ? null : bytes;
 }
 
+/** What the user of the host can do with the desktop's clipboard. */
+export interface ClipboardState {
+  /** A clipboard agent shares text with the desktop. */
+  agent: boolean;
+  /** The number of a copy that was made in the desktop and that no copy key of
+   * the host asked for, as from a menu, until the host has it
+   * (`guestClipboardText`) or something takes its place. Each copy has another
+   * number. The text is not told. */
+  copy: number | null;
+}
+
 /**
  * Copy-out: the desktop's selection after a copy gesture. `timeout` means
  * the guest reported no new selection in time (the chord copied nothing,

@@ -4745,6 +4745,12 @@ fn device_notice_wire() -> Value {
             "displaySize": wire::KIND_DISPLAY_SIZE,
             "terminal": wire::KIND_TERMINAL,
             "displayStatus": wire::KIND_DISPLAY_STATUS,
+            "clipboard": wire::KIND_CLIPBOARD,
+        },
+        "clipboard": {
+            "alone": wire::CLIPBOARD_ALONE,
+            "shared": wire::CLIPBOARD_SHARED,
+            "copied": wire::CLIPBOARD_COPIED,
         },
         "gpuWorker": { "stop": wire::GPU_WORKER_STOP, "start": wire::GPU_WORKER_START },
         "gpuState": {

@@ -91,3 +91,16 @@ test("a focused title bar is not read as the focused workspace button", () => {
   fill(image, 0, BAR_TOP, W, H, BAR);
   assert.equal(focusedWorkspaceButton(image, box), null);
 });
+
+test("a prompt with a command behind it is not bare", () => {
+  const image = frame();
+  foot(image, 0, W, true); bar(image, 1, 1);
+  // The cursor stands a cell behind the prompt.
+  fill(image, 102, 26, 112, 47, WHITE);
+  assert.equal(swayFootPromptReady(image, box, 1, { bare: true }), true);
+  assert.equal(swayFootPromptReady(image, box, 1, { bare: false }), false);
+  fill(image, 122, 32, 130, 44, WHITE);
+  assert.equal(swayFootPromptReady(image, box, 1, { bare: true }), false);
+  assert.equal(swayFootPromptReady(image, box, 1, { bare: false }), true);
+  assert.equal(swayFootPromptReady(image, box, 1), true);
+});

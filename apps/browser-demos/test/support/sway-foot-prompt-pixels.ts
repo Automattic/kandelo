@@ -24,18 +24,40 @@ export function matchesSwayFootPrompt(pixels: Pixels, left: number, top: number,
   });
 }
 
-export interface SwayPromptTarget { tile?: number | 'any'; workspaceButton?: number }
+export interface SwayPromptTarget {
+  tile?: number | 'any';
+  workspaceButton?: number;
+  /** `true`: nothing but the cursor behind the prompt, because the command of a
+   * prompt that is still on the screen has the same glyphs before it. `false`:
+   * something stands behind it, so what was typed is on the screen. */
+  bare?: boolean;
+}
 export interface DesktopBox { x: number; y: number; width: number; height: number }
+
+/** Whether the line of a prompt at `left`, `top` is empty behind the cursor, as far as `right`. */
+function emptyBehindPrompt(pixels: Pixels, left: number, top: number, right: number): boolean {
+  const cursor = 20;
+  for (let y = top; y < top + height; y++) {
+    for (let x = left + width + cursor; x < right; x++) {
+      const at = (y * pixels.width + x) * 4;
+      if (Math.min(pixels.data[at], pixels.data[at + 1], pixels.data[at + 2]) > 150) return false;
+    }
+  }
+  return true;
+}
 
 /** The tiles of Sway's initial horizontal layout of `windows` windows
  * whose first row shows a focused Foot's Bash prompt. */
-export function focusedPromptTiles(pixels: Pixels, box: DesktopBox, windows: number): number[] {
+export function focusedPromptTiles(pixels: Pixels, box: DesktopBox, windows: number, bare?: boolean): number[] {
   const tiles: number[] = [];
   for (let tile = 0; tile < windows; tile++) {
     const left = box.x + box.width * tile / windows;
     search: for (let y = Math.round(box.y) + 30; y <= Math.round(box.y) + 36; y++) {
       for (let x = Math.floor(left); x <= Math.ceil(left) + 5; x++) {
-        if (matchesSwayFootPrompt(pixels, x, y)) { tiles.push(tile); break search; }
+        if (!matchesSwayFootPrompt(pixels, x, y)) continue;
+        const right = Math.floor(left + box.width / windows) - 8;
+        if (bare === undefined || emptyBehindPrompt(pixels, x, y, right) === bare) tiles.push(tile);
+        break search;
       }
     }
   }
@@ -75,7 +97,7 @@ export function focusedWorkspaceButton(pixels: Pixels, box: DesktopBox, maximumB
  * workspace named by `workspaceButton` when given. */
 export function swayFootPromptReady(pixels: Pixels, box: DesktopBox, windows: number,
   target: SwayPromptTarget = {}): boolean {
-  const tiles = focusedPromptTiles(pixels, box, windows);
+  const tiles = focusedPromptTiles(pixels, box, windows, target.bare);
   if (target.tile === 'any' ? tiles.length === 0 : !tiles.includes(target.tile ?? 0)) return false;
   return target.workspaceButton === undefined || focusedWorkspaceButton(pixels, box) === target.workspaceButton;
 }

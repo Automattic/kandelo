@@ -10,7 +10,7 @@ import type {
   DemoExchangeConfig,
   DemoMemoryGroupConfig,
 } from "./demo-config";
-import type { ClipboardPasteFailure } from "./clipboard-paste";
+import type { ClipboardBridge, ClipboardPasteFailure, ClipboardState } from "./clipboard-paste";
 import { ExchangeSession, type ExchangeLike } from "./exchange-session";
 import type { WebPreviewTarget } from "./web-preview-address";
 import { advanceLazyDownloadSummary } from "./lazy-download";
@@ -1363,6 +1363,9 @@ export class ActiveComputer {
   private demoExchangeListeners = new ListenerSet<DemoExchangeConfig | null>();
   private demoDockActionListeners = new ListenerSet<DemoDockActionConfig[]>();
   private clipboardPasteFailureListeners = new ListenerSet<ClipboardPasteFailure>();
+  private clipboardState: ClipboardState = { agent: false, copy: null };
+  private clipboardStateListeners = new ListenerSet<ClipboardState>();
+  private clipboardBridge: ClipboardBridge | null = null;
   private gpuDeviceState: GpuDeviceState | null = null;
   private gpuDeviceStateListeners = new ListenerSet<GpuDeviceState | null>();
   private audioStateListeners = new ListenerSet<ComputerAudioState>();
@@ -1542,6 +1545,8 @@ export class ActiveComputer {
     this.kernel = kernel;
     this.followSyscalls();
     this.setGpuDeviceState(null);
+    this.setClipboardState({ agent: false, copy: null });
+    this.clipboardBridge = null;
     kernel.setAudioMuted?.(this.audioMuted);
     this.exchange.attach(kernel.exchange);
     if (kernel.framebuffers) {
@@ -1601,6 +1606,8 @@ export class ActiveComputer {
     this.kernel = undefined;
     this.memoryGroup = undefined;
     this.setGpuDeviceState(null);
+    this.setClipboardState({ agent: false, copy: null });
+    this.clipboardBridge = null;
     this.exchange.detach();
     this.audioStateListeners.emit("unavailable");
     this.audioActivityListeners.emit(false);
@@ -3871,6 +3878,34 @@ export class ActiveComputer {
     cb: (failure: ClipboardPasteFailure) => void,
   ): () => void {
     return this.clipboardPasteFailureListeners.add(cb);
+  }
+
+  /** Whether an agent shares the clipboard with the desktop, and whether the
+   *  desktop has a copy for the person to take (`copyDesktopText`). */
+  getClipboardState(): ClipboardState {
+    return { ...this.clipboardState };
+  }
+
+  subscribeClipboardState(cb: (state: ClipboardState) => void): () => void {
+    return this.clipboardStateListeners.add(cb);
+  }
+
+  /** Owner wiring: the attached kernel's `onClipboardState`. */
+  setClipboardState(state: ClipboardState): void {
+    this.clipboardState = { ...state };
+    if (!state.agent) this.clipboardBridge?.agentLeft();
+    this.clipboardStateListeners.emit(this.getClipboardState());
+  }
+
+  /** Owner wiring: the page's half of the shared clipboard. */
+  setClipboardBridge(bridge: ClipboardBridge | null): void {
+    this.clipboardBridge = bridge;
+  }
+
+  /** Put the text that the desktop copied last on the person's clipboard. Call
+   *  it within a click: browsers let a page write the clipboard only then. */
+  copyDesktopText(): Promise<string> {
+    return this.clipboardBridge?.copyOut() ?? Promise.reject(new Error("the computer has stopped"));
   }
 
   /**

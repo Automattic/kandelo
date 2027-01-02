@@ -55,6 +55,7 @@ import {
   type ImageOwnedRuntimeLazyAssets,
 } from "../../../lib/init/image-owned-runtime-urls";
 import { BrowserInputSource } from "../../../../../host/src/input/browser-input-source";
+import type { GuestClipboardResult } from "../../../../../host/src/owner/clipboard";
 import {
   CopyOutFailure,
   startHostClipboardCopyOut,
@@ -1913,6 +1914,9 @@ async function bootProfile(
       onGpuDeviceState: (state) => {
         if (isCurrent()) host.setGpuDeviceState(state);
       },
+      onClipboardState: (state) => {
+        if (isCurrent()) host.setClipboardState(state);
+      },
       onListenTcp: (pid, port) => {
         if (!isCurrent()) return;
         seenPorts.add(port);
@@ -2522,7 +2526,7 @@ function attachDeclaredInputSource(
   kernel: BrowserComputer,
   computer: ImageComputer,
   tick: (msg: string) => void,
-  host: Pick<ActiveComputer, "reportClipboardPasteFailure">,
+  host: Pick<ActiveComputer, "reportClipboardPasteFailure" | "getClipboardState" | "setClipboardBridge">,
   activityDisplaySelector?: string,
   focusedKeyboardSelector?: string,
 ): void {
@@ -2532,66 +2536,73 @@ function attachDeclaredInputSource(
     ? FRAMEBUFFER_DISPLAY_SELECTOR
     : null);
   tick("attaching input source...");
-  internals(kernel).attachInputSource(
+  /** Put the desktop's text on the person's clipboard. The log names lengths
+   *  and outcomes, never the text. */
+  const copyOut = (text: () => Promise<GuestClipboardResult>, how: string) => {
+    const copied = startHostClipboardCopyOut(text);
+    copied.then(
+      (text) => {
+        countUsage("clipboard.copy");
+        tick(`clipboard: copied ${text.length} characters to the host`);
+      },
+      (error: unknown) => tick(
+        `clipboard: ${how} copied nothing to the host (${
+          error instanceof CopyOutFailure ? error.reason : String(error)})`,
+      ),
+    );
+    return copied;
+  };
+  const source = new BrowserInputSource(window, {
+    ...(displaySelector === null ? {} : { pointer: false }),
+    wheel: true,
     // Bound to the window for global reach; `shouldCapture` is what keeps the
     // host controls usable outside the rendering canvas.
     // KMS captures the canvas rather than its surrounding UI. See
     // demoSurfaceCaptureGate.
-    new BrowserInputSource(window, {
-      ...(displaySelector === null ? {} : { pointer: false }),
-      wheel: true,
-      shouldCapture: withFocusedKeyboard(
-        demoSurfaceCaptureGate(
-          () => document.querySelector(displaySelector ?? "main"),
-        ),
-        focusedKeyboardSelector,
+    shouldCapture: withFocusedKeyboard(
+      demoSurfaceCaptureGate(
+        () => document.querySelector(displaySelector ?? "main"),
       ),
-      // `clipboard`: the image runs an agent on /dev/kandelo/clipboard, so a
-      // browser paste over the computer becomes the guest's selection before
-      // the paste chord is delivered. A failure is shown, not swallowed.
-      ...(computer.runtime.features.includes("clipboard")
-        ? {
-          paste: {
-            // The log names lengths and outcomes, never the pasted text.
-            offer: async (text: string) => {
-              const result = await internals(kernel).offerClipboardText(text);
-              countUsage("clipboard.paste", { result: result.ok ? "ok" : result.reason });
-              tick(
-                `clipboard: paste of ${text.length} characters `
-                  + (result.ok
-                    ? `delivered to the guest (offer ${result.seq})`
-                    : `failed: ${result.reason}`
-                      + (result.errno === undefined ? "" : ` (errno ${result.errno})`)),
-              );
-              return result;
-            },
-            onFailure: (failure) => host.reportClipboardPasteFailure(failure),
-            onNoPaste: () =>
-              tick("clipboard: paste chord produced no browser paste event; sent as keys"),
-          },
-          // Copy-out: a copy chord over the computer puts the guest's next
-          // selection on the host clipboard. Nothing copied in time (Ctrl+C
-          // in a terminal is SIGINT) leaves the host clipboard as it was.
-          copy: {
-            onCopyGesture: () => {
-              const copied = startHostClipboardCopyOut(() => internals(kernel).waitForGuestClipboardText());
-              copied.then(
-                (text) => {
-                  countUsage("clipboard.copy");
-                  tick(`clipboard: copied ${text.length} characters to the host`);
-                },
-                (error: unknown) => tick(
-                  `clipboard: copy chord copied nothing to the host (${
-                    error instanceof CopyOutFailure ? error.reason : String(error)})`,
-                ),
-              );
-              return copied;
-            },
-          },
-        }
-        : {}),
-    }),
-  );
+      focusedKeyboardSelector,
+    ),
+    // An agent holds /dev/kandelo/clipboard, or the image says that it runs
+    // one (`clipboard`), in which case a paste without it is a failure to
+    // show. A desktop that was started later brings its agent along.
+    sharesClipboard: () => computer.runtime.features.includes("clipboard") || host.getClipboardState().agent,
+    // A browser paste over the computer becomes the guest's selection before
+    // the paste chord is delivered. A failure is shown, not swallowed.
+    paste: {
+      offer: async (text: string) => {
+        const result = await internals(kernel).offerClipboardText(text);
+        countUsage("clipboard.paste", { result: result.ok ? "ok" : result.reason });
+        tick(
+          `clipboard: paste of ${text.length} characters `
+            + (result.ok
+              ? `delivered to the guest (offer ${result.seq})`
+              : `failed: ${result.reason}`
+                + (result.errno === undefined ? "" : ` (errno ${result.errno})`)),
+        );
+        return result;
+      },
+      onFailure: (failure) => host.reportClipboardPasteFailure(failure),
+      onNoPaste: () =>
+        tick("clipboard: paste chord produced no browser paste event; sent as keys"),
+    },
+    // Copy-out: a copy chord over the computer puts the guest's next
+    // selection on the host clipboard. Nothing copied in time (Ctrl+C
+    // in a terminal is SIGINT) leaves the host clipboard as it was.
+    copy: { onCopyGesture: () => copyOut(() => internals(kernel).waitForGuestClipboardText(), "copy chord") },
+  });
+  host.setClipboardBridge({
+    // A copy that no chord asked for, as from a menu, waits for a click.
+    copyOut: () => {
+      const copied = copyOut(() => internals(kernel).guestClipboardText(), "button");
+      copied.then((text) => source.copiedToHost(text), () => {});
+      return copied;
+    },
+    agentLeft: () => source.forgetClipboard(),
+  });
+  internals(kernel).attachInputSource(source);
 }
 
 

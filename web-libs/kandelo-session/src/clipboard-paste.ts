@@ -44,3 +44,18 @@ export function describeClipboardPasteFailure(failure: ClipboardPasteFailure): s
     : `; ${n} keystroke${n === 1 ? "" : "s"} discarded`;
   return `Paste failed: ${cause}${discarded}`;
 }
+
+/** How long a pane offers a copy that was made in the desktop. */
+export const DESKTOP_COPY_OFFER_MS = 10_000;
+
+/** The page's half of the shared clipboard, which the session calls. */
+export interface ClipboardBridge {
+  /** Put the desktop's text on the person's clipboard, within a click. */
+  copyOut(): Promise<string>;
+  /** The desktop's clipboard ended with its agent. */
+  agentLeft(): void;
+}
+
+/** What can be pasted into and copied from the desktop, as the host's
+ * `onClipboardState` tells it. */
+export type { ClipboardState } from "../../../host/src/owner/clipboard";

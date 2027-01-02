@@ -203,9 +203,10 @@ export interface DemoRuntimeConfigInput {
 /**
  * Each feature here changes what the host actually does: `framebuffer` and
  * `kms` select a display surface, `evdev-input` makes the host attach a DOM
- * input source before the computer's command runs, and `clipboard` makes that
- * source turn the browser's paste gesture into an offer on
- * `/dev/kandelo/clipboard` (the image runs an agent, kclipd, that reads it).
+ * input source before the computer's command runs, and `clipboard` says that the
+ * computer's command runs an agent on `/dev/kandelo/clipboard` (kclipd). The
+ * page turns paste and copy gestures into requests to an agent whenever there
+ * is one; with this feature it also says so when there is none.
  * A feature with no consumer is a claim the platform does not honour, so it
  * does not belong in this union.
  *

@@ -14,6 +14,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { NodeComputer, internals } from "../src/owner/node/computer";
 import { resolveBinary } from "../src/shared/binary-resolver";
+import type { ClipboardState } from "../src/owner/clipboard";
 import { SESSION_MEMORY_GROUP, WLROOTS_ENV, compositorFiles, groupedProgram, sessionRootfs } from "./wlroots-session";
 import { DEVICE_GROUPS } from "./support/device-groups";
 import { hostKeyRecord } from "../src/input/host-input";
@@ -37,6 +38,7 @@ describe("kclipd in Sway", () => {
     const printed = new Map<number, string>();
     let all = "", errors = "";
     const ended = new Set<number>();
+    const states: ClipboardState[] = [];
     /** Called whenever a program prints something or ends. */
     let notice = () => {};
     const host = new NodeComputer({
@@ -52,6 +54,7 @@ describe("kclipd in Sway", () => {
         if (kind === "exit") ended.add(pid);
         notice();
       },
+      onClipboardState: (state) => { states.push(state); notice(); },
     });
     const dump = () => `--- stdout ---\n${all}\n--- stderr ---\n${errors}`;
     /** Resolves once `found` finds something. */
@@ -107,10 +110,21 @@ describe("kclipd in Sway", () => {
       const source = await window("copy", fromWindow);
       expect(await copied, dump()).toEqual({ ok: true, text: fromWindow });
       expect(await paste()).toContain(`text=${fromWindow}`);
+      // Nobody has to be told of a copy that the host waited for.
+      expect(states).toEqual([{ agent: true, copy: null }]);
+
+      // One that it did not wait for, as from a menu: it hears that there is one.
+      const menu = await window("copy", "from a menu");
+      expect(await source.exit, dump()).toBe(0);
+      await until("news of the copy", () => states.length > 1);
+      expect(states.slice(1)).toEqual([{ agent: true, copy: 1 }]);
+      expect(await internals(host).guestClipboardText()).toEqual({ ok: true, text: "from a menu" });
+      await until("end of the offer", () => states.length > 2);
+      expect(states.slice(2)).toEqual([{ agent: true, copy: null }]);
 
       // The next text of the host takes its place.
       expect(await internals(host).offerClipboardText("and back"), dump()).toMatchObject({ ok: true });
-      expect(await source.exit, dump()).toBe(0);
+      expect(await menu.exit, dump()).toBe(0);
       expect(await paste()).toContain("text=and back");
 
       const keys = await window("keys", "2");
@@ -129,12 +143,14 @@ describe("kclipd in Sway", () => {
       await heard(KEY_INSERT, "ctrl");
 
       const log = printed.get(agent)!;
-      expect(log.match(/KCLIPD_COPIED len=\d+/g)).toEqual([`KCLIPD_COPIED len=${length(fromWindow)}`]);
+      expect(log.match(/KCLIPD_COPIED len=\d+/g)).toEqual(
+        [fromWindow, "from a menu"].map((text) => `KCLIPD_COPIED len=${length(text)}`));
       expect(log.match(/KCLIPD_OFFER seq=\d+ len=\d+/g)).toHaveLength(2);
-      expect(log + errors).not.toMatch(/Zeile|kopiert|and back/);
+      expect(log + errors).not.toMatch(/Zeile|kopiert|menu|and back/);
 
       expect(await internals(host).signalProcess(agent, SIGTERM)).toBe(true);
       await until("end of kclipd", () => ended.has(agent));
+      expect(states.at(-1)).toEqual({ agent: false, copy: null });
       expect(await internals(host).offerClipboardText("nobody home")).toEqual({ ok: false, reason: "no-agent" });
       // Nobody shares the clipboard any more, so the keys are the desktop's.
       copyOnAMac();

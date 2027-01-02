@@ -470,6 +470,44 @@ describe("BrowserInputSource — copy gesture", () => {
     expect(gestures).toBe(0);
   });
 
+  it("leaves every chord alone while nobody shares the clipboard", async () => {
+    src.stop();
+    reported = [];
+    let shared = false;
+    src = new BrowserInputSource(target, {
+      mac: true,
+      sharesClipboard: () => shared,
+      paste: { offer: (text) => { offers.push(text); return Promise.resolve({ ok: true, seq: 1 }); } },
+      copy: { onCopyGesture: () => { gestures++; return new Promise(() => {}); } },
+    });
+    src.start((record) => reported.push(words(record)));
+    expect(key("keydown", { code: "KeyC", key: "c", metaKey: true })).toBe(true);
+    expect(key("keydown", { code: "KeyV", key: "v", metaKey: true })).toBe(true);
+    expect(gestures).toBe(0);
+    expect(reported).toEqual(["key KeyC c down meta", "key KeyV v down meta"]);
+    // An agent came with a desktop that was started later.
+    shared = true;
+    reported = [];
+    key("keydown", { code: "KeyC", key: "c", metaKey: true });
+    expect(key("keydown", { code: "KeyV", key: "v", metaKey: true })).toBe(false);
+    expect(gestures).toBe(1);
+    expect(reported).toEqual(["key KeyC c down meta clipboardChord", "key KeyV v down meta pasteChord clipboardChord"]);
+  });
+
+  it("offers a text again to a clipboard that is new", async () => {
+    const pasteSame = async () => {
+      key("keydown", { code: "KeyV", key: "v", ctrlKey: true });
+      target.fire("paste", { clipboardData: { getData: () => "same" }, preventDefault() {} });
+      await nextTask();
+    };
+    await pasteSame();
+    await pasteSame();
+    expect(offers).toEqual(["same"]);
+    src.forgetClipboard();
+    await pasteSame();
+    expect(offers).toEqual(["same", "same"]);
+  });
+
   it("names the chords with which a Mac copies, cuts and pastes, and no others", () => {
     const chords: Array<[code: string, key: string, mods: Record<string, boolean>, named: boolean]> = [
       ["KeyC", "c", { metaKey: true }, true],

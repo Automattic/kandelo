@@ -37,6 +37,9 @@
 //! when its deadline passes. A notice then says that the request can go on,
 //! and [`outcome`] how it ended.
 //!
+//! The owner also hears, without the text, whether there is an agent and that
+//! the desktop has a copy which no request asked for (`KIND_CLIPBOARD`).
+//!
 //! The kernel copies the text once from the host and frees it when the
 //! agent has read it; it never logs it.
 
@@ -51,7 +54,9 @@ use kandelo_shared::clipboard::{
     ACK_NO_AGENT, ACK_SIZE, ACK_SUPERSEDED, DEFAULT_WAIT_MS, KIND_GUEST_TEXT, KIND_OFFER_TEXT, MAX_TEXT_BYTES,
     RECORD_HEADER_SIZE, RECORD_VERSION,
 };
-use kandelo_shared::device_notice_wire::KIND_COMPUTER_REQUEST;
+use kandelo_shared::device_notice_wire::{
+    CLIPBOARD_ALONE, CLIPBOARD_COPIED, CLIPBOARD_SHARED, KIND_CLIPBOARD, KIND_COMPUTER_REQUEST,
+};
 use kandelo_shared::Errno;
 
 use crate::process::HostIO;
@@ -86,6 +91,9 @@ struct State {
     /// The desktop's latest selection as the agent reported it, for the
     /// owner to copy out.
     guest_text: Option<Vec<u8>>,
+    /// What the owner was told last (`CLIPBOARD_*`), and of how many copies.
+    told: i32,
+    copies: u32,
     waiters: Vec<Waiter>,
     /// For requests that no longer wait and have not heard so: 0 or a negative
     /// errno.
@@ -102,6 +110,8 @@ static GLOBAL: GlobalClipboard = GlobalClipboard(UnsafeCell::new(State {
     reading: None,
     latest_seq: 0,
     guest_text: None,
+    told: CLIPBOARD_ALONE,
+    copies: 0,
     waiters: Vec::new(),
     outcomes: BTreeMap::new(),
 }));
@@ -122,6 +132,17 @@ fn settle(status: i32, done: impl Fn(&Waiter) -> bool) {
         }
         !settled
     });
+}
+
+/// Tell the owner what its user can do now. Each copy is news.
+fn tell(now: i32) {
+    let st = state();
+    if now == st.told && now != CLIPBOARD_COPIED {
+        return;
+    }
+    st.told = now;
+    st.copies = if now == CLIPBOARD_COPIED { next_id(st.copies) } else { st.copies };
+    crate::device_notice::push(KIND_CLIPBOARD, st.copies, now);
 }
 
 /// How the wait of `request` ended, or `None` if it goes on.
@@ -177,7 +198,10 @@ pub fn acquire_or_busy(pid: u32) -> Result<(), Errno> {
     if owner != -1 && owner != pid {
         return Err(Errno::EBUSY);
     }
-    let _ = CLIPBOARD_OWNER.compare_exchange(-1, pid, Ordering::SeqCst, Ordering::SeqCst);
+    CLIPBOARD_OWNER.store(pid, Ordering::SeqCst);
+    if owner == -1 {
+        tell(CLIPBOARD_SHARED);
+    }
     Ok(())
 }
 
@@ -193,6 +217,7 @@ pub fn release(pid: u32) {
         st.reading = None;
         st.guest_text = None;
         settle(ACK_NO_AGENT, |waiter| waiter.wanted != Wanted::Selection);
+        tell(CLIPBOARD_ALONE);
     }
 }
 
@@ -285,8 +310,11 @@ pub fn write_from_agent(buf: &[u8]) -> Result<usize, Errno> {
     if core::str::from_utf8(text).is_err() {
         return Err(Errno::EINVAL);
     }
-    state().guest_text = Some(text.to_vec());
+    let st = state();
+    st.guest_text = Some(text.to_vec());
+    let asked = st.waiters.iter().any(|waiter| waiter.wanted == Wanted::Selection);
     settle(0, |waiter| waiter.wanted == Wanted::Selection);
+    tell(if asked { CLIPBOARD_SHARED } else { CLIPBOARD_COPIED });
     Ok(buf.len())
 }
 
@@ -294,6 +322,15 @@ pub fn write_from_agent(buf: &[u8]) -> Result<usize, Errno> {
 /// closed the device since.
 pub fn selection() -> Option<&'static [u8]> {
     state().guest_text.as_deref()
+}
+
+/// The same for a user who asks for it now, and then has it.
+pub fn take_copy() -> Option<&'static [u8]> {
+    let text = selection();
+    if text.is_some() {
+        tell(CLIPBOARD_SHARED);
+    }
+    text
 }
 
 /// Take an acknowledgement `{u32 seq, i32 status}` from the agent. The
@@ -309,6 +346,10 @@ pub fn write_ack(buf: &[u8]) -> Result<usize, Errno> {
         return Err(Errno::EINVAL);
     }
     settle(status, |waiter| waiter.wanted == Wanted::Answer(seq));
+    // The desktop has the host's text now, not its own copy.
+    if status == 0 && seq == state().latest_seq {
+        tell(CLIPBOARD_SHARED);
+    }
     Ok(buf.len())
 }
 
@@ -321,6 +362,8 @@ pub fn reset_for_test() {
     st.reading = None;
     st.latest_seq = 0;
     st.guest_text = None;
+    st.told = CLIPBOARD_ALONE;
+    st.copies = 0;
     st.waiters.clear();
     st.outcomes.clear();
     let _ = crate::device_notice::take(usize::MAX);
@@ -342,10 +385,20 @@ mod tests {
     fn ended() -> Vec<(u32, i32)> {
         crate::device_notice::take(usize::MAX)
             .into_iter()
+            .filter(|notice| notice.kind != KIND_CLIPBOARD)
             .map(|notice| {
                 assert_eq!((notice.kind, notice.status), (KIND_COMPUTER_REQUEST, 0));
                 (notice.id, outcome(notice.id).expect("it has ended"))
             })
+            .collect()
+    }
+
+    /// What the owner heard since the last call, as (`CLIPBOARD_*`, copy).
+    fn told() -> Vec<(i32, u32)> {
+        crate::device_notice::take(usize::MAX)
+            .into_iter()
+            .filter(|notice| notice.kind == KIND_CLIPBOARD)
+            .map(|notice| (notice.status, notice.id))
             .collect()
     }
 
@@ -450,6 +503,37 @@ mod tests {
         // The agent going away drops the text it reported.
         release(7);
         assert_eq!(selection(), None);
+    }
+
+    #[test]
+    fn the_owner_hears_of_an_agent_and_of_copies_it_did_not_ask_for() {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_for_test();
+        acquire_or_busy(7).unwrap();
+        acquire_or_busy(7).unwrap();
+        assert_eq!(told(), [(CLIPBOARD_SHARED, 0)]);
+        // A copy key asked for this one.
+        await_selection(9, SOON);
+        write_from_agent(&guest_record(b"by key")).unwrap();
+        assert_eq!(told(), []);
+        // Nobody asked for these. Each is news, also with the same text.
+        write_from_agent(&guest_record(b"by menu")).unwrap();
+        write_from_agent(&guest_record(b"by menu")).unwrap();
+        assert_eq!(told(), [(CLIPBOARD_COPIED, 1), (CLIPBOARD_COPIED, 2)]);
+        assert_eq!(take_copy(), Some(&b"by menu"[..]));
+        assert_eq!(told(), [(CLIPBOARD_SHARED, 2)]);
+        // A text of the host takes the place of a copy, once it is there.
+        write_from_agent(&guest_record(b"by menu")).unwrap();
+        let seq = offer(b"of the host", 1, SOON).unwrap();
+        assert_eq!(told(), [(CLIPBOARD_COPIED, 3)]);
+        write_ack(&[seq.to_le_bytes(), 0u32.to_le_bytes()].concat()).unwrap();
+        assert_eq!(told(), [(CLIPBOARD_SHARED, 3)]);
+        // With the agent goes the copy.
+        write_from_agent(&guest_record(b"by menu")).unwrap();
+        release(7);
+        assert_eq!(told(), [(CLIPBOARD_COPIED, 4), (CLIPBOARD_ALONE, 4)]);
+        assert_eq!(take_copy(), None);
+        assert_eq!(told(), []);
     }
 
     #[test]

@@ -271,12 +271,13 @@ impl User {
         while check("take device notices", call(store, instance, "kernel_take_device_notices", room)?)? > 0 {
             let notice = read(memory, scratch.into(), device_notice_wire::RECORD_BYTES)?;
             let field = |offset| u32_at(&notice, offset);
-            // It has no speaker and no display, and looks at the session when it
-            // needs to.
+            // It has no speaker, no display and no clipboard, and looks at the
+            // session when it needs to.
             if [
                 device_notice_wire::KIND_AUDIO_STATE,
                 device_notice_wire::KIND_SESSION,
                 device_notice_wire::KIND_DISPLAY_STATUS,
+                device_notice_wire::KIND_CLIPBOARD,
             ]
             .contains(&field(device_notice_wire::KIND_OFFSET))
             {

@@ -1298,6 +1298,12 @@ the whole path).
 - **To your device:** the page waits up to two seconds after one of the copy
   keys for the desktop's new selection. If nothing was copied, as with
   `Ctrl+C` in a terminal, your clipboard keeps what it had.
+- **Without a key,** as from a program's menu, the display pane says **Text copied
+  in the desktop** and offers **Copy to your device** for ten seconds. If the
+  desktop holds your pointer, press Esc first; the ten seconds then start again.
+  Your clipboard changes only if you click.
+- **Started later:** a Sway that you start as an Activity in a running computer
+  shares the clipboard as well.
 - **foot** uses `Ctrl+C` as the interrupt. Its own `Shift+Insert` pastes the
   primary selection. Here it pastes the clipboard, as in GTK and Qt; the middle
   mouse button still pastes the primary selection. `Shift+Delete` (cut) does
@@ -1313,6 +1319,14 @@ the whole path).
 - **Cage** has no agent: cage does not offer `ext_data_control_v1`.
 - Images, HTML, touch and the primary selection are not shared with your
   device.
+
+`apps/browser-demos/test/kandelo-sway-clipboard.spec.ts` goes the whole way in
+Chromium, with the browser's own clipboard. Playwright cannot use the clipboard
+of Firefox and WebKit, so there the test makes the events of the keys and of the
+paste itself and takes what the page writes. In these two, only a person can
+check that the browser fires `paste` for the keys and lets the page write after
+the copy keys and after the click. `host/test/kclipd-smoke.test.ts` tests the
+part in the computer on Node.
 
 ### Hyprland tiling demo
 
@@ -1539,10 +1553,9 @@ desktop), and every window of the shell is a wlr-layer-shell surface.
   chord's keydown and waits up to two seconds for the desktop's new
   selection (reported by `kclipd`); if nothing is copied in that time —
   `Ctrl+C` in a terminal is SIGINT, not copy — your clipboard keeps what
-  it had. Only copies made with one of these chords reach your clipboard:
-  a copy made from a menu with the mouse stays inside the desktop, and so
-  the earlier catch remains for it (copying X on the host, Y from a menu
-  in the desktop, then X on the host again pastes Y). Chrome may reserve
+  it had. A copy made from a menu with the mouse is offered as on the Sway
+  desktops; until you take it, one catch remains (copying X on the host, Y
+  from a menu in the desktop, then X on the host again pastes Y). Chrome may reserve
   `Ctrl+Shift+C` for its developer tools when they are open; use
   `Ctrl+Insert` then. The write uses a `ClipboardItem` whose text is a
   promise, created during the keydown, because the text arrives after the
@@ -1594,8 +1607,7 @@ follow-ups, not as the end state.
 
 Smaller gaps, each a follow-up:
 
-- **Clipboard gaps.** Copies made without a copy chord (from a menu)
-  stay inside the desktop. Touch devices cannot copy or paste between the
+- **Clipboard gaps.** Touch devices cannot copy or paste between the
   desktop and the host: iOS and iPadOS have no paste chord, and selecting
   text and using the system copy menu is future work in
   `docs/superpowers/specs/2026-10-01-omarchy-clipboard-paste-design.md`.
@@ -3554,10 +3566,11 @@ declare these blocks.
   `kms`, `evdev-input`, `clipboard`) and
   `requests` (`maxProgramMemory`, a size such as `256M`, and `maxWorkers`),
   which the host clamps to its own policy.
-  `clipboard` says the image runs an agent on `/dev/kandelo/clipboard`
-  (kclipd), so the host turns a browser paste over the computer into an
-  offer on it, and a copy chord over the computer into a copy-out from it;
-  it rides on the DOM input source, so the parser rejects it
+  `clipboard` says the computer's command runs an agent on
+  `/dev/kandelo/clipboard` (kclipd). The host turns a browser paste over the
+  computer into an offer to the agent, and a copy chord into a copy-out from
+  it, whenever there is one; with this feature a paste without an agent is a
+  failure that the page shows. It rides on the DOM input source, so the parser rejects it
   without `evdev-input`. `kms` asks for the KMS display, which every
   computer's GPU worker draws; its programs link the kgpu driver, which
   serves only programs in the memory group that has the GPU, so `kms`

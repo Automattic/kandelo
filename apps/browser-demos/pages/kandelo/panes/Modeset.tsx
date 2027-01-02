@@ -19,6 +19,7 @@ import { useFittedCanvasStyle } from "./canvasFit";
 import { kmsStatusLabel } from "./kms-status";
 import { type GpuDeviceState } from "../../../../../web-libs/kandelo-session/src/gpu-device-state";
 import { GpuDeviceToast } from "./GpuDeviceToast";
+import { DesktopCopyToast } from "./DesktopCopyToast";
 
 // modeset.c hardcodes 1920×1080 (CANVAS_W/CANVAS_H). The kernel-side
 // auto-attach resizes the OffscreenCanvas drawing buffer to match the
@@ -102,6 +103,12 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
     }),
     [host],
   );
+  const [clipboard, setClipboard] = React.useState(() => host.getClipboardState());
+  React.useEffect(() => {
+    setClipboard(host.getClipboardState());
+    return host.subscribeClipboardState(setClipboard);
+  }, [host]);
+  const copyDesktopText = React.useCallback(() => host.copyDesktopText(), [host]);
   const stageRef = React.useRef<HTMLDivElement>(null);
   const slotRef = React.useRef<HTMLDivElement>(null);
   const surfaceRef = React.useRef<HTMLDivElement>(null);
@@ -500,6 +507,7 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
   return (
     <div className="kmodeset-surface" ref={surfaceRef} data-kms-owner-pid={stats.ownerPid ?? 0}
       data-kms-present-count={stats.presentCount}
+      data-clipboard-agent={clipboard.agent ? "true" : "false"}
       data-drag-active={exchangeDrop.dragActive ? "true" : "false"}
       {...exchangeDrop.handlers}>
       <ExchangeDropOverlay active={exchangeDrop.dragActive} refused={exchangeDrop.refused} testId="kms-exchange-dropzone" />
@@ -527,6 +535,7 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
           </div>
         )}
         <GpuDeviceToast state={gpuState} restart={restartGpu} />
+        <DesktopCopyToast state={clipboard} pointerLocked={pointerLocked} copy={copyDesktopText} />
         {dockActions.toasts}
         {pointerLocked && (
           <div className="kdemo-toast kmodeset-pointer-hint" role="status" data-testid="kms-pointer-hint">
