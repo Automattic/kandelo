@@ -276,7 +276,10 @@ It requires a resident file or symlink at that path in the base image. A
 removal declaration collides with other declarations of the same path.
 
 `cargo xtask vfs-image lay-out-kegs --out DIR FORMULA...` makes such archives from
-installed Homebrew formulae and prints their `lazy-archive` lines. Homebrew keeps
+installed Homebrew formulae and prints their `lazy-archive` lines. A program or
+shared library that is larger than 64 KiB when compressed becomes a `format=zstd`
+file of its own, so that starting one program doesn't fetch the others of every
+formula it needs a library from. Homebrew keeps
 each formula's files in a directory of its own, its keg, and links them into
 `/usr/local`. In an image's base system they are ordinary files instead: a keg's
 `bin/git` is `/usr/bin/git`, its configuration is in `/etc` and its data in
@@ -284,12 +287,12 @@ each formula's files in a directory of its own, its keg, and links them into
 would hide another's; its files go in `/usr/lib/<formula>-<major version>`, such
 as `/usr/lib/llvm-23`. `--setuid /usr/bin/sudo` makes that program run as root, a
 permission that Homebrew removes from a keg's files; the program is then a file of
-its own beside the archive. `--without /etc/sudoers` leaves out a file that the
+its own beside the archive, not compressed. `--without /etc/sudoers` leaves out a file that the
 image has its own version of. Programs record the paths they were built with, so
 the command changes those in the files too. In a binary file a string keeps its
-length, with extra slashes in the path: `/usr///////share/tool`. An archive
-depends only on its keg, on the formulae that one needs and on these options, so
-every image that has a formula in the same way has the same archive.
+length, with extra slashes in the path: `/usr///////share/tool`. What the command
+writes for a keg depends only on that keg, on the formulae it needs and on these
+options, so every image that has a formula in the same way has the same files.
 
 Use `copy /target image=<artifact> src=/source type=f package=<owner>`
 to copy a resident regular file from another disk, or `type=d` to copy

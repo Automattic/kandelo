@@ -13,10 +13,14 @@
 //! offsets and lengths elsewhere in the file depend on it: slashes fill the
 //! difference, and several slashes mean the same as one.
 //!
-//! An archive depends only on its keg, the kegs its receipt says it needs at
-//! run time, and which of those are private (see [`Keg::root`]). Every image
-//! that has the package therefore has the same archive, so it needs storing
-//! only once.
+//! Opening one file of an archive fetches all of it, so a large program or
+//! library is a compressed file of its own. Otherwise whoever starts `php` also
+//! waits for every other program of the formulae whose libraries it uses.
+//!
+//! What this writes for a keg depends only on that keg, the kegs its receipt
+//! says it needs at run time, and which of those are private (see
+//! [`Keg::root`]). Every image that has the package therefore has the same
+//! files, so they need storing only once.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
@@ -32,11 +36,15 @@ use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 /// The prefix Kandelo's bottles are built for. It is in their files' contents.
 const PREFIX: &str = "/usr/local";
 
+/// Where a computer finds the files that this command writes.
+const URL: &str = "kandelo-lazy:programs/homebrew";
+
 const USAGE: &str = "usage: xtask vfs-image lay-out-kegs --out DIR [--cellar DIR] [--private FORMULA]... [--setuid PATH]... [--without PATH]... [--base IMAGE] FORMULA...\n\
 Writes DIR/<formula>.zip for each installed formula, with its files at their\n\
 paths in an image: /usr, /etc and /var. Static libraries, which only linking a\n\
-program needs, are in DIR/<formula>-static.zip. Prints the manifest lines that\n\
-declare the archives, for `vfs-image build`.\n\
+program needs, are in DIR/<formula>-static.zip. A large program or shared\n\
+library is a file of its own, such as DIR/php/usr/bin/php.zst. Prints the\n\
+manifest lines that declare all of them, for `vfs-image build`.\n\
   --cellar DIR       where the kegs are (default /usr/local/Cellar), beside opt\n\
   --private FORMULA  a keg-only formula, whose files Homebrew doesn't link:\n\
                      they go in /usr/lib/<formula>-<major version>\n\
@@ -63,6 +71,17 @@ const TREE: [&str; 15] = [
     "bin", "sbin", "lib", "lib64", "include", "share", "etc", "src", "pkg", "vendor", "venv",
     "api", "misc", "test", "doc",
 ];
+
+/// A program or library that is larger than this when compressed is a file of its
+/// own. A smaller one is not worth a request and a place in the image's list.
+const LARGE: usize = 64 * 1024;
+
+/// How hard to compress those. They are written once and downloaded often, and
+/// this makes them a fifth smaller than zstd's usual level does.
+const LEVEL: i32 = 19;
+
+/// How every WebAssembly file starts: programs and shared libraries.
+const WASM: &[u8] = b"\0asm";
 
 /// Homebrew's own records of a keg, which mean nothing outside the Cellar.
 const RECORDS: [&str; 2] = ["INSTALL_RECEIPT.json", "sbom.spdx.json"];
@@ -512,6 +531,7 @@ impl Kegs {
             let mut zip = ZipWriter::new(BufWriter::new(
                 fs::File::create(&file).map_err(|e| fail(&e))?,
             ));
+            let mut in_zip = Vec::new();
             for (place, path) in members.iter().filter(|(place, _)| of_this(place)) {
                 let source = keg.directory.join(path);
                 let fail = |error: &dyn std::fmt::Display| format!("{}: {error}", source.display());
@@ -528,6 +548,7 @@ impl Kegs {
                         zip.add_symlink(&place[1..], target, options)
                             .map_err(|e| fail(&e))?;
                     }
+                    in_zip.push(*place);
                     continue;
                 }
                 let bytes = self.rewrite(keg, &paths, fs::read(&source).map_err(|e| fail(&e))?);
@@ -539,7 +560,7 @@ impl Kegs {
                     fs::write(out.join(&name), &bytes)
                         .map_err(|error| format!("{}: {error}", out.join(&name).display()))?;
                     lines += &format!(
-                        "{place} f 4755 0 0 lazy_url=kandelo-lazy:programs/homebrew/{name} \
+                        "{place} f 4755 0 0 lazy_url={URL}/{name} \
                          lazy_size={} lazy_sha256={:x}{}\n",
                         bytes.len(),
                         Sha256::digest(&bytes),
@@ -547,8 +568,27 @@ impl Kegs {
                     );
                     continue;
                 }
+                let mode = mode(metadata.permissions().mode());
+                if bytes.starts_with(WASM) {
+                    let packed = zstd::bulk::compress(&bytes, LEVEL).map_err(|e| fail(&e))?;
+                    if packed.len() > LARGE {
+                        let name = format!("{}{place}.zst", keg.name);
+                        let file = out.join(&name);
+                        let written = fs::create_dir_all(file.parent().unwrap_or(out))
+                            .and_then(|()| fs::write(&file, packed));
+                        written.map_err(|error| format!("{}: {error}", file.display()))?;
+                        lines += &format!(
+                            "lazy-archive url={URL}/{name} base=/ member={} format=zstd \
+                             uid=0 gid=0 fmode={mode:04o}{}\n",
+                            &place[1..],
+                            base.replaces([*place])
+                        );
+                        continue;
+                    }
+                }
+                in_zip.push(*place);
                 let options = options
-                    .unix_permissions(mode(metadata.permissions().mode()))
+                    .unix_permissions(mode)
                     .large_file(bytes.len() >= u32::MAX as usize);
                 zip.start_file(&place[1..], options).map_err(|e| fail(&e))?;
                 zip.write_all(&bytes).map_err(|e| fail(&e))?;
@@ -557,11 +597,19 @@ impl Kegs {
                 .map_err(|e| fail(&e))?
                 .flush()
                 .map_err(|e| fail(&e))?;
-            let of_this = members
-                .iter()
-                .map(|(place, _)| *place)
-                .filter(|place| of_this(place) && !self.special.setuid.contains(*place));
-            lines += &declaration(&name, base.replaces(of_this));
+            if in_zip.is_empty() {
+                fs::remove_file(&file).map_err(|e| fail(&e))?;
+                continue;
+            }
+            let id = name.replace(
+                |c: char| !c.is_ascii_lowercase() && !c.is_ascii_digit(),
+                "-",
+            );
+            lines += &format!(
+                "lazy-archive url={URL}/{name}.zip base=/ uid=0 gid=0 fmode_policy=preserve \
+                 id=brew-{id}{}\n",
+                base.replaces(in_zip)
+            );
         }
         Ok(lines)
     }
@@ -856,16 +904,6 @@ fn lay_out(
     Ok(directories
         .chain(lines.into_inner().unwrap().into_values())
         .collect())
-}
-
-fn declaration(archive: &str, replaces: String) -> String {
-    let id = archive.replace(
-        |c: char| !c.is_ascii_lowercase() && !c.is_ascii_digit(),
-        "-",
-    );
-    format!(
-        "lazy-archive url=kandelo-lazy:programs/homebrew/{archive}.zip base=/ uid=0 gid=0 fmode_policy=preserve id=brew-{id}{replaces}\n"
-    )
 }
 
 #[cfg(test)]
@@ -1215,6 +1253,42 @@ path=/usr/bin:/usr/local/bin:/bin
         assert!(
             error.ends_with("needs exactly one installed version"),
             "{error}"
+        );
+    }
+
+    #[test]
+    fn a_large_program_is_a_file_of_its_own() {
+        // Hashes, so that it doesn't get smaller.
+        let hashes = (0..LARGE as u32 / 32).flat_map(|n| Sha256::digest(n.to_le_bytes()));
+        let large: Vec<u8> = WASM.iter().copied().chain(hashes).collect();
+        let cellar = Cellar::new();
+        let files: [(&str, &[u8]); 3] = [
+            ("bin/large", &large),
+            ("bin/small", WASM),
+            ("share/data", &large[1..]),
+        ];
+        let keg = cellar.keg("tool", "1", &[], &files);
+        fs::set_permissions(keg.join("bin/large"), PermissionsExt::from_mode(0o555)).unwrap();
+        symlink("large", keg.join("bin/alias")).unwrap();
+        cellar.keg("only", "1", &[], &[("lib/libonly.so", &large)]);
+        let output = cellar.lay_out(&["tool", "only"], &[]).unwrap();
+
+        let members: Vec<_> = output.members("tool").into_keys().collect();
+        assert_eq!(
+            members,
+            ["usr/bin/alias", "usr/bin/small", "usr/share/data"]
+        );
+        let packed = fs::read(output.out.join("tool/usr/bin/large.zst")).unwrap();
+        assert_eq!(zstd::bulk::decompress(&packed, large.len()).unwrap(), large);
+        assert!(!output.out.join("only.zip").exists());
+        assert_eq!(
+            output.lines,
+            "lazy-archive url=kandelo-lazy:programs/homebrew/only/usr/lib/libonly.so.zst base=/ \
+             member=usr/lib/libonly.so format=zstd uid=0 gid=0 fmode=0644\n\
+             lazy-archive url=kandelo-lazy:programs/homebrew/tool/usr/bin/large.zst base=/ \
+             member=usr/bin/large format=zstd uid=0 gid=0 fmode=0755\n\
+             lazy-archive url=kandelo-lazy:programs/homebrew/tool.zip base=/ uid=0 gid=0 \
+             fmode_policy=preserve id=brew-tool\n"
         );
     }
 
