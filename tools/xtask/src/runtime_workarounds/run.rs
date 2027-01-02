@@ -8,7 +8,7 @@
 
 use super::entry::{Entry, Observation, Repro, ReproKind, Status, TARGETS, Verdict, load_entries};
 use super::registry;
-use super::report::{LastRun, LastRunRecord, declares, last_run_path};
+use super::report::{LastRun, LastRunRecord, declares, drawn_by, last_run_path};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -172,6 +172,8 @@ struct DriverVerdict {
     version: String,
     os: String,
     details: String,
+    #[serde(default)]
+    renderer: Option<String>,
 }
 
 fn driver_path(repo: &Path) -> PathBuf {
@@ -261,6 +263,7 @@ fn interpret(
             verdict: v.verdict,
             details: v.details,
             recorded: Some(recorded.to_string()),
+            renderer: v.renderer,
         }),
         (success, parsed) => {
             let why = if success && parsed.is_none() {
@@ -448,11 +451,12 @@ pub fn run(repo: &Path, args: &[String]) -> Result<(), String> {
             Outcome::Inconclusive => tally.inconclusive += 1,
         }
         println!(
-            "{} {} {} ({}): {} -- {}",
+            "{} {} {} ({}{}): {} -- {}",
             record.id,
             record.target,
             record.version,
             record.os,
+            drawn_by(&record.renderer),
             match record.verdict {
                 Verdict::Reproduced => "reproduced",
                 Verdict::NotReproduced => "not-reproduced",
@@ -535,6 +539,7 @@ summary = "s"
             verdict,
             details: String::new(),
             recorded: None,
+            renderer: None,
         }
     }
 
@@ -575,7 +580,7 @@ summary = "s"
 
     #[test]
     fn repro_inconclusive_is_a_record_not_an_error() {
-        let line = r#"{"verdict":"inconclusive","version":"1.3.3","os":"macos","details":"no verdict within 2s"}"#;
+        let line = r#"{"verdict":"inconclusive","version":"1.3.3","os":"macos","details":"no verdict within 2s","renderer":"Metal"}"#;
         let record = interpret(
             "WK-1",
             "bun",
@@ -588,6 +593,7 @@ summary = "s"
         assert_eq!(record.recorded.as_deref(), Some("2026-10-22T11:00:00Z"));
         assert_eq!(record.version, "1.3.3");
         assert_eq!(record.details, "no verdict within 2s");
+        assert_eq!(record.renderer.as_deref(), Some("Metal"));
     }
 
     #[test]
@@ -692,6 +698,7 @@ summary = "s"
             verdict,
             details: String::new(),
             recorded: None,
+            renderer: None,
         };
         let previous = LastRun {
             finished: "2026-10-01T00:00:00Z".to_string(),
@@ -741,6 +748,7 @@ summary = "s"
             verdict: Verdict::Reproduced,
             details: String::new(),
             recorded: Some("2026-10-01T00:00:00Z".to_string()),
+            renderer: None,
         };
         let previous = LastRun {
             finished: "2026-10-01T00:00:00Z".to_string(),

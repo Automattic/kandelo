@@ -20,6 +20,9 @@ pub struct LastRunRecord {
     /// before records carried it.
     #[serde(default)]
     pub recorded: Option<String>,
+    /// What drew WebGL, for a page that uses it.
+    #[serde(default)]
+    pub renderer: Option<String>,
 }
 
 /// What the last `run` found. `run` writes it; `list` only reads it.
@@ -27,6 +30,11 @@ pub struct LastRunRecord {
 pub struct LastRun {
     pub finished: String,
     pub records: Vec<LastRunRecord>,
+}
+
+/// The renderer as the lines of `run` and `list` show it.
+pub fn drawn_by(renderer: &Option<String>) -> String {
+    renderer.as_ref().map_or_else(String::new, |renderer| format!(", drawn by {renderer}"))
 }
 
 pub fn last_run_path(repo: &Path) -> PathBuf {
@@ -69,6 +77,7 @@ struct ObservationView {
     date: String,
     source: String,
     released: bool,
+    renderer: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -144,6 +153,7 @@ fn latest_observations(entry: &Entry) -> Vec<ObservationView> {
             date: o.date.to_string(),
             source: o.source.clone(),
             released: o.released,
+            renderer: o.renderer.clone(),
         })
         .collect()
 }
@@ -337,10 +347,11 @@ fn render_report(report: &Report) -> String {
             out.push_str(&format!("      runtimes: {}\n", item.runtimes.join(", ")));
             for o in &item.latest_observations {
                 out.push_str(&format!(
-                    "      observed: {} {} on {}: {} ({}{})\n",
+                    "      observed: {} {} on {}{}: {} ({}{})\n",
                     o.runtime,
                     o.version,
                     o.os,
+                    drawn_by(&o.renderer),
                     if o.reproduced {
                         "reproduced"
                     } else {
@@ -352,10 +363,11 @@ fn render_report(report: &Report) -> String {
             }
             for r in &item.last_run {
                 out.push_str(&format!(
-                    "      last run: {} {} on {}: {} ({})\n",
+                    "      last run: {} {} on {}{}: {} ({})\n",
                     r.target,
                     r.version,
                     r.os,
+                    drawn_by(&r.renderer),
                     verdict_word(r.verdict),
                     r.recorded.as_deref().unwrap_or("time not recorded"),
                 ));
@@ -526,6 +538,7 @@ filed_by = "brandon"
                 verdict,
                 details: String::new(),
                 recorded: Some("2026-10-22T09:59:00Z".to_string()),
+                renderer: None,
             }],
         }
     }
@@ -631,6 +644,7 @@ filed_by = "brandon"
             verdict,
             details: String::new(),
             recorded: Some("2026-10-22T09:59:00Z".to_string()),
+            renderer: None,
         }
     }
 
@@ -878,6 +892,19 @@ filed_by = "brandon"
             ready.contains("last run: webkit 26.6 on macos: reproduced (time not recorded)"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn a_record_names_the_renderer_that_it_has() {
+        let observed = "[[observed]]\nruntime = \"firefox\"\nversion = \"162.0\"\nos = \"macos\"\n\
+                        reproduced = false\ndate = 2027-01-02\nrenderer = \"Metal\"\n";
+        let entries = [entry("C-CONFIRMED", "bug", "confirmed", &format!("{REPRO}\n{observed}"))];
+        let mut run = record("C-CONFIRMED", "webkit", "27.2", Verdict::Reproduced);
+        run.renderer = Some("Apple GPU".to_string());
+        let last = LastRun { finished: "t".to_string(), records: vec![run] };
+        let out = render(&entries, Some(&last));
+        assert!(out.contains("observed: firefox 162.0 on macos, drawn by Metal: not reproduced (2027-01-02)"), "{out}");
+        assert!(out.contains("last run: webkit 27.2 on macos, drawn by Apple GPU: reproduced"), "{out}");
     }
 
     #[test]

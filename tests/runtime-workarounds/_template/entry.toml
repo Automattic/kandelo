@@ -52,6 +52,7 @@ self_judging = false
 # date = 2026-10-22
 # source = "suite"
 # released = false
+# renderer = "..."   # graphics only: what the suite calls "drawn by"
 
 # Filled in after a person files the report.
 # [[upstream]]

@@ -135,6 +135,9 @@ pub struct Observation {
     /// `fixed-upstream` needs a released version that no longer reproduces.
     #[serde(default)]
     pub released: bool,
+    /// What drew WebGL, for an entry about graphics.
+    #[serde(default)]
+    pub renderer: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
