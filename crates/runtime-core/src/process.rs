@@ -343,6 +343,18 @@ pub trait HostIO {
     ) -> Result<(), Errno> {
         Err(Errno::ENOSYS)
     }
+    /// [`host_utimensat`](Self::host_utimensat) for an open handle, whose file
+    /// may have another name by now, or none.
+    fn host_futimens(
+        &mut self,
+        _handle: i64,
+        _atime_sec: i64,
+        _atime_nsec: i64,
+        _mtime_sec: i64,
+        _mtime_nsec: i64,
+    ) -> Result<(), Errno> {
+        Err(Errno::ENOSYS)
+    }
     fn host_net_connect(
         &mut self,
         handle: i32,

@@ -296,6 +296,7 @@ unsafe extern "C" {
         mtime_nsec: i64,
         flags: u32,
     ) -> i32;
+    fn host_futimens(handle: i64, atime_sec: i64, atime_nsec: i64, mtime_sec: i64, mtime_nsec: i64) -> i32;
     fn host_net_connect(
         handle: i32,
         addr_ptr: *const u8,
@@ -560,6 +561,7 @@ impl HostIO for WasmHostIO {
 
     fn host_close(&mut self, handle: i64) -> Result<(), Errno> {
         let result = unsafe { host_close(handle) };
+        crate::hostdir::closed(handle);
         i32_to_result(result)
     }
 
@@ -905,6 +907,17 @@ impl HostIO for WasmHostIO {
         in_host_directory(i32_to_result(result))
     }
 
+    fn host_futimens(
+        &mut self,
+        handle: i64,
+        atime_sec: i64,
+        atime_nsec: i64,
+        mtime_sec: i64,
+        mtime_nsec: i64,
+    ) -> Result<(), Errno> {
+        let result = unsafe { host_futimens(handle, atime_sec, atime_nsec, mtime_sec, mtime_nsec) };
+        in_host_directory(i32_to_result(result))
+    }
 
     fn host_fstatfs(&mut self, handle: i64) -> Result<WasmStatfs, Errno> {
         let mut statfs = WasmStatfs {

@@ -22,6 +22,7 @@ import { hostFilePositionForNodeRead, hostFilePositionToSafeNumber } from "../pr
 import { directoryImports, nameReader, statWriter, type LentKernelMemory } from "../program/directory-imports";
 import { ERRNO, OPEN_FLAGS } from "../generated/abi";
 import { negErrno } from "../program/host-file-records";
+import { setNativeTimes } from "../platform/native-metadata";
 import type { StatResult } from "../shared/types";
 import { HostFileTable, type OpenHostFile } from "../vfs/host-file-table";
 import { HostChanges } from "../vfs/host-changes";
@@ -115,6 +116,8 @@ export function hostLookupImports(
     }),
     host_fstat: (handle, stat) => withFile(handle, (file) => writeStat(stat, directories.fstat(file))),
     host_fchmod: (handle, mode) => withFile(handle, (file) => directories.fchmod(file, mode) ? 0 : 1),
+    host_futimens: (handle, atimeSec, atimeNsec, mtimeSec, mtimeNsec) => withFile(handle, ({ fd }) =>
+      (setNativeTimes(fd, Number(atimeSec), Number(atimeNsec), Number(mtimeSec), Number(mtimeNsec)), 0)),
     host_ftruncate: (handle, length) => withFile(handle, ({ fd }) => {
       if (length < 0n) return -EINVAL;
       if (length > BigInt(Number.MAX_SAFE_INTEGER)) return -EOVERFLOW;

@@ -121,6 +121,7 @@ host_fstat = { signature = "(i64,i32) -> (i32)", why = "Describes an open file."
 host_ftruncate = { signature = "(i64,i64) -> (i32)", why = "Changes a file's length." }
 host_fsync = { signature = "(i64) -> (i32)", why = "Makes a file durable." }
 host_fchmod = { signature = "(i64,i32) -> (i32)", why = "Changes the mode of an open file." }
+host_futimens = { signature = "(i64,i64,i64,i64,i64) -> (i32)", why = "Sets the times of an open file." }
 host_close = { signature = "(i64) -> (i32)", why = "Closes a handle." }
 
 [[group]]

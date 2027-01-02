@@ -152,6 +152,10 @@ export class HostFileImports {
       /** 0 if the native file system recorded the time of the change, else 1. */
       host_fchmod: (handle: bigint, mode: number): number =>
         attempt(() => files.fchmod(Number(handle), mode) ? 0 : 1),
+      host_futimens: (
+        handle: bigint, atimeSec: bigint, atimeNsec: bigint, mtimeSec: bigint, mtimeNsec: bigint,
+      ): number => attempt(() => (files.futimens(
+        Number(handle), Number(atimeSec), Number(atimeNsec), Number(mtimeSec), Number(mtimeNsec)), 0)),
 
       /** The next entry: 1 if there was one, 0 at the end. */
       host_readdir: (handle: bigint, dirent: KernelPointer, name: KernelPointer, nameLength: number): number =>

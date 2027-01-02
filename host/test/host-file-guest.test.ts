@@ -93,6 +93,38 @@ static int metadata(void) {
     return 0;
 }
 
+/* What a guest sets through a descriptor reaches the open file, whatever its names now are. */
+static int renamed(void) {
+    struct stat st;
+    struct timespec times[2] = { { 1000, 5 }, { 2000, 6 } };
+    int fd = open("/work/old", O_RDWR | O_CREAT, 0640);
+    write(fd, "x", 1);
+    rename("/work/old", "/work/new");
+    close(open("/work/old", O_WRONLY | O_CREAT, 0600));
+    printf("set %d\n", futimens(fd, times));
+    stat("/work/new", &st);
+    printf("new %lld\n", (long long)st.st_mtime);
+    stat("/work/old", &st);
+    printf("old %d\n", st.st_mtime == 2000);
+
+    fchown(fd, 1000, 1001);
+    unlink("/work/new");
+    fstat(fd, &st);
+    show("without a name", &st);
+    times[1].tv_sec = 3000;
+    printf("set %d\n", futimens(fd, times));
+    fchmod(fd, 0751);
+    fstat(fd, &st);
+    show("changed", &st);
+    printf("times %lld %lld, %d names\n", (long long)st.st_atime, (long long)st.st_mtime, (int)st.st_nlink);
+
+    int dir = open("/work", O_RDONLY | O_DIRECTORY);
+    printf("directory %d", futimens(dir, times));
+    stat("/work", &st);
+    printf(" %lld\n", (long long)st.st_mtime);
+    return 0;
+}
+
 /* A path tells the host only through the kernel which mapped file it names. */
 static int mapped(void) {
     chdir("/work");
@@ -116,6 +148,7 @@ static int position(int fd) { return (int)lseek(fd, 0, SEEK_CUR); }
 
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "metadata") == 0) return metadata();
+    if (argc > 1 && strcmp(argv[1], "renamed") == 0) return renamed();
     if (argc > 1 && strcmp(argv[1], "mapped") == 0) return mapped();
     if (argc > 1) {
         int log = open("/work/shared", O_WRONLY | O_APPEND);
@@ -249,6 +282,22 @@ describe.skipIf(!ready)("a host file", () => {
       "made again 644 0:0",
     ]);
     expect(mode("meta")).toBe(0o600);
+  }, 60_000);
+
+  it("is the same open file after it is renamed or removed", async () => {
+    const { lines, work } = await run(["renamed"]);
+    works.push(work);
+    expect(lines).toEqual([
+      "set 0",
+      "new 2000",
+      "old 0",
+      "without a name 640 1000:1001",
+      "set 0",
+      "changed 751 1000:1001",
+      "times 1000 3000, 0 names",
+      "directory 0 3000",
+    ]);
+    expect(statSync(join(work, "old")).mtimeMs).not.toBe(2_000_000);
   }, 60_000);
 
   it("keeps the length a path gave it while it is mapped", async () => {

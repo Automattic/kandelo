@@ -3935,7 +3935,9 @@ pub mod abi {
     /// 215: names say `computer` where they said `machine`
     ///     (`kernel_computer_request`, `host_computer_usage`).
     /// 216: what comes with program ABI 57 (docs/abi-versioning.md).
-    pub const HOST_ADAPTER_VERSION: u32 = 216;
+    /// 217: the kernel sets the times of an open file by its handle
+    ///     (`host_futimens`).
+    pub const HOST_ADAPTER_VERSION: u32 = 217;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;

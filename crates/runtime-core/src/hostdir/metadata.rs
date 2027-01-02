@@ -37,6 +37,9 @@ struct SetTimes {
 
 #[derive(Default)]
 struct Entry {
+    /// The file's last name is gone. The host may give its number to another
+    /// file once nobody has it open.
+    nameless: bool,
     mode: Option<u32>,
     owner: Option<(u32, u32)>,
     times: Option<SetTimes>,
@@ -48,11 +51,14 @@ struct Entry {
 struct Metadata {
     files: BTreeMap<FileKey, Entry>,
     devices: Vec<u64>,
+    /// The file of each open host handle a guest asked about, which every open
+    /// does. A file without a name keeps its entry while one of them is open.
+    open: BTreeMap<i64, FileKey>,
 }
 
 impl Metadata {
     const fn new() -> Self {
-        Metadata { files: BTreeMap::new(), devices: Vec::new() }
+        Metadata { files: BTreeMap::new(), devices: Vec::new(), open: BTreeMap::new() }
     }
 
     fn device(&mut self, native: u64) -> u64 {
@@ -61,6 +67,10 @@ impl Metadata {
             self.devices.len() - 1
         });
         HOST_DEV_BASE + index as u64
+    }
+
+    fn is_open(&self, file: &FileKey) -> bool {
+        self.open.values().any(|open| open == file)
     }
 
     /// The host's facts as a guest sees them.
@@ -167,6 +177,28 @@ pub(super) fn present(native: WasmStat) -> WasmStat {
     with(|metadata| metadata.present(native))
 }
 
+/// [`present`] for the file of an open handle.
+pub(super) fn present_open(handle: i64, native: WasmStat) -> WasmStat {
+    with(|metadata| {
+        let stat = metadata.present(native);
+        metadata.open.insert(handle, key(&stat));
+        stat
+    })
+}
+
+/// A host handle is closed. What guests set on a file without a name ends
+/// with its last handle.
+pub(super) fn closed(handle: i64) {
+    with(|metadata| {
+        if let Some(file) = metadata.open.remove(&handle)
+            && metadata.files.get(&file).is_some_and(|entry| entry.nameless)
+            && !metadata.is_open(&file)
+        {
+            metadata.files.remove(&file);
+        }
+    });
+}
+
 /// A guest made the file `native` describes. Its change time is when the
 /// host made it.
 pub(super) fn created(native: &WasmStat, mode: u32, uid: u32, gid: u32) {
@@ -226,10 +258,16 @@ pub(super) fn content_changed(dev: u64, ino: u64) {
 }
 
 /// The last name of the file `native` describes is gone.
-pub(super) fn forget(native: &WasmStat) {
+pub(super) fn forget_name(native: &WasmStat) {
     with(|metadata| {
-        let dev = metadata.device(native.st_dev);
-        metadata.files.remove(&(dev, native.st_ino));
+        let file = (metadata.device(native.st_dev), native.st_ino);
+        if metadata.is_open(&file) {
+            if let Some(entry) = metadata.files.get_mut(&file) {
+                entry.nameless = true;
+            }
+        } else {
+            metadata.files.remove(&file);
+        }
     });
 }
 

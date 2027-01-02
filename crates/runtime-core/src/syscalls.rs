@@ -11807,6 +11807,22 @@ pub fn sys_utimensat(
         }
     }
 
+    // WHY by handle: the file may have another name by now, or none, and its
+    // old name may belong to another file.
+    if path.is_empty() && dirfd != kandelo_shared::flags::AT_FDCWD {
+        let ofd = proc.ofd_table.get(resolve_io_ofd(proc, dirfd)?).ok_or(Errno::EBADF)?;
+        if matches!(ofd.file_type, FileType::Regular | FileType::Directory) && ofd.host_handle >= 0 {
+            let st = crate::hostdir::fstat(host, ofd.host_handle)?;
+            if !check_utimens_permissions(proc, &st, times)? {
+                return Ok(());
+            }
+            let now = realtime_timestamp(host)?;
+            let accessed = resolve_file_time(atime_sec, atime_nsec, (st.st_atime_sec, st.st_atime_nsec), now)?;
+            let modified = resolve_file_time(mtime_sec, mtime_nsec, (st.st_mtime_sec, st.st_mtime_nsec), now)?;
+            return crate::hostdir::futimens(host, ofd.host_handle, &ofd.path, accessed, modified);
+        }
+    }
+
     let nofollow = flags & AT_SYMLINK_NOFOLLOW != 0;
     let (resolved, found) = if path.is_empty() && dirfd != kandelo_shared::flags::AT_FDCWD {
         let entry = proc.fd_table.get(dirfd)?;

@@ -289,6 +289,8 @@ export interface HostFiles {
   fsync(handle: number): void;
   /** {@link fchmodat} for an open handle. */
   fchmod(handle: number, mode: number): boolean;
+  /** {@link utimensatAt} for an open handle. */
+  futimens(handle: number, atimeSec: number, atimeNsec: number, mtimeSec: number, mtimeNsec: number): void;
 }
 
 export interface PlatformIO extends Partial<HostFiles> {

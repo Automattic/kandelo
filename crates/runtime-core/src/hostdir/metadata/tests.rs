@@ -123,7 +123,28 @@ fn times_a_guest_set_hold_until_the_file_is_used_or_changed() {
 fn a_file_without_a_name_is_forgotten() {
     let file = native(1, S_IFREG | 0o600);
     set_owner(&file, 5, 6, true, NOW);
-    forget(&file);
+    forget_name(&file);
     assert_eq!(present(file).st_uid, 0);
     assert!(is_empty());
+}
+
+#[test]
+fn an_open_file_without_a_name_keeps_what_guests_set_until_its_last_close() {
+    let file = native(1, S_IFREG | 0o600);
+    present_open(7, file);
+    present_open(8, file);
+    set_mode(&file, 0o751, true, NOW);
+    forget_name(&file);
+    assert_eq!(mode(file), 0o751);
+    closed(7);
+    set_mode(&file, 0o640, true, NOW);
+    assert_eq!(mode(file), 0o640);
+    closed(8);
+    assert!(is_empty());
+
+    // Closing a file that has a name changes nothing.
+    present_open(7, file);
+    set_mode(&file, 0o751, true, NOW);
+    closed(7);
+    assert_eq!(mode(file), 0o751);
 }
