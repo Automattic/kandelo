@@ -610,6 +610,7 @@ host/test/tcp-reset-while-waiting.test.ts	prepared-product
 host/test/teardown-reclaim.test.ts	prepared-product
 host/test/terminal-attributes-api.test.ts	prepared-product
 host/test/terminal-hangup.test.ts	prepared-product
+host/test/terminal-keys.test.ts	prepared-product
 host/test/terminate-process-wait.test.ts	prepared-product
 host/test/terminfo-shared-db.test.ts	prepared-product
 host/test/thread-end-order.test.ts	prepared-product

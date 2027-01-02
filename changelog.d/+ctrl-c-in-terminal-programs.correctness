@@ -1,0 +1,1 @@
+**Ctrl+C interrupts programs in Foot and other terminal programs.** In a terminal that runs inside Kandelo, such as Foot on the Sway desktop, Ctrl+C and Ctrl+\ showed up on the screen but did not stop the running program, and Ctrl+Z did not pause it. The keys now work there as they do in the page's own terminal.
