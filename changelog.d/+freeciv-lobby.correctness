@@ -1,0 +1,1 @@
+**Freeciv's lobby shows its first messages readably.** They were drawn before the lobby had painted itself, and so kept the dark picture of the main menu behind them.

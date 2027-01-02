@@ -1,0 +1,27 @@
+# @suggest-upstream
+# Purpose: paint the lobby when it is created, before it shows messages.
+#
+# Reason: popup_conn_list_dialog made the lobby and left its first painting to
+# the next idle moment. A message of the server that came before that moment
+# was drawn on the screen of the main menu. A label keeps what is under it
+# when it is first drawn as its background, so "You are logged in as ..."
+# stayed dark text on the dark picture of the menu.
+#
+# Justification: the order of Freeciv's own events decides it, on every
+# system. The function that paints is the one that was queued, and it opens
+# the dialog for saved games only once.
+#
+# Exit: drop when the pinned release paints the lobby before its messages.
+#
+--- a/client/gui-sdl2/chatline.c
++++ b/client/gui-sdl2/chatline.c
+@@ -866,7 +866,8 @@
+   conn_dlg->begin_widget_list = buf;
+   /* ------------------------------------------------------------ */
+ 
+-  conn_list_dialog_update();
++  /* Paint now: a message label keeps what is under it as its background. */
++  real_conn_list_dialog_update(NULL);
+ }
+ 
+ /**********************************************************************//**

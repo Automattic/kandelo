@@ -1,0 +1,89 @@
+# @suggest-upstream
+# Purpose: read a widget before the dialog that holds it is closed.
+# - widget.c: widget_pressed_action reads a widget's id before its action.
+# - mapctrl.c: "Cancel" in the dialog for a new city reads the tile first, as
+#   "OK" does.
+#
+# Reason: closing a dialog frees its widgets. "Quit" in the main menu closes
+# the menu, and the button's id was read after that. The main loop ends when
+# it gets an id other than 0. In a program with threads, Kandelo's libc hands
+# a freed block out again at once, so the id was 0 and the client went on
+# running without a menu.
+#
+# Justification: reading freed memory is an error of Freeciv on every system.
+# GNU libc keeps freed blocks for each thread, too, and can show it in the
+# same way. test/runtime.test.ts quits the client. The new city dialog has no
+# test.
+#
+# Exit: drop each part when the pinned release reads the widget first.
+#
+--- a/client/gui-sdl2/widget.c
++++ b/client/gui-sdl2/widget.c
+@@ -295,11 +295,14 @@
+ **************************************************************************/
+ Uint16 widget_pressed_action(struct widget *pwidget)
+ {
+-  Uint16 id;
++  Uint16 id, own_id;
+ 
+   if (!pwidget) {
+     return 0;
+   }
++
++  /* The action can free the widget, as the one of "Quit" does. */
++  own_id = pwidget->id;
+ 
+   widget_info_counter = 0;
+   if (info_area) {
+@@ -324,7 +327,7 @@
+       if (pwidget->action != NULL && pwidget->action(pwidget)) {
+         id = 0;
+       } else {
+-        id = pwidget->id;
++        id = own_id;
+       }
+ 
+       break;
+@@ -367,7 +370,7 @@
+       if (pwidget->action != NULL && pwidget->action(pwidget)) {
+         id = 0;
+       } else {
+-        id = pwidget->id;
++        id = own_id;
+       }
+ 
+       break;
+@@ -385,7 +388,7 @@
+       if (pwidget->action != NULL && pwidget->action(pwidget)) {
+         id = 0;
+       } else {
+-        id = pwidget->id;
++        id = own_id;
+       }
+ 
+       break;
+@@ -403,7 +406,7 @@
+       if (pwidget->action != NULL && pwidget->action(pwidget)) {
+         id = 0;
+       } else {
+-        id = pwidget->id;
++        id = own_id;
+       }
+ 
+       break;
+--- a/client/gui-sdl2/mapctrl.c
++++ b/client/gui-sdl2/mapctrl.c
+@@ -2726,10 +2726,11 @@
+ static int newcity_cancel_callback(struct widget *cancel_button)
+ {
+   if (PRESSED_EVENT(main_data.event)) {
++    /* Closing the dialog frees the button. */
++    cancel_city(cancel_button->data.tile);
++
+     popdown_window_group_dialog(new_city_dlg->begin_widget_list,
+                                 new_city_dlg->end_widget_list);
+-
+-    cancel_city(cancel_button->data.tile);
+ 
+     FC_FREE(new_city_dlg);
+ 

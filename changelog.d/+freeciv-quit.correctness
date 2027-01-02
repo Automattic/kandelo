@@ -1,0 +1,1 @@
+**Freeciv's "Quit" ends the client again.** A click on it in the main menu closed the menu, and the client went on running without one, because it read the button after freeing it. "Cancel" in the dialog for a new city had the same fault.
