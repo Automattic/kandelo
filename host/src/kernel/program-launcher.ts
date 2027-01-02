@@ -139,6 +139,8 @@ function launchErrno(error: unknown, unexpected = EIO): number {
 /** What a new Worker runs, and where. */
 interface Start {
   readonly kind: StartKind;
+  /** The number of the launch. */
+  readonly program: number;
   readonly pid: number;
   readonly programBytes: SharedArrayBuffer;
   readonly programModule: WebAssembly.Module;
@@ -172,6 +174,7 @@ interface EndedFirst {
 
 /** The first program of a process, once it is its program. */
 interface FirstLaunch {
+  readonly id: number;
   readonly program: PreparedProgram;
   readonly fresh: FreshProcessMemory;
 }
@@ -189,6 +192,8 @@ interface FirstWaiter {
 
 /** A program that the kernel launches. */
 interface KernelLaunch<Image> {
+  /** The number that the kernel gave it, and its program with it. */
+  readonly id: number;
   readonly pid: number;
   /** The parent, if a new process gets the program. */
   readonly parentPid?: number;
@@ -239,9 +244,9 @@ export class ProgramLauncher<Image extends LaunchedImage> {
   // ── What every start shares ───────────────────────────────────────────────
 
   /** What `pid` has of a program that got as far as `fresh`. */
-  #made(pid: number, { memory, memoryLease }: FreshProcessMemory): Image | ProcessGenerationOwnership {
+  #made({ id: program, pid }: Pick<KernelLaunch<Image>, "id" | "pid">, { memory, memoryLease }: FreshProcessMemory): Image | ProcessGenerationOwnership {
     const image = this.#host.images.get(pid);
-    return image?.memoryLease === memoryLease ? image : { memory, memoryLease };
+    return image?.memoryLease === memoryLease ? image : { program, memory, memoryLease };
   }
 
   /** Make the memory of a new image, and tell the console what else there was
@@ -284,18 +289,17 @@ export class ProgramLauncher<Image extends LaunchedImage> {
    * engine makes no Worker.
    */
   #start(
-    start: Start, fresh: FreshProcessMemory, options: Parameters<KernelDriver["registerProcess"]>[3],
+    start: Start, fresh: FreshProcessMemory, options: Parameters<KernelDriver["registerProcess"]>[4],
     { starting, refused }: StartHooks<Image>,
   ): Promise<Started<Image> | EndedFirst> {
     const host = this.#host, kernel = this.#kernel;
-    const { pid } = start, { memory, layout: { ptrWidth, channelOffset }, place } = fresh;
+    const { program, pid } = start, { memory, layout: { ptrWidth, channelOffset }, place } = fresh;
     return host.programs.enterKernel(() => {
-      // A process that ended has no place in its group any more.
-      const state = place && kernel.programState(pid);
-      if (state !== undefined && state !== "runs") return { ended: true };
-      const opened = place?.open();
-      const taken = opened ? kernel.registerGroupProgram(place!, options)
-        : kernel.registerProcess(pid, memory, [channelOffset], { ptrWidth, ...options });
+      // A process that ended has no place in its group any more, and the kernel
+      // takes no memory for it.
+      const opened = place && kernel.programState(pid) === "runs" ? place.open() : undefined;
+      const taken = opened ? kernel.registerGroupProgram(program, place!, options)
+        : kernel.registerProcess(program, pid, memory, [channelOffset], { ptrWidth, ...options });
       if ("ended" in taken) return taken;
       const started = this.#describe(start, channelOffset, opened);
       const { image, worker } = started;
@@ -315,7 +319,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
   /** Describe the image and its Worker, and make neither run yet. */
   #describe(start: Start, channelOffset: number, place?: OpenGroupPlace): Started<Image> {
     const host = this.#host, kernel = this.#kernel;
-    const { kind, pid, programBytes, programModule, memoryLease, layout } = start;
+    const { kind, program, pid, programBytes, programModule, memoryLease, layout } = start;
     const { memory } = memoryLease;
     const space = place?.space ?? memory;
     const { ptrWidth } = layout;
@@ -343,6 +347,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     } as CentralizedWorkerInitMessage;
     const worker = new DeferredWorkerHandle(() => host.createWorker(this.#withStartFault(kind, init)));
     const image = host.complete({
+      program,
       memory,
       ...(place ? { space: place.space } : {}),
       memoryLease,
@@ -397,6 +402,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     let pid: number | undefined;
     let ready: FirstLaunch | undefined;
     let started: Started<Image> | undefined;
+    let ended = false;
     try {
       const accepted = kernel.requests.runProgram(path, supplied && new Uint8Array(supplied.targetBytes), order, (made) => {
         this.#firsts.set(pid = made, waiter);
@@ -408,22 +414,26 @@ export class ProgramLauncher<Image extends LaunchedImage> {
         throw waiter.error ?? error;
       });
       ready = await launch.promise;
-      const { program: { targetBytes, targetModule, diagnosticPath: name }, fresh } = ready;
+      const { id: program, program: { targetBytes, targetModule, diagnosticPath: name }, fresh } = ready;
       const { memoryLease, layout } = fresh;
       let refusal: { error: unknown } | undefined;
       const result = await this.#start({
-        kind: "first", pid: pid!, programBytes: targetBytes, programModule: targetModule, memoryLease, layout, name,
+        kind: "first", program, pid: pid!, programBytes: targetBytes, programModule: targetModule, memoryLease, layout, name,
         libraries: kernel.sharedLibraries.forProgram(targetModule, fresh.place !== undefined),
         init: {},
       }, fresh, {}, { refused: (error) => { refusal = { error }; } });
-      if ("ended" in result) throw new Error(`Pid ${pid} ended before its program started`);
+      if ("ended" in result) {
+        await memoryLease.release();
+        ended = true;
+        throw new Error(`Pid ${pid} ended before its program started`);
+      }
       started = result;
       if (refusal) throw refusal.error;
       return pid!;
     } catch (error) {
-      const memoryLease = ready?.fresh.memoryLease;
-      const image = started?.image ?? (memoryLease && { memory: memoryLease.memory, memoryLease });
-      if (image) await host.programs.abandoned(pid!, image, true);
+      if (ready && !ended) {
+        await host.programs.abandoned(pid!, started?.image ?? this.#made({ id: ready.id, pid: pid! }, ready.fresh), true);
+      }
       if (ready && !started) {
         // Preserve the original failure.
         try { kernel.removeProcessFromKernelTable(pid!); } catch { /* it is gone */ }
@@ -472,7 +482,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       return;
     }
     if (kind === EFFECT.child) {
-      this.#launches.set(id, { pid, parentPid: a });
+      this.#launches.set(id, { id, pid, parentPid: a });
       programs.launching(pid);
       return;
     }
@@ -494,7 +504,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       // No child was made for it.
       const { images } = this.#host;
       const first = this.#firsts.get(pid);
-      launch = first ? { pid, first } : { pid, old: images.get(pid) };
+      launch = first ? { id, pid, first } : { id, pid, old: images.get(pid) };
       this.#launches.set(id, launch);
     }
     if (launch === undefined) {
@@ -529,7 +539,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       void this.#startReplacement(launch);
     } else if (kind === EFFECT.start && launch.first) {
       this.#launches.delete(id);
-      launch.first.resolve({ program: launch.program!, fresh: launch.fresh! });
+      launch.first.resolve({ id, program: launch.program!, fresh: launch.fresh! });
     } else if (kind === EFFECT.start) {
       this.#launches.delete(id);
       void this.#startLaunch(launch);
@@ -559,14 +569,14 @@ export class ProgramLauncher<Image extends LaunchedImage> {
 
   /** The kernel committed the program, and its parent knows of it. What goes
    * wrong from here on ends the process. */
-  async #startLaunch({ pid, parentPid, program, fresh, release }: KernelLaunch<Image>): Promise<void> {
+  async #startLaunch({ id, pid, parentPid, program, fresh, release }: KernelLaunch<Image>): Promise<void> {
     const host = this.#host, kernel = this.#kernel;
     const { targetBytes: programBytes, targetModule: programModule, diagnosticPath: name } = program!;
     const { memoryLease, layout, place } = fresh!;
     try {
       host.childStarts(parentPid!, pid);
       const started = await this.#start({
-        kind: "spawn", pid, programBytes, programModule, memoryLease, layout, name,
+        kind: "spawn", program: id, pid, programBytes, programModule, memoryLease, layout, name,
         libraries: kernel.sharedLibraries.forProgram(programModule, place !== undefined),
         init: {},
       }, fresh!, {}, {
@@ -578,7 +588,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       }
     } catch (error) {
       console.error(`[kernel-worker] starting pid ${pid} failed: ${formatHostErrorDiagnostic(error)}`);
-      await host.programs.abandoned(pid, this.#made(pid, fresh!));
+      await host.programs.abandoned(pid, this.#made({ id, pid }, fresh!));
       host.programs.launching(pid);
       host.programs.unstarted(pid);
       kernel.processCouldNotStart(pid);
@@ -669,7 +679,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
 
   /** The Workers of the old image are gone. What goes wrong from here on ends
    * the process. */
-  async #startReplacement({ pid, old: oldImage, program, fresh, release }: KernelLaunch<Image>): Promise<void> {
+  async #startReplacement({ id, pid, old: oldImage, program, fresh, release }: KernelLaunch<Image>): Promise<void> {
     const host = this.#host, kernel = this.#kernel;
     const old = oldImage!;
     const { targetBytes: programBytes, targetModule: programModule, diagnosticPath: name } = program!;
@@ -683,7 +693,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       }
       const startupPermit = createProcessWorkerStartupPermit();
       started = await this.#start({
-        kind: "exec", pid, programBytes, programModule, memoryLease, layout, name,
+        kind: "exec", program: id, pid, programBytes, programModule, memoryLease, layout, name,
         libraries: kernel.sharedLibraries.forProgram(programModule, place !== undefined),
         init: { startupPermit },
         keep: { startupPermit },
@@ -699,7 +709,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     } catch (error) {
       // A kernel trap can leave it uncertain whether the new image runs. End the
       // process with whichever does.
-      const made = this.#made(pid, fresh!);
+      const made = this.#made({ id, pid }, fresh!);
       const runs = made === host.images.get(pid) || (started && "image" in started);
       if (runs) await host.programs.succeeded(pid, old);
       // The old image can be gone as well, if the process ended meanwhile.
@@ -718,7 +728,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
    * ended before.
    */
   async #startChild(
-    kind: "fork" | "vfork", { pid, parentPid, forked }: KernelLaunch<Image>, { continuation }: ForkLaunch,
+    kind: "fork" | "vfork", { id, pid, parentPid, forked }: KernelLaunch<Image>, { continuation }: ForkLaunch,
     fresh: FreshProcessMemory, init: Partial<CentralizedWorkerInitMessage>, hooks: StartHooks<Image>,
     borrows?: number,
   ): Promise<boolean> {
@@ -727,7 +737,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     const { programBytes, programModule, name } = parent;
     const { memoryLease, layout, place } = fresh;
     const started = await this.#start({
-      kind, pid, programBytes, programModule, layout, name, memoryLease,
+      kind, program: id, pid, programBytes, programModule, layout, name, memoryLease,
       libraries: kind === "vfork"
         // It runs on the parent's memory and loader state.
         ? parent.libraries
@@ -749,7 +759,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       refused: hooks.refused,
     });
     if (!("ended" in started)) return true;
-    await this.#abandonForked({ pid, forked } as KernelLaunch<Image>, fresh, new Error(`Child ${pid} ended before it ran`));
+    await this.#abandonForked({ id, pid, forked } as KernelLaunch<Image>, fresh, new Error(`Child ${pid} ended before it ran`));
     return false;
   }
 
@@ -771,12 +781,15 @@ export class ProgramLauncher<Image extends LaunchedImage> {
   }
 
   /** Give back what the launch of a child made. */
-  async #abandonForked({ pid, forked }: KernelLaunch<Image>, made: ProcessGenerationOwnership, error: unknown): Promise<void> {
+  async #abandonForked(
+    { id: program, pid, forked }: KernelLaunch<Image>, { memory, memoryLease }: Pick<FreshProcessMemory, "memory" | "memoryLease">,
+    error: unknown,
+  ): Promise<void> {
     const host = this.#host;
     const { replay, child } = forked!;
     replay.cancel(error);
     if (child) child.image.borrows = undefined;
-    await host.programs.abandoned(pid, child?.image ?? made);
+    await host.programs.abandoned(pid, child?.image ?? { program, memory, memoryLease });
   }
 
   /** Make the child of a `fork`. Resolves once it stands where its parent

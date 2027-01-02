@@ -7,6 +7,7 @@ import {
 import { resolveBinary } from "../src/shared/binary-resolver";
 import { NodePlatformIO } from "../src/vfs/host-directories";
 import { installKernelWorkerTestScratch } from "./kernel-worker-test-scratch";
+import { PROGRAM } from "./support/program-number";
 
 describe("KernelDriver", () => {
   it("drains queued PTY output when a listener registers", async () => {
@@ -80,7 +81,7 @@ describe("KernelDriver", () => {
     memory.grow(256 - 17);
 
     const pid = kernelWorker.createProcess();
-    kernelWorker.registerProcess(pid, memory, [channelOffset]);
+    kernelWorker.registerProcess(PROGRAM, pid, memory, [channelOffset]);
 
     // Unregister to clean up
     kernelWorker.unregisterProcess(pid);

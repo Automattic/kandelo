@@ -237,7 +237,7 @@ function signatures(
       result: i32,
     },
     kernel_program_take_memory: {
-      parameters: [i32, i64, i64, i32, pointer, i32],
+      parameters: [i64, i32, i64, i64, i32, pointer, i32],
       result: i32,
     },
     kernel_signal_suppress_restart: {
@@ -287,7 +287,7 @@ function signatures(
 
 /** `kernel_program_take_memory` of a kernel whose processes all run. */
 export function takesAnyMemory(memory: WebAssembly.Memory) {
-  return (_pid: number, _channel: bigint, _place: bigint, _parent: number, pointer: number | bigint): number =>
+  return (_program: bigint, _pid: number, _channel: bigint, _place: bigint, _parent: number, pointer: number | bigint): number =>
     writeProgramStart(memory, pointer, {});
 }
 
@@ -418,7 +418,7 @@ export function createKernelScratchTestInstance(
       }
       // A process of a fixture that models no exec takes any memory.
       if (name === "kernel_program_take_memory" && implementation === undefined) {
-        return writeProgramStart(memory, args[4] as number | bigint, {});
+        return writeProgramStart(memory, args[5] as number | bigint, {});
       }
       // A fixture that does not model an exit has only live processes.
       if (name === "kernel_get_process_exit_status" && implementation === undefined) return -1;

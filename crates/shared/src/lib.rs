@@ -3963,7 +3963,9 @@ pub mod abi {
     ///     and then, also in programs of memory groups.
     /// 220: `kernel_program_take_memory` has one answer for a process that ended
     ///     first, without its status.
-    pub const HOST_ADAPTER_VERSION: u32 = 220;
+    /// 221: a program has the number of its launch until it ends. It is the
+    ///     first argument of `kernel_program_take_memory`.
+    pub const HOST_ADAPTER_VERSION: u32 = 221;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;

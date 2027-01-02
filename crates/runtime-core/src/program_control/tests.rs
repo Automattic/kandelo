@@ -94,8 +94,10 @@ impl Host {
                 workers.insert((program, task), worker);
             }
         }
+        let mut control = ProgramControl::new();
+        (1..=behaviors.len() as u64).for_each(|program| control.runs(program, pid(program)));
         Self {
-            control: ProgramControl::new(),
+            control,
             workers,
             pending: Vec::new(),
             detach_failures: 0,
@@ -349,10 +351,13 @@ impl Host {
     fn exec_is_over(&self, outcomes: &[u32]) {
         one_released(self);
         assert!(self.control.launches.is_empty() && self.control.programs.is_empty());
+        // The new program runs, if it could start and the process lives.
+        let runs = self.control.running.len();
         let exec = self.exec.as_ref().unwrap();
         let [outcome] = exec.outcome[..] else { panic!("{:?}", exec.outcome) };
         assert!(outcomes.contains(&outcome));
         assert_eq!(exec.given_back, u32::from(outcome == effect::DROP));
+        assert_eq!(runs, usize::from(outcome == effect::START));
     }
 }
 
@@ -672,6 +677,9 @@ fn a_late_failure_of_a_replaced_image_is_not_its_successors() {
 
 fn effects(control: &mut ProgramControl, facts: &[Record]) -> Vec<Record> {
     let mut out = Vec::new();
+    if let Some(end) = facts.iter().find(|fact| fact.kind == fact::ENDED) && !control.programs.contains_key(&end.program) {
+        control.runs(end.program, end.task);
+    }
     control.report(&mut NoLaunches::default(), facts, &mut out).unwrap();
     out
 }
@@ -816,6 +824,7 @@ fn effects_that_do_not_fit_wait_for_the_next_report() {
     ];
     let expected = effects(&mut ProgramControl::new(), &facts);
     let mut control = ProgramControl::new();
+    control.runs(1, PID);
     let mut out = [0; 2 * RECORD_BYTES];
     let mut got = Vec::new();
     let mut report = wire(&facts);

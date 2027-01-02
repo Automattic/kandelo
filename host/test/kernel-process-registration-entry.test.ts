@@ -15,6 +15,7 @@ import {
   PROGRAM_START,
 } from "../src/generated/abi";
 import { createKernelScratchTestInstance, writeProgramStart } from "./support/kernel-scratch-instance";
+import { PROGRAM } from "./support/program-number";
 
 const KERNEL_EXPORT_NAMES = [
   "kernel_create_process",
@@ -98,6 +99,7 @@ describe("kernel process registration entry authority", () => {
     const harness = makeHarness(calls);
 
     expect(() => harness.worker.registerProcess(
+      PROGRAM,
       41,
       harness.kernelMemory,
       [65_536],
@@ -119,6 +121,7 @@ describe("kernel process registration entry authority", () => {
         const attempts: Array<() => unknown> = [
           () => harness.worker.createProcess(),
           () => harness.worker.registerProcess(
+            PROGRAM,
             51,
             guestMemory,
             [65_536],
@@ -152,7 +155,7 @@ describe("kernel process registration entry authority", () => {
 
   /** A harness whose kernel takes a program's memory as `answer` says. */
   function takingMemory(answer: (pid: number) => Parameters<typeof writeProgramStart>[2] | number, pointerWidth: 4 | 8 = 4) {
-    const take = vi.fn((pid: number, _channel: bigint, _place: bigint, _parent: number, pointer: number | bigint, length: number): number => {
+    const take = vi.fn((_program: bigint, pid: number, _channel: bigint, _place: bigint, _parent: number, pointer: number | bigint, length: number): number => {
       expect(length).toBe(PROGRAM_START.record_bytes);
       const said = answer(pid);
       return typeof said === "number" ? said : writeProgramStart(harness.kernelMemory, pointer, said);
@@ -170,10 +173,10 @@ describe("kernel process registration entry authority", () => {
       return { generation };
     }, pointerWidth);
     const memory = processMemory();
-    expect(worker.registerProcess(71, memory, [65_536])).toEqual({ runs: true });
+    expect(worker.registerProcess(PROGRAM, 71, memory, [65_536])).toEqual({ runs: true });
     expect(seen).toEqual([undefined]);
     expect(worker.getProcessMemory(71)).toBe(memory);
-    expect(take).toHaveBeenCalledExactlyOnceWith(71, 65_536n, 0n, 0, expect.anything(), PROGRAM_START.record_bytes);
+    expect(take).toHaveBeenCalledExactlyOnceWith(BigInt(PROGRAM), 71, 65_536n, 0n, 0, expect.anything(), PROGRAM_START.record_bytes);
     const registration = processes.get(71);
     expect(registration.execGeneration).toBe(generation);
     expect(Reflect.set(registration, "execGeneration", 0n)).toBe(false);
@@ -182,15 +185,15 @@ describe("kernel process registration entry authority", () => {
   it("gives a process that ended no memory", () => {
     let answer: { ended?: true } = { ended: true };
     const { worker, processes } = takingMemory(() => answer);
-    expect(worker.registerProcess(72, processMemory(), [65_536])).toEqual({ ended: true });
+    expect(worker.registerProcess(PROGRAM, 72, processMemory(), [65_536])).toEqual({ ended: true });
     expect(worker.getProcessMemory(72)).toBeUndefined();
     // It can also end while exec replaces its program, which it then keeps.
     answer = {};
     const old = processMemory();
-    worker.registerProcess(78, old, [65_536]);
+    worker.registerProcess(PROGRAM, 78, old, [65_536]);
     Object.assign(processes.get(78), { replaced: { mainTold: true } });
     answer = { ended: true };
-    expect(worker.registerProcess(78, processMemory(), [65_536], { preserveProcessState: true })).toEqual({ ended: true });
+    expect(worker.registerProcess(PROGRAM, 78, processMemory(), [65_536], { preserveProcessState: true })).toEqual({ ended: true });
     expect(worker.getProcessMemory(78)).toBe(old);
   });
 
@@ -198,10 +201,10 @@ describe("kernel process registration entry authority", () => {
     let answer: {} | number = -3;
     const { worker } = takingMemory(() => answer);
     const memory = processMemory();
-    expect(() => worker.registerProcess(76, memory, [65_536])).toThrow("did not take the memory");
+    expect(() => worker.registerProcess(PROGRAM, 76, memory, [65_536])).toThrow("did not take the memory");
     expect(worker.getProcessMemory(76)).toBeUndefined();
     answer = {};
-    worker.registerProcess(76, memory, [65_536]);
+    worker.registerProcess(PROGRAM, 76, memory, [65_536]);
     expect(worker.getProcessMemory(76)).toBe(memory);
   });
 
@@ -209,24 +212,24 @@ describe("kernel process registration entry authority", () => {
     const generations = new Map([[73, 14n], [74, 0x8000_0000_0000_0021n]]);
     const { worker, take, processes } = takingMemory((pid) => ({ generation: generations.get(pid)! }));
     const memory = processMemory();
-    worker.registerProcess(73, memory, [65_536]);
+    worker.registerProcess(PROGRAM, 73, memory, [65_536]);
     const childMemory = borrowedAddressSpace ? memory : processMemory();
-    worker.registerProcess(74, childMemory, [131_072], { borrowedAddressSpace, parentPid: 73 });
+    worker.registerProcess(PROGRAM, 74, childMemory, [131_072], { borrowedAddressSpace, parentPid: 73 });
     expect(processes.get(73).execGeneration).toBe(14n);
     expect(processes.get(74)).toMatchObject({ execGeneration: generations.get(74), borrowedAddressSpace, memory: childMemory });
-    expect(take.mock.calls.map(([pid, , , parent]) => [pid, parent])).toEqual([[73, 0], [74, 73]]);
+    expect(take.mock.calls.map(([, pid, , , parent]) => [pid, parent])).toEqual([[73, 0], [74, 73]]);
   });
 
   it("replaces the program of an exec, and leaves the old record alone", () => {
     let answer: { generation: bigint } | number = { generation: 17n };
     const during: unknown[] = [];
     const { worker, processes } = takingMemory(() => { during.push(processes.get(75)); return answer; });
-    worker.registerProcess(75, processMemory(), [65_536]);
+    worker.registerProcess(PROGRAM, 75, processMemory(), [65_536]);
     const original = processes.get(75);
     original.replaced = { mainTold: true };
     answer = -3;
     const replacement = processMemory();
-    const replace = () => worker.registerProcess(75, replacement, [65_536], { preserveProcessState: true });
+    const replace = () => worker.registerProcess(PROGRAM, 75, replacement, [65_536], { preserveProcessState: true });
     expect(replace).toThrow("did not take the memory");
     expect(processes.get(75)).toBe(original);
     answer = { generation: 18n };

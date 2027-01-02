@@ -639,14 +639,16 @@ pub enum KlogSite {
     ProgramOfOtherVersion,
     /// A program tried to open a named pipe or socket of a host directory.
     HostSpecialFileRefused,
+    /// The host reported the end of a program that the kernel did not start.
+    UnknownProgramEnded,
 }
 
-const _: () = assert!((KlogSite::HostSpecialFileRefused as u32) < KMSG_EVENT_CALLSITES);
+const _: () = assert!((KlogSite::UnknownProgramEnded as u32) < KMSG_EVENT_CALLSITES);
 
 impl KlogSite {
     /// Every site, for tests that must hold for all of them.
     #[cfg(test)]
-    pub(crate) const ALL: [KlogSite; 14] = [
+    pub(crate) const ALL: [KlogSite; 15] = [
         KlogSite::BootIdentity,
         KlogSite::RootImageMounted,
         KlogSite::DeviceFirstOpen,
@@ -661,6 +663,7 @@ impl KlogSite {
         KlogSite::WasmIndirectCallTrap,
         KlogSite::ProgramOfOtherVersion,
         KlogSite::HostSpecialFileRefused,
+        KlogSite::UnknownProgramEnded,
     ];
 
     /// The limiter slot this site owns.
@@ -684,7 +687,8 @@ impl KlogSite {
             | KlogSite::ProtectionNotEnforced
             | KlogSite::WasmIndirectCallTrap
             | KlogSite::ProgramOfOtherVersion
-            | KlogSite::HostSpecialFileRefused => LOG_WARNING,
+            | KlogSite::HostSpecialFileRefused
+            | KlogSite::UnknownProgramEnded => LOG_WARNING,
         }
     }
 }

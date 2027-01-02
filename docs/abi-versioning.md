@@ -6107,6 +6107,18 @@ how a process ended is told in one way, whenever it does.
 
 Programs keep ABI 57. Rebuild the kernel and host together.
 
+### Host adapter 221
+
+A program has one number, the one that the kernel gives its launch. The host
+passes it first to
+`kernel_program_take_memory(program, pid, channel, place, parent, out, out_len)`,
+and reports the end of the program under it. Before, the host chose another
+number for a program that ended or that exec replaced. The numbers of memories
+stay the host's. The kernel's log names an end of a program that it did not
+start.
+
+Programs keep ABI 57. Rebuild the kernel and host together.
+
 ### Program ABI 57
 
 Forms that no build produces any more are gone, so programs and hosts have one

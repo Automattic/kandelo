@@ -1490,23 +1490,26 @@ export class KernelDriver {
    * Process `pid` runs a program in `memory` from now on, whose main thread
    * has its channel at the one offset in `channelOffsets`. Comes before
    * anything of the program runs. Nothing changes if the process has ended.
+   * `program` is the number of its launch.
    */
   registerProcess(
+    program: number,
     pid: number,
     memory: WebAssembly.Memory,
     channelOffsets: number[],
     options?: RegisterProcessOptions,
   ): ProgramStart {
-    return this.#registerProcess(pid, memory, channelOffsets, options);
+    return this.#registerProcess(program, pid, memory, channelOffsets, options);
   }
 
   /** The same for a program in a memory group. */
   registerGroupProgram(
+    program: number,
     { pid, memory, store, layout, opened }: GroupPlace,
     options?: RegisterProcessOptions,
   ): ProgramStart {
     const { handle } = opened!;
-    return this.#registerProcess(pid, memory, [layout.channelOffset], options, { store, handle, ...store.processRegistration(handle) });
+    return this.#registerProcess(program, pid, memory, [layout.channelOffset], options, { store, handle, ...store.processRegistration(handle) });
   }
 
   /** The memory that `pid` has for the kernel: that of its program, or of the
@@ -1516,6 +1519,7 @@ export class KernelDriver {
   }
 
   #registerProcess(
+    program: number,
     pid: number,
     memory: WebAssembly.Memory,
     channelOffsets: number[],
@@ -1573,7 +1577,8 @@ export class KernelDriver {
         let answer;
         try {
           answer = this.#invokeEntryScratchExport(entry, lease, "kernel_program_take_memory", [
-            pid, BigInt(channelOffset), grouped?.receipt.serial ?? 0n, parentPid, lease.exportPointer(0, bytes), bytes,
+            BigInt(program), pid, BigInt(channelOffset), grouped?.receipt.serial ?? 0n, parentPid,
+            lease.exportPointer(0, bytes), bytes,
           ]);
         } finally {
           this.#memoryBeingGiven = undefined;

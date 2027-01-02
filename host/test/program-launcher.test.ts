@@ -435,6 +435,21 @@ describe("the first program of a process", () => {
   });
 });
 
+it("names a program by the number of its launch from its start to its end", async () => {
+  const h = await programRuntimeFixture();
+  await h.spawn();
+  const exec = h.exec(CHILD);
+  h.quiesce(h.child!);
+  expect(await exec).toBe(0);
+  const last = h.runtime.programs.terminate(CHILD, 137);
+  h.quiesce(h.child!);
+  await last;
+  const [parent, first, second] = h.registered;
+  expect(h.registered.map(([pid]) => pid)).toEqual([PARENT, CHILD, CHILD]);
+  expect(new Set([parent, first, second].map(([, program]) => program)).size).toBe(3);
+  expect(h.ended).toEqual([first, second]);
+});
+
 it("reports starts and ends of images only when asked to", async () => {
   for (const observed of [false, true]) {
     const h = await programRuntimeFixture();

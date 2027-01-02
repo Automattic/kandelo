@@ -47,6 +47,7 @@ import {
   initialProcessExecGeneration,
   installKernelWorkerTestScratch,
 } from "./kernel-worker-test-scratch";
+import { PROGRAM } from "./support/program-number";
 
 const MAX_PAGES = 1024; // 64 MiB: enough to prove initial < maximum.
 const WASM32_CONTINUATION_HEADER_SIZE =
@@ -161,7 +162,7 @@ function registerLifecycleProcess(
   channelOffset: number,
   pointerWidth: 4 | 8 = 4,
 ): void {
-  harness.worker.registerProcess(pid, memory, [channelOffset], {
+  harness.worker.registerProcess(PROGRAM, pid, memory, [channelOffset], {
     ptrWidth: pointerWidth,
   });
 }
@@ -274,7 +275,7 @@ function attachProcess(
   pid: number,
   entry: ReturnType<typeof createProcessMemory>,
 ): void {
-  kw.registerProcess(pid, entry.memory, [entry.channelOffset]);
+  kw.registerProcess(PROGRAM, pid, entry.memory, [entry.channelOffset]);
 }
 
 function createAndRegisterProcess(

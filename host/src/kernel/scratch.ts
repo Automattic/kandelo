@@ -154,7 +154,7 @@ export const KERNEL_SCRATCH_POINTER_ARGUMENTS: Readonly<Record<KernelScratchExpo
   kernel_memory_group_storage_snapshot: [1],
   kernel_process_attach_exe_handle: [2],
   kernel_process_attach_exe_path: [1],
-  kernel_program_take_memory: [4],
+  kernel_program_take_memory: [5],
   kernel_pty_master_read: [1],
   kernel_reap_job: [0],
   kernel_resolve_data: [1],

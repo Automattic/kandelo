@@ -136,6 +136,9 @@ pub trait LaunchKernel {
     /// so the caller must not go on. Returns its process if that memory is
     /// still the one it runs on, or 0.
     fn contain(&mut self, order: &Order) -> u32;
+    /// The host says that `program` of process `pid` ends, and no such program
+    /// was started. Somebody should hear of that mistake.
+    fn unknown_program(&mut self, program: u64, pid: u32);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -147,14 +150,23 @@ enum Phase {
     AwaitingImage,
     Preparing { target: u32, group: u32 },
     Prepared { target: u32, group: u32 },
-    /// It is the image of the process. The program before it, which is `old` once
-    /// the host has named it, still has Workers.
+    /// It is the image of the process. The program before it, `old`, still has
+    /// Workers.
     Replacing { group: u32, old: Option<u64> },
     /// The `vfork` child runs, or did, on its caller's memory.
     Lent,
     /// It uses that memory no more, or nobody knows.
     Returned { exact: bool },
     Failed(Errno),
+}
+
+/// How far a launch has come.
+pub(super) enum Progress {
+    Waits,
+    /// It is over, and this process runs its program from here on.
+    Runs(u32),
+    /// It is over, and there is nothing new to know about a program.
+    Over,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -209,19 +221,12 @@ impl Launch {
         };
     }
 
-    /// Exec put another program in the place of `program`, which process `pid`
-    /// ran. That may be this one.
-    pub(super) fn replaces(&mut self, pid: u32, program: u64) {
-        if let Phase::Replacing { old: old @ None, .. } = &mut self.phase && self.order.pid == pid {
-            *old = Some(program);
-        }
-    }
-
-    /// Go as far as what is known allows. `programs` are the ones that end.
-    /// Returns whether the launch is over.
+    /// Go as far as what is known allows. `running` are the processes of the
+    /// programs that run, `programs` the ones that end.
     pub(super) fn advance(
-        &mut self, kernel: &mut dyn LaunchKernel, programs: &BTreeMap<u64, Program>, out: &mut Vec<Record>,
-    ) -> bool {
+        &mut self, kernel: &mut dyn LaunchKernel, running: &BTreeMap<u64, u32>, programs: &BTreeMap<u64, Program>,
+        out: &mut Vec<Record>,
+    ) -> Progress {
         loop {
             let order = self.order;
             let mut tell = |kind, a, b, c| {
@@ -281,10 +286,11 @@ impl Launch {
                     kernel.answer(&order, Ok(()), true);
                     if ended {
                         tell(effect::DROP, drop::ENDED, 0, 0);
-                    } else {
-                        tell(effect::START, 0, 0, 0);
+                        return Progress::Over;
                     }
-                    return true;
+                    // It has its memory already (`ProgramControl::runs`).
+                    tell(effect::START, 0, 0, 0);
+                    return Progress::Over;
                 }
                 Phase::Prepared { target, group } => {
                     let ended = kernel.ended(order.pid);
@@ -300,44 +306,51 @@ impl Launch {
                     if order.place == Place::Caller {
                         kernel.answer(&order, Ok(()), true);
                         tell(effect::REPLACE, 0, 0, 0);
-                        self.phase = Phase::Replacing { group, old: None };
+                        let old = running.iter().rfind(|&(_, &pid)| pid == order.pid).map(|(&old, _)| old);
+                        self.phase = Phase::Replacing { group, old };
                         continue;
                     }
                     if order.place == Place::Empty {
                         kernel.answer(&order, Ok(()), true);
                         tell(effect::START, group, 0, 0);
-                        return true;
+                        return Progress::Runs(order.pid);
                     }
                     let kept = kernel.answer(&order, Ok(()), false);
                     if kept && !ended {
                         tell(effect::START, group, 0, 0);
-                    } else {
-                        tell(effect::DROP, if kept { drop::ENDED } else { drop::REMOVED }, 0, 0);
+                        return Progress::Runs(order.pid);
                     }
-                    return true;
+                    tell(effect::DROP, if kept { drop::ENDED } else { drop::REMOVED }, 0, 0);
+                    return Progress::Over;
                 }
                 Phase::Replacing { group, old } => {
                     let succession = match old {
                         // The commit itself can have ended the process.
                         _ if kernel.ended(order.pid) => Succession::None,
-                        None => Succession::NotYet,
+                        // The host has not said yet that it heard of it.
+                        Some(old) if running.contains_key(&old) => Succession::NotYet,
+                        // It is on its way out for another reason.
+                        None => Succession::None,
                         Some(old) => programs.get(&old).map_or(Succession::None, Program::succession),
                     };
                     match succession {
-                        Succession::NotYet => return false,
+                        Succession::NotYet => return Progress::Waits,
                         Succession::Open => tell(effect::START, group, 0, 1),
-                        Succession::None => tell(effect::DROP, drop::ENDED, 0, 0),
+                        Succession::None => {
+                            tell(effect::DROP, drop::ENDED, 0, 0);
+                            return Progress::Over;
+                        }
                     }
-                    return true;
+                    return Progress::Runs(order.pid);
                 }
                 Phase::Returned { exact: false } => {
                     let caller = kernel.contain(&order);
                     tell(effect::CONTAIN, caller, 0, 0);
-                    return true;
+                    return Progress::Over;
                 }
                 Phase::Returned { exact: true } => {
                     kernel.answer(&order, Ok(()), true);
-                    return true;
+                    return Progress::Over;
                 }
                 Phase::Failed(error) => {
                     kernel.answer(&order, Err(error), false);
@@ -345,12 +358,12 @@ impl Launch {
                         let what = if order.place.makes_child() { drop::REMOVED } else { drop::STAYS };
                         tell(effect::DROP, what, error as u32, 0);
                     }
-                    return true;
+                    return Progress::Over;
                 }
                 Phase::AwaitingContent
                 | Phase::AwaitingImage
                 | Phase::Preparing { .. }
-                | Phase::Lent => return false,
+                | Phase::Lent => return Progress::Waits,
             }
         }
     }

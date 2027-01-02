@@ -33,6 +33,10 @@ import {
 
 const { facts: FACT, effects: EFFECT, reasons: REASON, fences: FENCE, detached: DETACHED } =
   PROGRAM_CONTROL;
+/** The steps of a launch. All others are about a program that ends, a memory or
+ * the computer. */
+const LAUNCH_EFFECTS = new Set<number>([EFFECT.awaitContent, EFFECT.child, EFFECT.tryImage, EFFECT.prepare,
+  EFFECT.start, EFFECT.drop, EFFECT.fork, EFFECT.contain, EFFECT.replace]);
 
 /** Why the process of an image ended. */
 export type EndReason = "exec" | "exit" | "signal" | "trap";
@@ -142,7 +146,8 @@ export class ProgramDriver<Info extends ProgramImage> {
   #unanswered = 0;
   readonly #whenAnswered: (() => void)[] = [];
   #performing = false;
-  #nextId = 1;
+  /** The numbers of memories. Those of programs come from the kernel. */
+  #nextMemory = 1;
   #shutdown?: (retained: number) => void;
   #memories?: ProcessMemories;
 
@@ -155,7 +160,7 @@ export class ProgramDriver<Info extends ProgramImage> {
     const alive = (): boolean => this.#host.kernel().canReportPrograms;
     return this.#memories = new ProcessMemories({
       get alive() { return alive(); },
-      nextId: () => this.#nextId++,
+      nextId: () => this.#nextMemory++,
       tell: (fact) => this.#report([fact]),
       told: () => this.answered(),
     }, options);
@@ -350,7 +355,7 @@ export class ProgramDriver<Info extends ProgramImage> {
       return known;
     }
     let settle!: (result: EndedProgram) => void;
-    const id = this.#nextId++;
+    const id = image.program;
     const ending: Ending<Info> = {
       id,
       pid,
@@ -438,7 +443,7 @@ export class ProgramDriver<Info extends ProgramImage> {
 
   #perform(effect: ProgramRecord): void {
     const { kind, program, task, a, b, c } = effect;
-    if (program >= PROGRAM_CONTROL.kernel_programs) return this.#host.launch(effect);
+    if (LAUNCH_EFFECTS.has(kind)) return this.#host.launch(effect);
     // The computer as a whole.
     if (program === 0) {
       if (kind === EFFECT.wake) this.#wake(program, a, this.#host.kernel().beginKernelTeardown());
