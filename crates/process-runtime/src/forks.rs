@@ -334,6 +334,11 @@ impl Forks {
         Ok(self.references.most_scratch())
     }
 
+    /// Where the records are of the fork whose saved stack is at `stack`.
+    pub fn records_of(&self, program: &impl Program, stack: u64) -> Result<u64, Error> {
+        self.width.read(program, crate::end(stack, self.width.bytes())?)
+    }
+
     /// Read the references among the records at `records` before the operation
     /// that restores the rest: a module may need one for its imports. `own` is
     /// the address and size of a `vfork` child's memory for the program's code.

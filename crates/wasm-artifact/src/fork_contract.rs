@@ -142,6 +142,13 @@ pub fn describe_facts_fork_contract_failures(facts: &ArtifactFacts) -> Vec<Strin
         pointer_width,
     ));
 
+    // The extension that such a module declares asks for exactly one.
+    if let [header] = &facts.resume_headers[..]
+        && largest_frame(header).is_none()
+    {
+        failures.push(format!("{} is malformed or unsupported", abi::WPK_FORK_RESUME_HEADER_SECTION));
+    }
+
     let has_function_import = |module: &str, name: &str| {
         facts
             .function_imports
@@ -387,6 +394,33 @@ fn linked_frame_pointer_width(descriptor: &[u8]) -> Result<u8, String> {
         ));
     }
     Ok(pointer_width)
+}
+
+/// What a fork has to know of the frames that a module saves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SavedFrames {
+    /// Bytes at the start of its first chunk for the module's own globals.
+    pub prefix: u32,
+    /// The size of its largest frame. A fork keeps room for one that large.
+    pub largest: u32,
+}
+
+/// `None` for a module that cannot fork. The contract has refused one that
+/// says it wrongly.
+pub fn saved_frames(facts: &ArtifactFacts) -> Option<SavedFrames> {
+    let ([format], [header]) = (&facts.linked_frame_descriptors[..], &facts.resume_headers[..]) else {
+        return None;
+    };
+    linked_frame_pointer_width(format).ok()?;
+    Some(SavedFrames { prefix: u32_at(format, 20), largest: largest_frame(header)? })
+}
+
+/// Read `abi::WPK_FORK_RESUME_HEADER_SECTION`.
+fn largest_frame(header: &[u8]) -> Option<u32> {
+    let known = header.len() == abi::WPK_FORK_RESUME_HEADER_SIZE
+        && header.starts_with(&abi::WPK_FORK_RESUME_HEADER_MAGIC)
+        && u16_at(header, 4) == abi::WPK_FORK_RESUME_HEADER_VERSION;
+    known.then(|| u32_at(header, abi::WPK_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET))
 }
 
 /// Whether the module saves frames, which it does in storage of the host.

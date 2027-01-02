@@ -482,7 +482,7 @@ impl Forks {
         let (root, owned) = match self.sequence.operation {
             Operation::ResumeChild { stack, borrowed } => {
                 self.sequence.borrowed = borrowed;
-                (self.width.read(program, crate::end(stack, self.width.bytes())?)?, !borrowed)
+                (self.records_of(program, stack)?, !borrowed)
             }
             Operation::RestoreTables { records } => (records, false),
             _ => (0, false),

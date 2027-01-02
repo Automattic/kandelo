@@ -304,6 +304,7 @@ export interface DylinkForkActivationRequest {
   readonly displayName: string;
   readonly module: WebAssembly.Module;
   readonly moduleBytes: Uint8Array;
+  readonly savedFrames: LibraryFacts["savedFrames"];
   /** The library's number for `fork`, in every Worker of the process. */
   readonly activationId: number;
   /** The process has the library already, and only this Worker lacks it. */
@@ -737,6 +738,7 @@ function loadLibrary(
         displayName: options.path(name),
         module,
         moduleBytes: wasmBytes,
+        savedFrames: facts.savedFrames,
         activationId: recordGeneration,
         known: place !== undefined,
       });

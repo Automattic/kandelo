@@ -3742,6 +3742,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_fork_core_records_of",
+      "signature": "(i64) -> (i64)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_fork_core_reference",
       "signature": "(i32) -> (i64)"
     },

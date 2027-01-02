@@ -24,7 +24,7 @@ import { tmpdir } from "node:os";
 import v8 from "node:v8";
 import { runInNewContext } from "node:vm";
 import { fileURLToPath } from "node:url";
-import { LINKED_FRAME_FORMAT_SECTION } from "../src/program/fork-continuation";
+import { WPK_FORK_LINKED_FRAME_FORMAT_SECTION as LINKED_FRAME_FORMAT_SECTION } from "../src/generated/abi";
 import {
   ABI_VERSION,
   WPK_FORK_CAP_ACTIVATION_STATE_SAFE as FORK_CAP_ACTIVATION_STATE_SAFE,

@@ -7,7 +7,7 @@
  * (docs/program-extensions.md, side module mapping).
  */
 import { decodeLibraryFacts, type LibraryFacts } from "./library-facts";
-import { computeForkModuleTemplateIdSync } from "./fork-module-state";
+import { computeForkModuleTemplateIdSync } from "./module-identity";
 import type { LibraryRead } from "./program-facts";
 import { registerDecodedWasmModuleReflection } from "./wasm-module-reflection";
 

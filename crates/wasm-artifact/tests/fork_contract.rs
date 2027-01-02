@@ -9,6 +9,9 @@ use wasm_artifact::{ArtifactPolicy, ForkContractCheck, describe_artifact_policy_
 use wasm_posix_program_abi::abi::{self, ProgramArtifactValueType as P};
 use wasm_posix_program_abi::program_extensions::fork_resume_v1 as fork_resume;
 
+/// In bytes.
+const LARGEST_FRAME: u32 = 200;
+
 /// What to change in the otherwise complete module.
 #[derive(Clone)]
 struct Fixture {
@@ -138,8 +141,12 @@ impl Fixture {
             let escaped: String = bytes.iter().map(|b| format!("\\{b:02x}")).collect();
             format!("  (@custom {name:?} \"{escaped}\")\n")
         };
-        // The generator reads these; admission counts them.
-        out.push_str(&custom(abi::WPK_FORK_RESUME_HEADER_SECTION, &[0]));
+        let mut resume_header = abi::WPK_FORK_RESUME_HEADER_MAGIC.to_vec();
+        resume_header.extend(abi::WPK_FORK_RESUME_HEADER_VERSION.to_le_bytes());
+        resume_header.extend([0; 2]);
+        resume_header.extend(LARGEST_FRAME.to_le_bytes());
+        out.push_str(&custom(abi::WPK_FORK_RESUME_HEADER_SECTION, &resume_header));
+        // The generator reads it; admission counts it.
         out.push_str(&custom(abi::WPK_FORK_RESUME_MAP_SECTION, &[0]));
         if let Some(capability) = &self.capability {
             out.push_str(&custom(abi::WPK_FORK_CAPABILITIES_SECTION, capability));

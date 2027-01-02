@@ -6,7 +6,7 @@ import { beginProcessWorkerExecution, isProcessWorkerStartupCanceled } from "./w
 import {
   attachDirectKernel, type DirectKernel, type GuestMappings, type ThreadKernel,
 } from "../direct/direct-kernel-instance";
-import { ForkCore, type ForkCoreModule } from "./fork-core";
+import { ContinuationAllocationError, ForkCore, type ForkCoreModule } from "./fork-core";
 import { syscallSubmitFunction, syscallSubmitImports } from "./syscall-submit";
 import { DECLARATION_IMPORTS } from "./program-extensions";
 import {
@@ -88,11 +88,6 @@ import {
   FORK_SAVE_CONTROL_PREFIX_SIZE,
 } from "./process-memory";
 import {
-  ContinuationAllocationError,
-  readLinkedFrameFormat,
-  writeForkContinuationAnchor,
-} from "./fork-continuation";
-import {
   createForkUnwindTag,
   FORK_UNWIND_TAG_IMPORT_MODULE,
   FORK_UNWIND_TAG_IMPORT_NAME,
@@ -103,9 +98,7 @@ import { waitForForkReplayCommit } from "./fork-replay-gate";
 import {
   computeForkModuleTemplateId,
   computeForkModuleTemplateIdSync,
-  readForkModuleStateDescriptor,
-  readForkModuleStateRoot,
-} from "./fork-module-state";
+} from "./module-identity";
 import {
   buildForkActivationStateImports,
   ForkActivationRegistry,
@@ -130,7 +123,6 @@ import {
   ForkResumePrograms,
   type ForkResumeSavedFrame,
   type ForkResumeShapeCode,
-  forkResumeLargestPayload,
   forkResumeProgramKey,
   prepareOnDemandResume,
   resolveContinuationSites,
@@ -296,39 +288,10 @@ function clearDeferredSignalDelivery(
 }
 
 /**
- * Resume a program's saved stack in this Worker, from the
- * process's main entry or a pthread's start function alike: take the frames
- * and run the generated code, which reads them where the committed chain
- * holds them. `fork` is the leaf, the program's fork import.
- * Returns what the outermost frame's function returns.
- */
-function resumeOnDemandInWorker(options: {
-  readonly label: string;
-  readonly code: ForkResumeCode;
-  readonly continuation: { savedFrames(): readonly ForkResumeSavedFrame[] };
-  readonly programs: ForkResumePrograms;
-  readonly memory: ProcessMemorySource;
-  readonly ptrWidth: 4 | 8;
-  readonly fork: () => unknown;
-}): unknown {
-  return resumeOnDemand({
-    label: options.label,
-    code: options.code,
-    memory: options.memory,
-    ptrWidth: options.ptrWidth,
-    frames: options.programs.frames(options.continuation.savedFrames(), options.label),
-    leaf: options.fork,
-  });
-}
-
-/**
- * The `kandelo.fork-resume.v1` in-place resume import: the capture ends at
- * the frame just committed. Either its storage ran out there, and the fork
- * fails, or the frame is a sink (docs/plans/2026-10-02-fork-sinks.md), whose
- * callers never unwind, and `completeCapturedFork` forks now. Then put the
- * function that resumes the frame and those below it, the fork returning its
- * result through `fork` (the leaf), in slot 0 of the in-place table of
- * `program`, which committed the frame and calls the function next.
+ * The `kandelo.fork-resume.v1` in-place resume import: the stack ends at the
+ * frame just saved. Put the function that resumes that frame and those below
+ * it in slot 0 of the in-place table of `program`, which saved the frame and
+ * calls the function next.
  */
 function resumeInPlace(options: {
   readonly label: string;
@@ -338,8 +301,6 @@ function resumeInPlace(options: {
   readonly program: WebAssembly.Instance | null | undefined;
   readonly memory: ProcessMemorySource;
   readonly ptrWidth: 4 | 8;
-  readonly completeCapturedFork: () => void;
-  readonly fork: () => unknown;
 }): void {
   const { label, code, coordinator, program } = options;
   if (!code || !program) {
@@ -351,18 +312,14 @@ function resumeInPlace(options: {
   if (!(table instanceof WebAssembly.Table)) {
     throw new Error(`${label}: program exports no ${FORK_RESUME_IN_PLACE_TABLE} table`);
   }
-  if (coordinator.captureStorageExhausted()) {
-    coordinator.beginExhaustedResume();
-  } else {
-    options.completeCapturedFork();
-  }
+  coordinator.endInPlace();
   table.set(0, prepareOnDemandResume({
     label,
     code,
     memory: options.memory,
     ptrWidth: options.ptrWidth,
     frames: options.programs.frames(coordinator.savedFrames(), label),
-    leaf: options.fork,
+    leaf: coordinator.leaf,
   }));
 }
 
@@ -459,29 +416,22 @@ async function continuationResumeAlone(options: {
 function prepareOnDemandModule(
   code: ForkResumeCode | undefined,
   programs: ForkResumePrograms,
-  continuation: ForkProcessContinuationCoordinator,
+  frames: readonly ForkResumeSavedFrame[],
   label: string,
 ): void {
   if (code === undefined) return;
   try {
-    code.prepare(programs.sites(continuation.savedFrames(), label), label);
+    code.prepare(programs.sites(frames, label), label);
   } catch {
     // The resume generates and reports.
   }
 }
 
-/** What the fork core needs to know of a module. */
-function forkCoreModule(module: WebAssembly.Module, ptrWidth: 4 | 8, label: string): ForkCoreModule {
-  const format = readLinkedFrameFormat(module);
-  const state = readForkModuleStateDescriptor(module);
-  if (format.ptrWidth !== ptrWidth || state.ptrWidth !== ptrWidth) {
-    throw new Error(`${label}: saves its frames for ${format.ptrWidth}-byte and its state for ${state.ptrWidth}-byte `
-      + `pointers, but the process has ${ptrWidth}-byte ones`);
-  }
-  return {
-    prefix: format.fixedPrefixSize,
-    largestFrame: () => forkResumeLargestPayload(module, label),
-  };
+/** What the fork core needs to know of a module that can fork. */
+function forkCoreModule(savedFrames: ProgramFacts["savedFrames"], label: string): ForkCoreModule {
+  if (savedFrames === null) throw new Error(`${label}: does not say what its forks save`);
+  const [prefix, largestFrame] = savedFrames;
+  return { prefix, largestFrame };
 }
 
 function continuationMmap(
@@ -521,7 +471,6 @@ function continuationMmap(
     const errno = err || -result;
     throw new ContinuationAllocationError(
       errno,
-      size,
       `${label}: mmap(${size}) failed errno=${errno}`,
     );
   }
@@ -949,7 +898,7 @@ function createProcessDylinkActivationOwner(
       let released = false;
       let exceptionProvider: ForkActivationExceptionProvider | null = null;
       let preparedImports: PreparedForkImports | null = null;
-      const forkModule = forkCoreModule(request.module, options.ptrWidth, `${options.label}: ${request.name}`);
+      const forkModule = forkCoreModule(request.savedFrames, `${options.label}: ${request.name}`);
       const templateId = computeForkModuleTemplateIdSync(request.moduleBytes);
       let resumeInstance: WebAssembly.Instance | undefined;
       try {
@@ -2726,12 +2675,7 @@ export async function centralizedWorkerMain(
     const submitImports = syscallSubmitImports(module, submitOptions);
 
     const { canFork: hasForkInstrumentation, libraryRole } = facts;
-    // Fork state — captured by kernel_fork closure
-    let forkResult = 0;
-    let completeCapturedFork: () => void = () => {
-      throw new Error(`pid=${pid}: fork capture completed before the coordinator exists`);
-    };
-    let forkMode: ProcessForkMode = initData.isForkChild
+    const forkMode: ProcessForkMode = initData.isForkChild
       ? (processForkMode(initData.forkMode ?? -1) ?? (() => {
           throw new Error(`pid=${pid}: fork child is missing a valid fork mode`);
         })())
@@ -2795,7 +2739,7 @@ export async function centralizedWorkerMain(
     }
 
     if (hasForkInstrumentation) {
-      const mainForkModule = forkCoreModule(module, ptrWidth, `pid=${pid}`);
+      const mainForkModule = forkCoreModule(facts.savedFrames, `pid=${pid}`);
       const mainTemplateId = initData.programTemplateId
         ?? await computeForkModuleTemplateId(privateProgramBytes(programBytes));
       let processInstance: WebAssembly.Instance | null = null;
@@ -2815,8 +2759,6 @@ export async function centralizedWorkerMain(
           program: program(),
           memory,
           ptrWidth,
-          completeCapturedFork,
-          fork: () => kernelImports.kernel_fork(Number(forkMode)),
         });
 
       const forkCore = new ForkCore(
@@ -2830,6 +2772,29 @@ export async function centralizedWorkerMain(
       const processContinuation = new ForkProcessContinuationCoordinator(
         forkCore,
         activationRegistry,
+        {
+          hold: () => holdLibraries(),
+          release: () => releaseLibraries(),
+          addRecords: () => moduleImports.save(forkCore),
+          prepare: (frames) => prepareOnDemandModule(onDemandResumeCode, resumePrograms, frames, `pid=${pid}: fork resume`),
+          ask: (mode, scratchBytes) => sendForkSyscall(memory, channelOffset, mode, scratchBytes, grouped?.wait32),
+          resume: (frames, fork) => {
+            const label = `pid=${pid}: fork resume`;
+            // A child whose outermost frame is a sink begins where its stack
+            // was cut: the frames above it were never saved.
+            const [{ activation, ordinal }] = frames as [ForkResumeSavedFrame];
+            const result = resumeOnDemand({
+              label, code: onDemandResumeCode!, memory, ptrWidth, frames: resumePrograms.frames(frames, label), leaf: fork,
+            });
+            if (activation === 0 && facts.boundaries.includes(ordinal)) {
+              // A trap in the child's own code propagates as an exception and
+              // ends the process by its signal like any other trap.
+              throw new Error(`pid=${pid}: fork child returned through its sink frame (function ordinal ${ordinal}); `
+                + "the frames above it were never captured");
+            }
+            return result;
+          },
+        },
         `pid=${pid}: process continuation`,
       );
       let processDlopenSupport: DlopenSupport | null = null;
@@ -2867,25 +2832,15 @@ export async function centralizedWorkerMain(
       );
       let mainExceptionProvider: ForkActivationExceptionProvider | null = null;
       /** Where a child finds its parent's records. */
-      let childRecords = 0;
-      if (initData.isForkChild) {
-        if (forkBufAddr <= 0) throw new Error(`pid=${pid}: fork child has no saved stack`);
-        // The caller may have been another thread, or a vfork child, whose
-        // stack its own channel page names. In a copied memory the child's
-        // main channel page names it from now on.
-        if (!borrowedForkChild) {
-          writeForkContinuationAnchor(memory, dlopenArchiveControlAddr, ptrWidth, forkBufAddr);
-        }
-        childRecords = readForkModuleStateRoot(memory, forkBufAddr, ptrWidth);
-      }
+      const childRecords = initData.isForkChild ? forkCore.recordsOf(forkBufAddr) : 0;
       processContinuation.prepareActivation(0);
 
-      const releaseProcessForkArchiveReader = (): void => {
+      const releaseLibraries = (): void => {
         if (!processForkArchiveReaderHeld) return;
         processForkArchiveReaderHeld = false;
         processDlopenSupport?.releaseArchiveReader();
       };
-      const acquireCurrentProcessForkArchiveReader = (): void => {
+      const holdLibraries = (): void => {
         if (!processDlopenSupport || !processTableReplication) {
           throw new Error(`pid=${pid}: fork archive owner is not initialized`);
         }
@@ -2900,110 +2855,12 @@ export async function centralizedWorkerMain(
           processDlopenSupport.acquireArchiveReader();
           processForkArchiveReaderHeld = true;
           if (processTableReplication.isCurrentUnderLock()) return;
-          releaseProcessForkArchiveReader();
+          releaseLibraries();
         }
       };
 
-      // Seal the captured continuation, issue SYS_FORK or SYS_VFORK, and begin
-      // to resume the parent, whether the fork failed or not. The `_start` loop calls it when the
-      // private unwind reaches the stack root; the in-place resume calls it
-      // when a fork boundary (sink) stopped the unwind inside the live stack.
-      // The parent is parked inside sendForkSyscall either way.
-      completeCapturedFork = (): void => {
-        processContinuation.sealCapture();
-        prepareOnDemandModule(onDemandResumeCode, resumePrograms, processContinuation, `pid=${pid}: fork resume`);
-        const borrowedScratchBytes = Number(forkMode) === PROCESS_FORK_MODE_VFORK
-          ? processContinuation.borrowedScratchBytes()
-          : 0;
-        const childPid = sendForkSyscall(
-          memory,
-          channelOffset,
-          forkMode,
-          borrowedScratchBytes,
-          grouped?.wait32,
-        );
-        forkResult = childPid;
-        if (childPid < 0) {
-          processContinuation.beginFailedResume(-childPid);
-        } else {
-          processContinuation.beginParentResume();
-        }
-      };
-
-      kernelImports.kernel_fork = (rawMode: number): number => {
-        if (!processInstance) return -38; // ENOSYS
-        const mode = processForkMode(rawMode);
-        if (mode === null) return -STARTUP_EINVAL;
-
-        const phase = processContinuation.phaseName();
-        if (phase === "parent-resume" || phase === "child-resume") {
-          if (mode !== forkMode) {
-            throw new Error(
-              `pid=${pid}: fork resume mode ${mode} does not match captured mode ${forkMode}`,
-            );
-          }
-          try {
-            processContinuation.finishResume();
-          } finally {
-            releaseProcessForkArchiveReader();
-          }
-          if (initData.isForkChild) {
-            const gate = initData.forkReplayGate;
-            if (!gate) {
-              throw new Error(
-                `pid=${pid}: fork child is missing its commit gate`,
-              );
-            }
-            // Every outer activation has already restored its frame before
-            // descending to this import. Reaching here is therefore the exact
-            // point at which the host may commit the fresh child.
-            port.postMessage({
-              type: "fork_replay_ready",
-              pid,
-            } satisfies WorkerToHostMessage);
-            waitForForkReplayCommit(gate, `pid=${pid}`);
-          }
-          return forkResult;
-        }
-        if (phase === "failed-resume") {
-          if (mode !== forkMode) {
-            throw new Error(
-              `pid=${pid}: failed fork mode ${mode} does not match captured mode ${forkMode}`,
-            );
-          }
-          const errno = processContinuation.abortErrno();
-          try {
-            processContinuation.finishResume();
-          } finally {
-            releaseProcessForkArchiveReader();
-          }
-          return -errno;
-        }
-        if (phase !== "idle") {
-          throw new Error(
-            `pid=${pid}: fork import reached while process continuation is ${phase}`,
-          );
-        }
-        // A second borrower of the parked parent's memory is refused; an
-        // ordinary fork copies it (the kernel enforces the same split).
-        if (borrowedForkChild && mode === PROCESS_FORK_MODE_VFORK) {
-          return -STARTUP_EAGAIN;
-        }
-        forkMode = mode;
-
-        // Every record and the first room for frames is there before any user
-        // frame commits. If that fails, fork returns the errno and nothing of
-        // it is left.
-        acquireCurrentProcessForkArchiveReader();
-        try {
-          processContinuation.beginCapture(() => moduleImports.save(forkCore));
-        } catch (error) {
-          releaseProcessForkArchiveReader();
-          if (error instanceof ContinuationAllocationError) return -error.errno;
-          throw error;
-        }
-        return 0; // ignored during unwind
-      };
+      // A library that loads during the start of the program may not fork yet.
+      kernelImports.kernel_fork = (mode) => processInstance ? processContinuation.called(mode) : -38; // ENOSYS
 
       const dylinkForkActivationOwner = libraryRole
         ? createProcessDylinkActivationOwner({
@@ -3247,10 +3104,18 @@ export async function centralizedWorkerMain(
             }`,
           );
         }
-        processContinuation.attachChild({ stack: forkBufAddr, borrowed: borrowedForkChild });
+        processContinuation.attachChild({
+          stack: forkBufAddr,
+          borrowed: borrowedForkChild,
+          mode: forkMode,
+          arrive: () => {
+            // Every frame is restored: the kernel may let the child go on.
+            port.postMessage({ type: "fork_replay_ready", pid } satisfies WorkerToHostMessage);
+            waitForForkReplayCommit(initData.forkReplayGate!, `pid=${pid}`);
+          },
+        });
         restoresImports = false;
         moduleImports.closeSaved();
-        forkResult = 0;
         // The records restored each instance's __tls_base as the forking
         // thread had it; a vfork child borrows the parent's blocks and
         // owns none.
@@ -3262,11 +3127,7 @@ export async function centralizedWorkerMain(
 
       // Run with wpk_fork_* instrumentation
       const start = instance.exports._start as () => void;
-      // The outermost frame of a child's stack. One that is a sink is where the
-      // stack was cut: the frames above it were never saved.
-      const outermost = initData.isForkChild ? processContinuation.savedFrames()[0]! : undefined;
-      const beginsAtSink = outermost?.activation === 0 && facts.boundaries.includes(outermost.ordinal);
-      // The parent resumes here after each of its forks, so the
+      // The parent resumes after each of its forks, so the
       // compiled modules are kept for this program's life in the
       // Worker. It starts with the modules the kernel worker collected
       // for this program, and reports each it compiles so later
@@ -3278,71 +3139,16 @@ export async function centralizedWorkerMain(
         bytes: new Uint8Array(programBytes),
         instance,
       }, `pid=${pid}`);
-      const code = new ForkResumeCode(
+      onDemandResumeCode = new ForkResumeCode(
         forkResumeClient,
         initData.forkResumeModules,
         reportResumeModule(port, pid),
       );
-      onDemandResumeCode = code;
       // A child forked from a pthread resumes like any other: its outermost
       // saved frame is the thread's start function instead of the main entry,
       // and its return ends the process.
-      const resume = (): void => {
-        resumeOnDemandInWorker({
-          label: `pid=${pid}: fork resume`,
-          code,
-          continuation: processContinuation,
-          programs: resumePrograms,
-          memory,
-          ptrWidth,
-          fork: () => kernelImports.kernel_fork(Number(forkMode)),
-        });
-        if (beginsAtSink) {
-          // A trap in the child's own code propagates as an exception and
-          // ends the process by its signal like any other trap.
-          throw new Error(
-            `pid=${pid}: fork child returned through its sink frame ` +
-              `(function ordinal ${outermost!.ordinal}); the frames ` +
-              "above it were never captured",
-          );
-        }
-      };
-
-      for (;;) {
-        let transportedForkUnwind = false;
-        try {
-          // Only a program that is no fork child has nothing to resume, once.
-          if (processContinuation.phaseName() === "idle") start();
-          else resume();
-        } catch (e) {
-          if (isForkUnwindException(e, processForkUnwindTag)) {
-            transportedForkUnwind = true;
-          } else {
-            throw e;
-          }
-        }
-
-        const phase = processContinuation.phaseName();
-        if (transportedForkUnwind && phase !== "capture") {
-          throw new Error(
-            `pid=${pid}: private fork-unwind exception escaped while ` +
-              `process continuation is ${phase}`,
-          );
-        }
-        if (phase === "capture") {
-          completeCapturedFork();
-          continue;
-        }
-        if (phase !== "idle") {
-          throw new Error(
-            `pid=${pid}: process entry returned while continuation is ${phase}`,
-          );
-        }
-
-        // Normal return — program finished
-        if (!exited) kernelImports.kernel_exit(0);
-        break;
-      }
+      processContinuation.runToEnd(start, (error) => isForkUnwindException(error, processForkUnwindTag));
+      if (!exited) kernelImports.kernel_exit(0);
     } else {
       // No fork instrumentation: fork cannot be represented safely because
       // the child cannot resume at the fork call site. Fail loudly if the
@@ -4093,7 +3899,7 @@ export async function centralizedThreadWorkerMain(
     grouped?.validate(module, facts, pid, tid);
     if (grouped && ptrWidth !== 4) throw new Error("Grouped threads require memory32");
     const { canFork: hasForkInstrumentation, libraryRole } = facts;
-    const threadForkModule = hasForkInstrumentation ? forkCoreModule(module, ptrWidth, `pid=${pid} tid=${tid}`) : null;
+    const threadForkModule = hasForkInstrumentation ? forkCoreModule(facts.savedFrames, `pid=${pid} tid=${tid}`) : null;
     const threadTemplateId = hasForkInstrumentation
       ? initData.programTemplateId ?? await computeForkModuleTemplateId(privateProgramBytes(initData.programBytes))
       : null;
@@ -4104,10 +3910,34 @@ export async function centralizedThreadWorkerMain(
       ? new ForkActivationRegistry(`pid=${pid} tid=${tid}: fork activations`, threadForkCore)
       : null;
     const threadModuleImports = new ForkModuleImports(`pid=${pid} tid=${tid}: imports`);
+    const resumeLabel = `pid=${pid} tid=${tid}: fork resume`;
+    let threadResumeCode: ForkResumeCode | undefined;
     threadProcessContinuation = threadActivationRegistry
       ? new ForkProcessContinuationCoordinator(
           threadForkCore,
           threadActivationRegistry,
+          {
+            // Reconciliation may instantiate a missing side module and execute
+            // its start function, so it requires writer ownership. Afterward,
+            // acquire the long-lived fork reader and verify no publication won
+            // the handoff race before saving state.
+            hold: () => {
+              for (;;) {
+                threadTableReplication?.reconcileNow();
+                acquirePthreadForkLock();
+                if (!threadTableReplication || threadTableReplication.isCurrentUnderLock()) return;
+                releasePthreadForkLock();
+              }
+            },
+            release: () => releasePthreadForkLock(),
+            addRecords: () => threadModuleImports.save(threadForkCore),
+            prepare: (frames) => prepareOnDemandModule(threadResumeCode, threadResumePrograms, frames, resumeLabel),
+            ask: (mode, scratchBytes) => sendForkSyscall(memory, channelOffset, mode, scratchBytes, grouped?.wait32),
+            resume: (frames, fork) => resumeOnDemand({
+              label: resumeLabel, code: threadResumeCode!, memory, ptrWidth,
+              frames: threadResumePrograms.frames(frames, resumeLabel), leaf: fork,
+            }),
+          },
           `pid=${pid} tid=${tid}: process continuation`,
         )
       : null;
@@ -4161,39 +3991,6 @@ export async function centralizedThreadWorkerMain(
         threadTableReplication?.abort();
       },
     };
-    let forkResult = 0;
-    let forkMode: ProcessForkMode = PROCESS_FORK_MODE_FORK;
-    // See the process worker's completeCapturedFork: the pthread entry loop
-    // and the in-place resume share it.
-    const completeThreadCapturedFork = (): void => {
-      if (!threadProcessContinuation) {
-        throw new Error(`pid=${pid} tid=${tid}: fork capture without a continuation`);
-      }
-      threadProcessContinuation.sealCapture();
-      prepareOnDemandModule(
-        threadResumeCode,
-        threadResumePrograms,
-        threadProcessContinuation,
-        `pid=${pid} tid=${tid}: fork resume`,
-      );
-      const borrowedScratchBytes = Number(forkMode) === PROCESS_FORK_MODE_VFORK
-        ? threadProcessContinuation.borrowedScratchBytes()
-        : 0;
-      const childPid = sendForkSyscall(
-        memory,
-        channelOffset,
-        forkMode,
-        borrowedScratchBytes,
-        grouped?.wait32,
-      );
-      forkResult = childPid;
-      if (childPid < 0) {
-        threadProcessContinuation.beginFailedResume(-childPid);
-      } else {
-        threadProcessContinuation.beginParentResume();
-      }
-    };
-
     const kernelImports = buildKernelImports(
       memory,
       channelOffset,
@@ -4226,79 +4023,7 @@ export async function centralizedThreadWorkerMain(
       return threadKernelExit(status);
     };
     if (hasForkInstrumentation) {
-      kernelImports.kernel_fork = (rawMode: number): number => {
-        if (!threadInstance || !threadProcessContinuation) return -38; // ENOSYS
-        const mode = processForkMode(rawMode);
-        if (mode === null) return -STARTUP_EINVAL;
-
-        const phase = threadProcessContinuation.phaseName();
-        if (phase === "parent-resume") {
-          if (mode !== forkMode) {
-            throw new Error(
-              `pid=${pid} tid=${tid}: fork resume mode ${mode} does not ` +
-                `match captured mode ${forkMode}`,
-            );
-          }
-          try {
-            threadProcessContinuation.finishResume();
-          } finally {
-            releasePthreadForkLock();
-          }
-          return forkResult;
-        }
-        if (phase === "failed-resume") {
-          if (mode !== forkMode) {
-            throw new Error(
-              `pid=${pid} tid=${tid}: failed fork mode ${mode} does not ` +
-                `match captured mode ${forkMode}`,
-            );
-          }
-          const errno = threadProcessContinuation.abortErrno();
-          try {
-            threadProcessContinuation.finishResume();
-          } finally {
-            releasePthreadForkLock();
-          }
-          return -errno;
-        }
-        if (phase !== "idle") {
-          throw new Error(
-            `pid=${pid} tid=${tid}: fork import reached while process ` +
-              `continuation is ${phase}`,
-          );
-        }
-        forkMode = mode;
-
-        try {
-          // Reconciliation may instantiate a missing side module and execute
-          // its start function, so it requires writer ownership. Afterward,
-          // acquire the long-lived fork reader and verify no publication won
-          // the handoff race before capturing activation state.
-          for (;;) {
-            threadTableReplication?.reconcileNow();
-            acquirePthreadForkLock();
-            if (
-              !threadTableReplication ||
-              threadTableReplication.isCurrentUnderLock()
-            ) {
-              break;
-            }
-            releasePthreadForkLock();
-          }
-        } catch (error) {
-          releasePthreadForkLock();
-          throw error;
-        }
-
-        try {
-          threadProcessContinuation.beginCapture(() => threadModuleImports.save(threadForkCore));
-        } catch (error) {
-          releasePthreadForkLock();
-          if (error instanceof ContinuationAllocationError) return -error.errno;
-          throw error;
-        }
-        return 0;
-      };
+      kernelImports.kernel_fork = (mode) => threadInstance ? threadProcessContinuation!.called(mode) : -38; // ENOSYS
     } else {
       kernelImports.kernel_fork = (_mode: number): number => {
         throw new Error(
@@ -4322,8 +4047,6 @@ export async function centralizedThreadWorkerMain(
         program: program(),
         memory,
         ptrWidth,
-        completeCapturedFork: completeThreadCapturedFork,
-        fork: () => kernelImports.kernel_fork(Number(forkMode)),
       });
     const replicaActivationOwner =
       libraryRole &&
@@ -4625,8 +4348,8 @@ export async function centralizedThreadWorkerMain(
     }
 
     const threadArgs = buildThreadEntryArgs(threadFn, argPtr, ptrWidth);
-    // A forking thread resumes through generated code
-    // rooted at its start function, as the process's main entry does. The
+    // A forking thread resumes through generated code rooted at its start
+    // function, as the process's main entry does. The
     // generator reads the program's original bytes: the thread patch above
     // blanks the constructor body, which moves every code offset after it,
     // while function indices, which the generated code links by, are
@@ -4641,20 +4364,8 @@ export async function centralizedThreadWorkerMain(
         bytes: new Uint8Array(initData.programBytes),
         instance,
       }, `pid=${pid} tid=${tid}`);
+      threadResumeCode = new ForkResumeCode(forkResumeServiceClient(port, pid, initData.forkResumeStatus));
     }
-    const threadResumeCode = hasForkInstrumentation
-      ? new ForkResumeCode(forkResumeServiceClient(port, pid, initData.forkResumeStatus))
-      : undefined;
-    const resumeThread = (code: ForkResumeCode): number | bigint =>
-      resumeOnDemandInWorker({
-        label: `pid=${pid} tid=${tid}: fork resume`,
-        code,
-        continuation: threadProcessContinuation!,
-        programs: threadResumePrograms,
-        memory,
-        ptrWidth,
-        fork: () => kernelImports.kernel_fork(Number(forkMode)),
-      }) as number | bigint;
     if (!beginProcessWorkerExecution(startupPermit)) {
       return;
     }
@@ -4662,47 +4373,10 @@ export async function centralizedThreadWorkerMain(
     // published sibling is still asynchronously initializing its instance.
     // This acknowledges TLS/table/channel setup, not terminal quiescence.
     port.postMessage({ type: "thread_ready", pid, tid } satisfies WorkerToHostMessage);
-    let result = 0;
-    if (hasForkInstrumentation && threadProcessContinuation) {
-      for (;;) {
-        let transportedForkUnwind = false;
-        try {
-          const raw =
-            threadProcessContinuation.phaseName() === "idle"
-              ? threadFn(...threadArgs)
-              : resumeThread(threadResumeCode!);
-          result = Number(raw);
-        } catch (e) {
-          if (isForkUnwindException(e, threadForkUnwindTag)) {
-            transportedForkUnwind = true;
-          } else {
-            throw e;
-          }
-        }
-
-        const phase = threadProcessContinuation.phaseName();
-        if (transportedForkUnwind && phase !== "capture") {
-          throw new Error(
-            `pid=${pid} tid=${tid}: private fork-unwind exception escaped ` +
-              `while process continuation is ${phase}`,
-          );
-        }
-        if (phase === "capture") {
-          completeThreadCapturedFork();
-          continue;
-        }
-        if (phase !== "idle") {
-          throw new Error(
-            `pid=${pid} tid=${tid}: pthread entry returned while process ` +
-              `continuation is ${phase}`,
-          );
-        }
-        break;
-      }
-    } else {
-      const raw = threadFn(...threadArgs);
-      result = Number(raw);
-    }
+    const run = (): unknown => threadFn(...threadArgs);
+    const result = Number(threadProcessContinuation
+      ? threadProcessContinuation.runToEnd(run, (error) => isForkUnwindException(error, threadForkUnwindTag))
+      : run());
 
     // A well-formed resume releases its reader token from the inherited fork
     // import above. Keep normal-return cleanup defensive so an unexpected
@@ -4718,7 +4392,7 @@ export async function centralizedThreadWorkerMain(
     // steal the next pthread's first notify.
     if (!exited) {
       releaseThreadTls();
-      sendThreadExit(memory, channelOffset, result ?? 0, grouped?.wait32);
+      sendThreadExit(memory, channelOffset, result, grouped?.wait32);
     }
   } catch (error) {
     const failure = exited && !importFailures.diagnostic

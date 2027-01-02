@@ -1,4 +1,4 @@
-import type { ForkModuleStateRecord } from "../../src/program/fork-module-state";
+import type { ForkModuleStateRecord } from "../../src/program/fork-core";
 
 /** The records of one fork, for tests of what is in them and not of how a program keeps them. */
 export class ForkRecordList {

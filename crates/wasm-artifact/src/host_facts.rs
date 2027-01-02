@@ -73,7 +73,7 @@ pub fn error(error: &FactsError) -> String {
 
 /// `{"ptrWidth":4,"abi":56,"failures":[…],"abiMarkerMissing":false,
 /// "contractMissing":false,"grouped":false,"canFork":true,
-/// "loadsLibraries":true,"boundaries":[place,…],"libraryRole":0,
+/// "loadsLibraries":true,"savedFrames":[prefix,largest] or null,"boundaries":[place,…],"libraryRole":0,
 /// "refusesLibraries":false,"libraryContract":{"all":text or null,
 /// "names":[name,…],"because":text} or null,
 /// "resumesContinuationsAlone":false,"suspendsContinuations":false,
@@ -102,8 +102,13 @@ fn program(
         report.abi_marker_missing, has_fork_runtime(facts),
     );
     let _ = write!(
-        out, "{},\"boundaries\":", program_extensions::loads_libraries(facts),
+        out, "{},\"savedFrames\":", program_extensions::loads_libraries(facts),
     );
+    let _ = match crate::fork_contract::saved_frames(facts) {
+        Some(frames) => write!(out, "[{},{}]", frames.prefix, frames.largest),
+        None => write!(out, "null"),
+    };
+    out.push_str(",\"boundaries\":");
     // The policy refuses a program whose sections cannot be read.
     list(&mut out, &loading::boundaries(facts).unwrap_or_default(), |out, place| {
         let _ = write!(out, "{place}");

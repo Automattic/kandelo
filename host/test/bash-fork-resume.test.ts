@@ -20,7 +20,7 @@ const partial = existsSync(join(partialDir, "partial.json"))
 const kernelPath = tryResolveBinary("kernel.wasm");
 
 describe.skipIf(!bashBinary)("bash forks", () => {
-  it(`resumes subshells and substitutions`, async () => {
+  it("resumes subshells and substitutions", async () => {
     const result = await runCentralizedProgram({
       programPath: bashBinary!,
       argv: ["bash", "-c", bashForkScript],
@@ -37,7 +37,7 @@ describe.skipIf(!bashBinary)("bash forks", () => {
   }, 180_000);
 
   it.skipIf(partial === null || kernelPath === null)(
-    `resumes them in a memory group`,
+    "resumes them in a memory group",
     async () => {
       let stdout = "";
       let stderr = "";

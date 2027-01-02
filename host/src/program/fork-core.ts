@@ -5,9 +5,7 @@
 // WHY JavaScript: only the host can call the kernel's exports from this Worker
 // and do the steps that need the engine, such as calling the program's exports.
 
-import { ContinuationAllocationError } from "./fork-continuation";
 import type { ForkCoreCall, ThreadKernel } from "../direct/direct-kernel-instance";
-import type { ForkModuleStateRecord, ForkModuleStateRecordKind, ForkModuleStateRecordView } from "./fork-module-state";
 import {
   FORK_CORE_FAULT, ForkCoreMake, ForkCoreOperation, ForkCoreStep,
 } from "../generated/abi";
@@ -17,6 +15,24 @@ import {
 
 /** A pointer or index as a program passes it to its host. */
 type GuestNumber = number | bigint;
+
+/** A fork that failed for want of something, which the program is told. */
+export class ContinuationAllocationError extends Error {
+  constructor(readonly errno: number, message: string) {
+    super(message);
+    this.name = "ContinuationAllocationError";
+  }
+}
+
+/** One record of a fork (`Kind` in crates/process-runtime/src/records.rs). */
+export interface ForkModuleStateRecord {
+  readonly kind: number;
+  readonly activationId: number;
+  readonly ownerId: number;
+  /** One that was read may be a view of the program's memory, valid only while
+   * the program keeps the records mapped. */
+  readonly payload: Uint8Array;
+}
 
 /** `References` in crates/process-runtime/src/sequence.rs, by number. */
 export const ForkCoreReferences = ["begin", "make", "finish", "abort"] as const;
@@ -60,11 +76,8 @@ export interface ForkCoreSteps {
 export interface ForkCoreModule {
   /** Bytes at the start of its saved frames for the module's own globals. */
   readonly prefix: number;
-  /**
-   * The size of its largest frame. Asked for before the first fork only,
-   * since it reads the module and most programs never fork.
-   */
-  readonly largestFrame: () => number;
+  /** The size of its largest frame. */
+  readonly largestFrame: number;
 }
 
 /** A frame of the saved stack. */
@@ -128,7 +141,7 @@ export class ForkCore {
   }
 
   #failure(errno: bigint): Error {
-    return new ContinuationAllocationError(Number(errno), 0, `${this.label}: fork failed errno=${errno}`);
+    return new ContinuationAllocationError(Number(errno), `${this.label}: fork failed errno=${errno}`);
   }
 
   #check(result: bigint): bigint {
@@ -161,7 +174,7 @@ export class ForkCore {
   #tellModules(): void {
     for (const [id, { prefix, largestFrame }] of this.#modules) {
       if (this.#told.has(id)) continue;
-      this.#call("add_module", id, prefix, largestFrame());
+      this.#call("add_module", id, prefix, largestFrame);
       this.#told.add(id);
     }
   }
@@ -235,13 +248,13 @@ export class ForkCore {
   }
 
   /** The records at `root`. A payload may be a view of the program's memory. */
-  records(root: number): ForkModuleStateRecordView[] {
-    const records: ForkModuleStateRecordView[] = [];
+  records(root: number): ForkModuleStateRecord[] {
+    const records: ForkModuleStateRecord[] = [];
     for (let first = BigInt(root); this.#call("next_record", this.ptrWidth, first) !== 0n; first = 0n) {
       const report = this.#view();
       const [at, bytes] = [24, 32].map((offset) => Number(report.getBigUint64(offset, true))) as [number, number];
       records.push({
-        kind: report.getUint32(0, true) as ForkModuleStateRecordKind,
+        kind: report.getUint32(0, true),
         activationId: report.getUint32(4, true),
         ownerId: report.getUint32(8, true),
         payload: borrowOrCopyProcessBytes(this.memory, at, bytes).bytes,
@@ -333,6 +346,11 @@ export class ForkCore {
   /** The scratch memory that a `vfork` child needs of its own. */
   scratchBytes(): number {
     return Number(this.#call("scratch_bytes"));
+  }
+
+  /** Where the records are of the fork whose saved stack is at `stack`. */
+  recordsOf(stack: number): number {
+    return Number(this.#call("records_of", BigInt(stack)));
   }
 
   /**

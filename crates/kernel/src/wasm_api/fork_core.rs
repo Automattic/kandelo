@@ -481,6 +481,12 @@ pub extern "C" fn kernel_fork_core_scratch_bytes() -> i64 {
     with(|forks, _, _, _| forks.scratch_bytes())
 }
 
+/// Where the records are of the fork whose saved stack is at `stack`.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_fork_core_records_of(stack: u64) -> i64 {
+    with(|forks, memory, _, _| forks.records_of(memory, stack))
+}
+
 /// A child reads the references among the records at `records` before its
 /// modules exist. For a `vfork` child `borrowed` is 1, and it has scratch
 /// memory at `own`.
