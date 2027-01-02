@@ -637,23 +637,6 @@ function buildKernelImports(
     // Sticky kernel-owned state captured for this exact process image.
     kernel_get_secure_exec: (): number => secureExec ? 1 : 0,
 
-    // Fork/exec state — not a fork child.
-    kernel_is_fork_child: (): number => 0,
-    kernel_apply_fork_fd_actions: (): number => 0,
-    kernel_get_fork_exec_path: (_buf: number | bigint, _max: number): number =>
-      0,
-    kernel_get_fork_exec_argc: (): number => 0,
-    kernel_get_fork_exec_argv: (
-      _index: number,
-      _buf: number | bigint,
-      _max: number,
-    ): number => 0,
-    kernel_push_argv: (_ptr: number | bigint, _len: number): number => -38,
-    kernel_clear_fork_exec: (): number => 0,
-
-    // Exec dispatches through channel
-    kernel_execve: (_pathPtr: number | bigint): number => -38, // ENOSYS
-
     // Exit dispatches through channel (SYS_EXIT)
     kernel_exit: (status: number): void => {
       const view = processDataView(memory);

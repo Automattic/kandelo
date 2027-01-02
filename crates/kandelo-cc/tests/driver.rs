@@ -108,7 +108,7 @@ fn compile_only_adds_compile_flags_and_no_link_flags() {
     assert!(has(&args, "-c"));
     assert!(has(&args, "foo.c"));
     assert!(!has(&args, "-Wl,--entry=_start"));
-    assert!(!joined_contains(&args, "syscall_glue.c"));
+    assert!(!joined_contains(&args, "channel_syscall.c"));
 }
 
 #[test]
@@ -755,7 +755,7 @@ fn the_minimal_cxx_runtime_is_a_lazy_member_after_the_cxx_library() {
 }
 
 #[test]
-fn orders_explicit_libc_and_user_libraries_after_syscall_glue() {
+fn orders_explicit_libc_and_user_libraries_after_the_glue() {
     let args = build(&[
         "main.o",
         "-L",

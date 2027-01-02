@@ -77,8 +77,6 @@ pub fn start(
 /// Keep what the child's Worker uses of its memory free of anything else.
 pub fn reserve(table: &mut ProcessTable, launch: &ForkLaunch) -> Result<(), Errno> {
     let child = table.get_mut(launch.child).ok_or(Errno::ESRCH)?;
-    // It goes on from its saved stack, not from a flag.
-    child.fork_child = false;
     child.kept_variables = launch.kept;
     if child.memory_pid() != child.pid {
         // Everything is reserved in its parent's memory, which it works in.
@@ -156,7 +154,7 @@ mod tests {
         reserve(&mut table, &launch).unwrap();
         assert_eq!((launch.continuation, launch.kept, launch.slot), (STACK, None, None));
         let child = table.get(launch.child).unwrap();
-        assert_eq!((child.ppid, child.fork_child, child.vfork_child), (pid, false, false));
+        assert_eq!((child.ppid, child.vfork_child), (pid, false));
     }
 
     #[test]

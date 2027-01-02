@@ -593,63 +593,6 @@ impl Drop for DriMappingInheritance {
     }
 }
 
-/// Build the fork-only `fork_pipe_replay` table: a list of (read_fd,
-/// write_fd) pairs so that when the child resumes through fork rewind,
-/// `sys_pipe` returns the same fd numbers the parent saw.
-/// Spawn doesn't replay code, so this stays fork-local.
-fn build_fork_pipe_replay(child: &Process) -> Result<crate::io_buffer::IoBuffer<(i32, i32)>, Errno> {
-    let endpoints = || child.fd_table.iter().filter_map(|(fd, entry)| {
-        let ofd = child.ofd_table.get(entry.ofd_ref.0)?;
-        if ofd.file_type != FileType::Pipe || ofd.host_handle >= 0 { return None; }
-        let pipe_idx = (-(ofd.host_handle + 1)) as usize;
-        if unsafe { crate::pipe::global_pipe_table().get(pipe_idx) }
-            .is_some_and(crate::pipe::PipeBuffer::is_fifo) { return None; }
-        Some((pipe_idx, fd, ofd.status_flags() & O_ACCMODE == wasm_posix_shared::flags::O_RDONLY))
-    });
-    let count = endpoints().count();
-    let mut plan = crate::io_buffer::IoBuffer::allocate(count, false, |entries| {
-        #[cfg(test)]
-        test_fork_replay_allocation()?;
-        entries.try_reserve_exact(count).map_err(|_| Errno::ENOMEM)
-    })?;
-    for endpoint in endpoints() { plan.push(endpoint); }
-    plan.sort_unstable_by_key(|(pipe_idx, fd, _)| (*pipe_idx, *fd));
-    let unique = plan.iter().enumerate().filter(|(index, endpoint)| {
-        *index == 0 || plan[*index - 1].0 != endpoint.0
-    }).count();
-    let mut replay = crate::io_buffer::IoBuffer::allocate(unique, false, |pairs| {
-        #[cfg(test)]
-        test_fork_replay_allocation()?;
-        pairs.try_reserve_exact(unique).map_err(|_| Errno::ENOMEM)
-    })?;
-    let mut previous = None;
-    for &(pipe_idx, fd, read_end) in plan.iter() {
-        if previous != Some(pipe_idx) {
-            replay.push((-1, -1));
-            previous = Some(pipe_idx);
-        }
-        let pair = replay.last_mut().unwrap();
-        if read_end { pair.0 = fd; } else { pair.1 = fd; }
-    }
-    Ok(replay)
-}
-
-#[cfg(test)]
-std::thread_local! {
-    static FAIL_FORK_REPLAY_ALLOCATION: core::cell::Cell<Option<usize>> = const { core::cell::Cell::new(None) };
-}
-
-#[cfg(test)]
-fn test_fork_replay_allocation() -> Result<(), Errno> {
-    FAIL_FORK_REPLAY_ALLOCATION.with(|remaining| {
-        if let Some(count) = remaining.get() {
-            remaining.set(Some(count.saturating_sub(1)));
-            if count == 1 { return Err(Errno::ENOMEM); }
-        }
-        Ok(())
-    })
-}
-
 fn serialize_fork_state_with_growing_buffer(parent: &Process) -> Result<crate::io_buffer::IoBuffer<u8>, Errno> {
     serialize_fork_state_with_allocator(parent, |length| {
         crate::io_buffer::IoBuffer::allocate(length, false, |bytes| {
@@ -1955,7 +1898,6 @@ impl ProcessTable {
         // guards armed until the admitted process entry owns every reference.
         let owned = crate::owned_resource::prepare_fork(
             self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?, &mut child)?;
-        child.fork_pipe_replay = build_fork_pipe_replay(&child)?;
         let mut entry = slot.finish(child_pid, child)?;
         let generation = entry.value().exec_generation;
         if let Some(group) = memory_group {
@@ -3589,14 +3531,19 @@ mod wait_tests {
 
         let mut table = ProcessTable::new();
         let pid = table.create_process().unwrap();
-        for allocation in [1, 2] {
-            FAIL_FORK_REPLAY_ALLOCATION.with(|remaining| remaining.set(Some(allocation)));
-            let failed = table.fork_process_for_caller_with_mode(pid, pid, Mode::Vfork);
-            FAIL_FORK_REPLAY_ALLOCATION.with(|remaining| remaining.set(None));
-            assert_eq!(failed, Err(Errno::ENOMEM));
+        // With a little more memory each time, it fails a little later.
+        let mut failures = 0;
+        let child = loop {
+            let held = crate::io_buffer::IO_MEMORY.usage().0;
+            let _limit = crate::io_buffer::test_budget(held + 64 * failures);
+            match table.fork_process_for_caller_with_mode(pid, pid, Mode::Vfork) {
+                Ok(child) => break child,
+                Err(error) => assert_eq!(error, Errno::ENOMEM),
+            }
             assert_eq!(table.get(pid).unwrap().memory.borrower(), None);
-        }
-        let child = table.fork_process_for_caller_with_mode(pid, pid, Mode::Vfork).unwrap();
+            failures += 1;
+        };
+        assert!(failures > 10);
         assert_eq!(table.get(pid).unwrap().memory.borrower(), Some(child));
     }
 
@@ -4890,82 +4837,7 @@ mod tests {
     }
 
     #[test]
-    fn fork_pipe_replay_includes_fds_above_default_nofile_limit() {
-        use crate::fd::OpenFileDescRef;
-        use wasm_posix_shared::flags::{O_RDONLY, O_WRONLY};
-
-        let mut child = Process::new(100);
-        child.fd_table.set_max_fds(4096);
-        let read_ofd = child
-            .ofd_table
-            .create(FileType::Pipe, O_RDONLY, -1, b"pipe-read".to_vec());
-        let write_ofd =
-            child
-                .ofd_table
-                .create(FileType::Pipe, O_WRONLY, -1, b"pipe-write".to_vec());
-        let read_fd = child
-            .fd_table
-            .alloc_at_min(OpenFileDescRef(read_ofd), 0, 2048)
-            .unwrap();
-        let write_fd = child
-            .fd_table
-            .alloc_at_min(OpenFileDescRef(write_ofd), 0, 2049)
-            .unwrap();
-
-        assert_eq!(build_fork_pipe_replay(&child).unwrap().as_slice(), &[(read_fd, write_fd)]);
-    }
-
-    #[test]
-    fn fork_pipe_replay_refusal_releases_scratch_and_last_consumption_reclaims_credit() {
-        use crate::process::test_host::NoopHost;
-        let mut child = Process::new(108);
-        let mut host = NoopHost;
-        let (read_fd, write_fd) = crate::syscalls::sys_pipe(&mut child).unwrap();
-        let baseline = crate::io_buffer::IO_MEMORY.usage().0;
-        {
-            let _limit = crate::io_buffer::test_budget(baseline);
-            assert!(matches!(build_fork_pipe_replay(&child), Err(Errno::ENOMEM)));
-        }
-        {
-            let scratch = 4 * core::mem::size_of::<(usize, i32, bool)>();
-            let _limit = crate::io_buffer::test_budget(baseline + scratch);
-            assert!(matches!(build_fork_pipe_replay(&child), Err(Errno::ENOMEM)));
-            assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
-        }
-        child.fork_pipe_replay = build_fork_pipe_replay(&child).unwrap();
-        assert_eq!(child.fork_pipe_replay.as_slice(), &[(read_fd, write_fd)]);
-        assert!(crate::io_buffer::IO_MEMORY.usage().0 > baseline);
-        child.fork_child = true;
-        assert_eq!(crate::syscalls::sys_pipe(&mut child), Ok((read_fd, write_fd)));
-        assert_eq!(child.fork_pipe_replay.capacity(), 0);
-        assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
-        for fd in [read_fd, write_fd] { crate::syscalls::sys_close(&mut child, &mut host, fd).unwrap(); }
-    }
-
-    #[test]
-    fn fork_pipe_replay_preserves_pipe_order_and_highest_alias_for_each_endpoint() {
-        use crate::process::test_host::NoopHost;
-        let mut child = Process::new(109);
-        let mut host = NoopHost;
-        let mut expected = Vec::new();
-        let mut descriptors = Vec::new();
-        for _ in 0..2 {
-            let (read_fd, write_fd) = crate::syscalls::sys_pipe(&mut child).unwrap();
-            let alias_read = crate::syscalls::sys_dup(&mut child, read_fd).unwrap();
-            let alias_write = crate::syscalls::sys_dup(&mut child, write_fd).unwrap();
-            let ofd = child.ofd_table.get(child.fd_table.get(read_fd).unwrap().ofd_ref.0).unwrap();
-            expected.push((-(ofd.host_handle + 1), (alias_read, alias_write)));
-            descriptors.extend([read_fd, write_fd, alias_read, alias_write]);
-        }
-        expected.sort_unstable_by_key(|(index, _)| *index);
-        let expected: Vec<_> = expected.into_iter().map(|(_, pair)| pair).collect();
-        let replay = build_fork_pipe_replay(&child).unwrap();
-        assert_eq!(replay.as_slice(), expected.as_slice());
-        for fd in descriptors { crate::syscalls::sys_close(&mut child, &mut host, fd).unwrap(); }
-    }
-
-    #[test]
-    fn failed_fork_replay_preparation_never_acquires_graphics_buffer_references() {
+    fn a_fork_holds_graphics_buffers_as_its_descriptors_do() {
         use crate::ofd::{DriFdState, DriOfdState, KmsFb, KmsFdState, PrimeBoState};
         use crate::fd::OpenFileDescRef;
         let _registry = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -4994,18 +4866,6 @@ mod tests {
             parent.ofd_table.get_mut(index).unwrap().dri_state = Some(crate::IoBox::new(state));
             parent.fd_table.alloc(OpenFileDescRef(index), 0).unwrap();
             graphics_indices.push(index);
-        }
-        let baseline = crate::io_buffer::IO_MEMORY.usage().0;
-        let process_count = table.processes.len();
-        for allocation in [1, 2] {
-            FAIL_FORK_REPLAY_ALLOCATION.with(|remaining| remaining.set(Some(allocation)));
-            let result = table.fork_process_for_caller(parent_pid, parent_pid);
-            assert_eq!(FAIL_FORK_REPLAY_ALLOCATION.with(|remaining| remaining.replace(None)), Some(0));
-            assert_eq!(result, Err(Errno::ENOMEM));
-            assert_eq!(table.processes.len(), process_count);
-            assert_eq!(table.get(parent_pid).unwrap().fork_count(), 0);
-            assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
-            for bo in bos { assert_eq!(crate::dri::with_registry(|registry| registry.get(bo).map(|buffer| buffer.refcount)), Some(1)); }
         }
         let child_pid = table.fork_process_for_caller(parent_pid, parent_pid).unwrap();
         assert_eq!(table.get(parent_pid).unwrap().fork_count(), 1);

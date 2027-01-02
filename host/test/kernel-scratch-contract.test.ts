@@ -109,14 +109,6 @@ const kernelSpawnSource = readFileSync(
 );
 const kernelWasmApiSource = ["wasm_api.rs", "wasm_api/channel_request.rs", "wasm_api/group_place.rs", "wasm_api/guest_call.rs", "wasm_api/computer_request.rs", "wasm_api/program_launch.rs", "wasm_api/run_program.rs"].map((path) =>
   readFileSync(new URL(`../../crates/kernel/src/${path}`, import.meta.url), "utf8")).join("\n");
-const legacySyscallImportsSource = readFileSync(
-  new URL("../../libc/glue/syscall_imports.h", import.meta.url),
-  "utf8",
-);
-const legacySyscallGlueSource = readFileSync(
-  new URL("../../libc/glue/syscall_glue.c", import.meta.url),
-  "utf8",
-);
 const abiSnapshotSource = readFileSync(
   new URL("../../abi/snapshot.json", import.meta.url),
   "utf8",
@@ -168,47 +160,6 @@ function kernelExportSignatureFromSnapshot(
   return matches[0].signature;
 }
 
-function cFunctionArgumentCount(source: string, functionName: string): number {
-  const marker = `${functionName}(`;
-  const offsets: number[] = [];
-  let searchOffset = 0;
-  while (searchOffset < source.length) {
-    const candidateOffset = source.indexOf(marker, searchOffset);
-    if (candidateOffset < 0) break;
-    offsets.push(candidateOffset + functionName.length);
-    searchOffset = candidateOffset + marker.length;
-  }
-  if (offsets.length !== 1) {
-    throw new Error(
-      `${functionName} must have one exact C declaration or call, found ${offsets.length}`,
-    );
-  }
-
-  const open = offsets[0];
-  let depth = 0;
-  let argumentCount = 0;
-  let sawArgumentToken = false;
-  for (let offset = open; offset < source.length; offset++) {
-    const char = source[offset];
-    if (char === "(") {
-      depth++;
-      if (depth > 1) sawArgumentToken = true;
-      continue;
-    }
-    if (char === ")") {
-      depth--;
-      if (depth === 0) return sawArgumentToken ? argumentCount + 1 : 0;
-      sawArgumentToken = true;
-      continue;
-    }
-    if (depth === 1 && char === ",") {
-      argumentCount++;
-      continue;
-    }
-    if (depth === 1 && !/\s/.test(char)) sawArgumentToken = true;
-  }
-  throw new Error(`unterminated C argument list for ${functionName}`);
-}
 const abiKernelExportNames = kernelExportNamesFromSnapshot(abiSnapshotSource);
 const hostKernelWorkerSource = readFileSync(
   new URL("../src/kernel/driver.ts", import.meta.url),
@@ -2364,20 +2315,12 @@ const auditAllowances: AuditAllowance[] = [
 ];
 
 describe("kernel scratch static contract", () => {
-  it("keeps retained getgroups C sources on the exact ABI signature", () => {
+  it("keeps getgroups on the exact ABI signature", () => {
     expect(
       kernelExportSignatureFromSnapshot(abiSnapshotSource, "kernel_getgroups"),
     ).toBe("(i32,i32) -> (i32)");
     expect(rustKernelExportParameters(kernelWasmApiSource, "kernel_getgroups"))
       .toHaveLength(2);
-    expect(cFunctionArgumentCount(
-      legacySyscallImportsSource,
-      "kernel_getgroups",
-    )).toBe(2);
-    expect(cFunctionArgumentCount(
-      legacySyscallGlueSource,
-      "kernel_getgroups",
-    )).toBe(2);
   });
 
   it("keeps host pointer roles aligned with Rust export parameters", () => {
@@ -2562,8 +2505,8 @@ describe("kernel scratch static contract", () => {
       // kernel, not the TypeScript host, not crates/host-native, not any
       // test, script or .mjs harness, and no dynamic export lookup. Listing
       // them here keeps the deletion permanent: a reintroduced name would
-      // have to come back in wasm_api.rs, one of the two legacy glue files,
-      // or the ABI snapshot, and all four are asserted below.
+      // have to come back in wasm_api.rs and in the ABI snapshot, and both
+      // are asserted below.
       //
       // kernel_ipc_shmdt has a live prefix relative
       // (kernel_ipc_shmdt_addr). The \b
@@ -2593,18 +2536,21 @@ describe("kernel scratch static contract", () => {
       "kernel_set_fork_fd_action",
       "kernel_telldir",
       "kernel_tgkill",
+      // ABI 57: a forked child goes on from its saved stack. No child was
+      // told to exec at its start any more.
+      "kernel_apply_fork_fd_actions",
+      "kernel_clear_fork_exec",
+      "kernel_get_fork_exec_argc",
+      "kernel_get_fork_exec_argv",
+      "kernel_get_fork_exec_path",
+      "kernel_is_fork_child",
+      "kernel_push_argv",
     ]) {
       expect(kernelWasmApiSource).not.toMatch(
         new RegExp(
           `#\\[unsafe\\(no_mangle\\)\\]\\s*` +
             `pub\\s+extern\\s+\"C\"\\s+fn\\s+${obsoleteRawExport}\\b`,
         ),
-      );
-      expect(legacySyscallImportsSource).not.toMatch(
-        new RegExp(`\\b${obsoleteRawExport}\\b`),
-      );
-      expect(legacySyscallGlueSource).not.toMatch(
-        new RegExp(`\\b${obsoleteRawExport}\\b`),
       );
       // Parse the authoritative export list and compare the complete property
       // value. Prefix-related live exports such as kernel_pty_master_read must

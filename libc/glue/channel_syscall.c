@@ -12,8 +12,7 @@
  * WebAssembly.Memory. The base address is stored in __channel_base,
  * an imported WebAssembly global set by the host at instantiation time.
  *
- * This file replaces syscall_glue.c — no kernel.* Wasm imports are used.
- * User programs compiled with this glue have zero kernel imports.
+ * No system call is a Wasm import of its own.
  */
 
 /*

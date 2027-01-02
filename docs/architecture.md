@@ -4069,12 +4069,7 @@ IDs inline, preserving order and duplicates without heap allocation during
 credential transitions or fork decode. Procfs self readlink output uses
 admitted copied/formatted bytes.
 
-The ABI 55 candidate makes `kernel_push_argv` result-bearing: zero on success,
-negative errno on refusal. The libc import and saved-fork startup check match;
-startup exits rather than proceeding with an incomplete vector. Channel-worker
-CRT imports do not support that legacy mutation path and return `ENOSYS`
-instead of silently ignoring it. Current startup still uses the atomic kernel
-metadata-replacement path. Reserved init creation now propagates metadata
+Reserved init creation now propagates metadata
 admission refusal before publishing PID 1 or consuming a user task ID. These
 source/ABI changes require rebuilt SDK/program/image acceptance; a regenerated
 snapshot alone does not validate the previously frozen browser checkpoint.

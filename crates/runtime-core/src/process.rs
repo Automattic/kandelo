@@ -954,25 +954,6 @@ pub struct SignalFdState {
     pub mask: u64,
 }
 
-/// File descriptor action to apply in a fork child before exec.
-#[derive(Debug)]
-#[cfg_attr(test, derive(Clone))]
-pub enum FdAction {
-    Dup2 {
-        old_fd: i32,
-        new_fd: i32,
-    },
-    Close {
-        fd: i32,
-    },
-    Open {
-        fd: i32,
-        path: crate::IoBuffer<u8>,
-        flags: i32,
-        mode: i32,
-    },
-}
-
 /// Read-only identity and task-membership view of a [`Process`].
 ///
 /// `Process` dereferences to this type so callers can inspect `process.pid` and
@@ -1142,8 +1123,6 @@ pub struct Process {
     /// the exec'd file's basename. Every other thread's name is its own
     /// ([`ThreadState::name`]); see [`Process::task_name`].
     pub thread_name: [u8; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize],
-    /// True if this process is a fork child that should exec on startup.
-    pub fork_child: bool,
     /// True while this process borrows its vfork parent's address space.
     ///
     /// This is kernel-internal lifecycle state, not guest-visible fork replay
@@ -1155,19 +1134,8 @@ pub struct Process {
     /// Caught-handler bookkeeping for the process leader. Pthreads keep the
     /// same fields in their PerThreadSignalState.
     pub caught_handler_depth: u32,
-    /// Path to exec after fork (set by posix_spawn before forking).
-    pub fork_exec_path: Option<crate::IoBuffer<u8>>,
-    /// Argv for exec after fork.
-    pub fork_exec_argv: Option<ProcessStrings>,
-    /// FD actions to apply before exec in fork child.
-    pub fork_fd_actions: crate::IoBuffer<FdAction>,
     /// POSIX timers (timer_create / timer_settime).
     pub posix_timers: crate::IoBuffer<Option<PosixTimerState>>,
-    /// Pipe FD pairs inherited from parent, for replay during fork child
-    /// re-execution. Each entry is (read_fd, write_fd). sys_pipe pops
-    /// from this list to return the correct FDs when the child re-runs
-    /// code before fork(). Empty in non-fork-child processes.
-    pub(crate) fork_pipe_replay: crate::io_buffer::IoBuffer<(i32, i32)>,
     /// True if this process has called exec (for POSIX setpgid EACCES check).
     pub has_exec: bool,
     /// Live mmap of `/dev/fb0`, if any. `Some` between successful
@@ -1497,15 +1465,10 @@ impl Process {
             real_timer: Default::default(),
             interrupt: Default::default(),
             thread_name: [0u8; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize],
-            fork_child: false,
             vfork_child: false,
             mask_waits: Vec::new(),
             caught_handler_depth: 0,
-            fork_exec_path: None,
-            fork_exec_argv: None,
-            fork_fd_actions: crate::IoBuffer::new(),
             posix_timers: crate::IoBuffer::new(),
-            fork_pipe_replay: crate::io_buffer::IoBuffer::new(),
             has_exec: false,
             fb_binding: None,
             owned_resources: crate::owned_resource::State::default(),

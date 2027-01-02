@@ -4170,7 +4170,7 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
         }};
     }
 
-    // Syscall number constants (must match libc/glue/syscall_glue.c)
+    // Syscall number constants
     match nr {
         // Process info (0-arg)
         28 => kernel_getpid(),         // SYS_GETPID
@@ -9318,19 +9318,8 @@ pub extern "C" fn kernel_environ_get(index: u32, buf_ptr: *mut u8, buf_len: u32)
 }
 
 // ---------------------------------------------------------------------------
-// Argv support — host pushes args, program reads them at startup
+// Argv support — the program reads its arguments at startup
 // ---------------------------------------------------------------------------
-
-/// Push an argument string. Called by host before _start.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_push_argv(ptr: *const u8, len: u32) -> i32 {
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    let data = unsafe { slice::from_raw_parts(ptr, len as usize) };
-    match proc.argv.try_push(data) {
-        Ok(()) => 0,
-        Err(error) => -(error as i32),
-    }
-}
 
 /// Return the number of arguments.
 #[unsafe(no_mangle)]
@@ -11272,132 +11261,6 @@ pub fn kernel_realpath(
     };
     deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
     result
-}
-
-/// Returns 1 if this process is a fork child (should exec on startup), 0 otherwise.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_is_fork_child() -> i32 {
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    if proc.fork_child {
-        1
-    } else {
-        0
-    }
-}
-
-/// Read the saved fork exec path into buf. Returns bytes written, or negative errno.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_get_fork_exec_path(buf_ptr: *mut u8, buf_len: u32) -> i32 {
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    match &proc.fork_exec_path {
-        Some(path) => {
-            let len = path.len().min(buf_len as usize);
-            let buf = unsafe { core::slice::from_raw_parts_mut(buf_ptr, len) };
-            buf.copy_from_slice(&path[..len]);
-            len as i32
-        }
-        None => 0,
-    }
-}
-
-/// Read fork exec argv[idx] into buf. Returns bytes written, 0 if index out of range.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_get_fork_exec_argv(idx: u32, buf_ptr: *mut u8, buf_len: u32) -> i32 {
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    match &proc.fork_exec_argv {
-        Some(argv) => {
-            if (idx as usize) < argv.len() {
-                let arg = &argv[idx as usize];
-                let len = arg.len().min(buf_len as usize);
-                let buf = unsafe { core::slice::from_raw_parts_mut(buf_ptr, len) };
-                buf.copy_from_slice(&arg[..len]);
-                len as i32
-            } else {
-                0
-            }
-        }
-        None => 0,
-    }
-}
-
-/// Return the number of fork exec argv entries, or 0 if none.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_get_fork_exec_argc() -> i32 {
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    match &proc.fork_exec_argv {
-        Some(argv) => argv.len() as i32,
-        None => 0,
-    }
-}
-
-/// Apply saved fork fd actions (dup2, close). Returns 0 on success, negative errno on error.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_apply_fork_fd_actions() -> i32 {
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    let mut host = WasmHostIO;
-    let actions = core::mem::take(&mut proc.fork_fd_actions);
-    for action in actions {
-        match action {
-            crate::process::FdAction::Dup2 { old_fd, new_fd } => {
-                if let Err(e) =
-                    syscalls::sys_dup2_with_locks(proc, advisory_locks, &mut host, old_fd, new_fd)
-                {
-                    return -(e as i32);
-                }
-            }
-            crate::process::FdAction::Close { fd } => {
-                if let Err(e) = syscalls::sys_close_implicit_with_locks(
-                    proc,
-                    advisory_locks,
-                    &mut host,
-                    fd,
-                ) {
-                    return -(e as i32);
-                }
-            }
-            crate::process::FdAction::Open {
-                fd,
-                ref path,
-                flags,
-                mode,
-            } => match syscalls::sys_open(proc, &mut host, &path, flags as u32, mode as u32) {
-                Ok(opened_fd) => {
-                    if opened_fd != fd {
-                        if let Err(e) = syscalls::sys_dup2_with_locks(
-                            proc,
-                            advisory_locks,
-                            &mut host,
-                            opened_fd,
-                            fd,
-                        ) {
-                            return -(e as i32);
-                        }
-                        let _ = syscalls::sys_close_implicit_with_locks(
-                            proc,
-                            advisory_locks,
-                            &mut host,
-                            opened_fd,
-                        );
-                    }
-                }
-                Err(e) => return -(e as i32),
-            },
-        }
-    }
-    // Clear fork_child flag after applying actions
-    proc.fork_child = false;
-    0
-}
-
-/// Clear saved fork exec state (path, argv, fd_actions).
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_clear_fork_exec() -> i32 {
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    proc.fork_exec_path = None;
-    proc.fork_exec_argv = None;
-    proc.fork_fd_actions.truncate(0);
-    proc.fork_child = false;
-    0
 }
 
 // ---------------------------------------------------------------------------

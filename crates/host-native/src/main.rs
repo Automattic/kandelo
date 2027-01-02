@@ -804,9 +804,7 @@ fn run_guest(guest: &Guest, channel: u64, start: Start) -> Result<()> {
             },
         )?;
     }
-    for name in ["kernel_get_secure_exec", "kernel_is_fork_child"] {
-        linker.func_wrap("kernel", name, || -> i32 { 0 })?;
-    }
+    linker.func_wrap("kernel", "kernel_get_secure_exec", || -> i32 { 0 })?;
     use wasm_posix_shared::program_extensions::{
         clock_v1, stat_cache_v1, syscall_submit_v2,
     };

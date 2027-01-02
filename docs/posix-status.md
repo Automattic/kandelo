@@ -1057,7 +1057,6 @@ These features require SharedArrayBuffer (and cross-origin isolation headers in 
 - **Extended attributes:** 12 xattr syscalls; `user.` attributes on the exchange filesystem only (ENOTSUP for get/set/remove and an empty list elsewhere)
 - **Remaining:** memfd_create, getcpu, splice/tee, POSIX timers, capget/capset, and more
 - **No longer stubs:** `sync_file_range` (whole-file `fsync`), `personality` (ENOSYS, logged) and `membarrier` (empty QUERY mask, EINVAL for barrier commands) were listed above as batch-5 stubs; see their rows in the tables for current behaviour.
-- **Not the live path:** `libc/glue/syscall_glue.c` still answers `return 0` for `SYS_SYNC_FILE_RANGE`, `SYS_PERSONALITY` and `SYS_MEMBARRIER` (the last with a "no-op, single-threaded" comment that is false). No build links that file: the SDK driver (`crates/kandelo-cc/src/driver.rs`, `glue_sources`) links only `channel_syscall.c`, `compiler_rt.c`, `cxxrt.c` and optionally `dlopen.c` and `cxxrt_entry.cpp`, and the channel path reaches the kernel dispatcher, which is what this document describes. Do not read `syscall_glue.c` as authoritative.
 
 ---
 

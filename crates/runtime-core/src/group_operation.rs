@@ -218,7 +218,6 @@ impl ProcessTable {
                 let extent = u32::try_from(extent).map_err(|_| Errno::EIO)?;
                 let made = self.fork_group_memory_process(receipt, extent).map(|pid| {
                     let process = self.get_mut(pid).expect("new fork child vanished");
-                    process.fork_child = false;
                     let exec_generation = process.exec_generation;
                     self.memory_group_prepared_admission(GroupExecution { pid, tid: pid, exec_generation })
                         .expect("new fork child has no admission")
