@@ -334,6 +334,10 @@ mkdir -p "$INSTALL_DIR" "$ARTIFACT_DIR"
 
 # The key: OTP's cross-compilation needs --host to be a recognized config.sub triplet.
 # wasm32-unknown-wasi is recognized and closest to our platform.
+#
+# Only a debug build of the emulator calls mprotect(), but every build links
+# the function around that call. libkandelo-mprotect says truthfully what
+# WebAssembly cannot do.
 CONFIG_SITE="$CONFIG_SITE" \
 CC="wasm32posix-cc" \
 CXX="wasm32posix-c++" \
@@ -345,7 +349,7 @@ CFLAGS="-O2 -DNO_JUMP_TABLE -fno-stack-protector -D__linux__ -D_GNU_SOURCE \
     -ffile-prefix-map=$SRC_DIR=/usr/src/erlang-otp-$OTP_VERSION \
     -fdebug-prefix-map=$SRC_DIR=/usr/src/erlang-otp-$OTP_VERSION \
     -fmacro-prefix-map=$SRC_DIR=/usr/src/erlang-otp-$OTP_VERSION" \
-LIBS="" \
+LIBS="-lkandelo-mprotect" \
 ./configure \
     --build="$BUILD_TRIPLE" \
     --host=wasm32-unknown-wasi \
@@ -656,13 +660,19 @@ echo "==> Build complete. Creating release..."
 make release RELEASE_ROOT="$INSTALL_DIR" BOOTSTRAP_ROOT="$HOST_BOOTSTRAP_ROOT" \
     2>&1 | tail -20
 
+# Not wasm-strip: it also removes Kandelo's own sections, such as the ABI
+# stamp, without which a program may not start.
+strip_names() {
+    llvm-strip --strip-debug --remove-section=name --remove-section=producers "$1"
+}
+
 # Find the BEAM emulator
 BEAM_BIN=$(find "$INSTALL_DIR" -type f \( -name "beam.smp" -o -name "beam" \) -print -quit 2>/dev/null)
 if [ -n "$BEAM_BIN" ]; then
     echo "==> Erlang/OTP built successfully!"
     ls -lh "$BEAM_BIN"
     cp "$BEAM_BIN" "$ARTIFACT_DIR/erlang.wasm"
-    wasm-strip "$ARTIFACT_DIR/erlang.wasm"
+    strip_names "$ARTIFACT_DIR/erlang.wasm"
     echo "==> BEAM emulator: $ARTIFACT_DIR/erlang.wasm"
 else
     echo "==> Looking for BEAM in build tree..."
@@ -690,9 +700,7 @@ prepare_runtime_wasm() {
     local instrumented
     local artifact_abi
 
-    # WHY the section stays: the kernel refuses a program without it, and the
-    # installer, which adds it to the main program, does not see these helpers.
-    wasm-strip --keep-section=kandelo.abi.contract "$artifact"
+    strip_names "$artifact"
     if wasm_imports_kernel_fork "$artifact" && ! wasm_has_complete_fork_instrumentation "$artifact"; then
         if wasm_has_any_fork_instrumentation "$artifact"; then
             wasm_require_fork_instrumentation_if_needed "$artifact"
