@@ -26,9 +26,10 @@ test("internet streams leave from the guest's own NAT address", async ({ page, b
 });
 
 test("a UDP datagram for beyond the computer fails with EHOSTUNREACH", async ({ page }) => {
-  // fbdoom's LAN search broadcasts; outside a session only the gateway is on
-  // the link, and it cannot carry UDP. fbdoom waits after a fatal error
-  // so the timeout also sends SIGKILL if the program stays in its error loop.
-  const search = await runTerminalCommand(page, "timeout --kill-after=2s 20s fbdoom -localsearch 2>&1; true");
-  expect(search.output).toContain("UDP send failed: Host is unreachable");
+  // To one address outside: outside a session only the gateway is on the link,
+  // and it cannot carry UDP. A broadcast is for the link itself and succeeds.
+  // 192.0.2.0/24 is reserved for documentation (RFC 5737).
+  // fbdoom waits after a fatal error, so the timeout also sends SIGKILL.
+  const query = await runTerminalCommand(page, "timeout --kill-after=2s 20s fbdoom -query 192.0.2.1 2>&1; true");
+  expect(query.output).toContain("UDP send failed: Host is unreachable");
 });

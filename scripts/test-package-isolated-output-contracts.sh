@@ -1153,6 +1153,7 @@ cat >"$kandelo_sdk_repo/sdk/activate.sh" <<'SH'
 :
 SH
 printf 'fake kandelo-cc\n' >"$kandelo_sdk_driver/kandelo-cc.wasm"
+printf 'fake kandelo-rustc-wrapper\n' >"$kandelo_sdk_driver/kandelo-rustc-wrapper.wasm"
 printf 'fake wasm-opt\n' >"$kandelo_sdk_binaryen/wasm-opt.wasm"
 printf 'continuation library\n' >"$kandelo_sdk_continuation/lib/libkandelo-continuation.a"
 printf 'continuation header\n' >"$kandelo_sdk_continuation/include/kandelo-continuation.h"
@@ -1229,8 +1230,10 @@ env \
     >"$kandelo_sdk_fixture/stdout" 2>"$kandelo_sdk_fixture/stderr"
 kandelo_sdk_status=$?
 set -e
-[ "$kandelo_sdk_status" -eq 0 ] ||
+[ "$kandelo_sdk_status" -eq 0 ] || {
+    tail -5 "$kandelo_sdk_fixture/stderr" >&2
     fail "kandelo-sdk resolver fixture failed before publishing its VFS"
+}
 kandelo_sdk_after="$(tree_digest "$kandelo_sdk_seed")"
 [ "$kandelo_sdk_after" = "$kandelo_sdk_before" ] ||
     fail "kandelo-sdk resolver build mutated its shared SDK sysroot"

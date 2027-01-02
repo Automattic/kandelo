@@ -4,6 +4,9 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 
 # Compare coreutils' enumeration and explicit-path forms with statvfs. Reject
 # header-only output and placeholder statistics, including after a reboot.
+# File systems in memory share what is free, as ZFS data sets do. So the free
+# part and the size change with every program, and only what is used must be the
+# same in two looks.
 check_row() {
     local filesystem total used available percent mount extra blocksize blocks free
     read -r filesystem total used available percent mount extra <<< "$1"
@@ -15,8 +18,21 @@ check_row() {
     test "$available" -ge 0
     test "$((used + available))" -eq "$total"
     read -r blocksize blocks free <<< "$(stat -f -c '%S %b %a' "$mount")"
-    test "$total" -eq "$((blocksize * blocks / 1024))"
-    test "$available" -eq "$((blocksize * free / 1024))"
+    test "$free" -gt 0
+    test "$used" -eq "$((blocksize * (blocks - free) / 1024))" ||
+        fail "$mount: df says $used KiB are used, statvfs $((blocksize * (blocks - free) / 1024))"
+}
+
+# A file of 1 MiB in directory $1 counts as used, until it is removed.
+check_written() {
+    local before during after
+    read -r _ _ before _ < <(df -P -k "$1" | tail -n 1)
+    head -c 1048576 /dev/zero > "$1/df-probe"
+    read -r _ _ during _ < <(df -P -k "$1" | tail -n 1)
+    rm "$1/df-probe"
+    read -r _ _ after _ < <(df -P -k "$1" | tail -n 1)
+    test "$during" -ge "$((before + 1024))" || fail "$1: $before KiB were used, and $during with 1 MiB more"
+    test "$after" -lt "$during" || fail "$1: $after KiB are used after the file is gone, $during before"
 }
 
 check_df() {
@@ -52,6 +68,8 @@ for mount in / /tmp /run /dev/shm /run/kandelo/exchange; do
     check_df "$mount" "$source" "$mount"
 done
 check_df /home/maker kandelo-root /
+check_written /home/maker
+check_written /tmp
 
 # mtab and both proc mounts paths expose the same ordinary mount list.
 test "$(cat /etc/mtab)" = "$(cat /proc/mounts)"

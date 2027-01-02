@@ -139,7 +139,7 @@ test("grows and replays a continuation beyond ABI 41's fixed reserve", async ({
   baseURL,
   browserName,
 }) => {
-  test.skip(browserName === "webkit", "a fork from deep calls overflows WebKit's stack (#2904)");
+  test.skip(browserName === "webkit", "4,096 frames exceed WebKit's engine stack (docs/browser-support.md#engine-stack-depth)");
   test.setTimeout(180_000);
   expect(baseURL).toBeTruthy();
 
@@ -164,7 +164,7 @@ test("preserves the parent across root and later continuation ENOMEM", async ({
   baseURL,
   browserName,
 }) => {
-  test.skip(browserName === "webkit", "a fork from deep calls overflows WebKit's stack (#2904)");
+  test.skip(browserName === "webkit", "4,096 frames exceed WebKit's engine stack (docs/browser-support.md#engine-stack-depth)");
   test.setTimeout(180_000);
   expect(baseURL).toBeTruthy();
 

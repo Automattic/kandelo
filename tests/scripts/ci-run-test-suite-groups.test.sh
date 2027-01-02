@@ -124,7 +124,7 @@ FIXTURE="$TMP_DIR/repo"
 mkdir -p \
     "$FIXTURE/scripts" \
     "$FIXTURE/host" \
-    "$FIXTURE/host/src" \
+    "$FIXTURE/host/src/shared" \
     "$FIXTURE/host/test" \
     "$FIXTURE/host/wasm" \
     "$FIXTURE/local-binaries" \
@@ -146,11 +146,11 @@ printf 'import { safeFixture } from "../src/safe-fixture";\ntest("source", () =>
     > "$FIXTURE/host/test/source-only.test.ts"
 printf 'export const resolveBinary = () => "prepared";\n' \
     > "$FIXTURE/host/src/shared/binary-resolver.ts"
-printf 'import { resolveBinary } from "../src/binary-resolver";\ntest("prepared", () => resolveBinary());\n' \
+printf 'import { resolveBinary } from "../src/shared/binary-resolver";\ntest("prepared", () => resolveBinary());\n' \
     > "$FIXTURE/host/test/prepared-product.test.ts"
 printf 'test("host zip", () => {});\n' \
     > "$FIXTURE/host/test/zip.test.ts"
-printf 'import { resolveBinary } from "../../../../host/src/binary-resolver";\ntest("prepared zip", () => resolveBinary());\n' \
+printf 'import { resolveBinary } from "../../../../host/src/shared/binary-resolver";\ntest("prepared zip", () => resolveBinary());\n' \
     > "$FIXTURE/packages/registry/zip/test/zip.test.ts"
 printf '%s\t%s\n' \
     'host/test/prepared-product.test.ts' prepared-product \
@@ -524,7 +524,7 @@ run_invalid_exact_manifest missing-file \
 
 cp "$exact_manifest_valid" "$exact_manifest"
 printf '%s\n' \
-    'import { resolveBinary } from "../src/binary-resolver";' \
+    'import { resolveBinary } from "../src/shared/binary-resolver";' \
     'test("source", () => resolveBinary());' \
     > "$FIXTURE/host/test/source-only.test.ts"
 run_invalid_exact_manifest binary-resolver \

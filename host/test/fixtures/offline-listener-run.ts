@@ -11,6 +11,15 @@ await new Promise<void>((resolve, reject) => {
 });
 const port = (guard.address() as import("node:net").AddressInfo).port;
 const bytes = new Uint8Array(readFileSync(new URL("./offline-listener.wasm", import.meta.url))).buffer;
+// The host hears after the guest that the port is taken, and says so from the
+// kernel's Worker. Without waiting for it, the computers could end first.
+const refused = new Promise<void>((resolve) => {
+  const write = process.stderr.write.bind(process.stderr) as (...all: unknown[]) => boolean;
+  process.stderr.write = ((...all: unknown[]) => {
+    if (String(all[0]).includes("EADDRINUSE")) resolve();
+    return write(...all);
+  }) as typeof process.stderr.write;
+});
 const computers: NodeComputer[] = [];
 const exits: Promise<number>[] = [];
 const pids: number[] = [];
@@ -43,6 +52,7 @@ try {
     exits.push(exit);
     await Promise.race([listening, exit.then(code => { throw new Error(`exited before listen: ${code}`); })]);
   }
+  if (process.argv[2] === "published") await refused;
   computers.forEach((host, index) => host.setStdinData(pids[index], new Uint8Array([1])));
   const codes = await Promise.all(exits);
   if (codes.some(code => code !== 0)) throw new Error(`guest exits: ${codes}`);

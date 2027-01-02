@@ -26,40 +26,31 @@ fn set_time() {
         .unwrap();
 }
 
-fn leb(mut n: usize) -> Vec<u8> {
-    let mut result = Vec::new();
-    loop {
-        let byte = (n & 127) as u8;
-        n >>= 7;
-        result.push(byte | if n == 0 { 0 } else { 128 });
-        if n == 0 {
-            return result;
-        }
-    }
-}
-
-fn pad_old_driver(wanted: usize) {
-    let mut bytes = fs::read(DRIVER).unwrap();
+/// Add a custom section to a module, which changes its size and nothing that runs.
+fn pad(path: &str, wanted: usize) {
+    let mut bytes = fs::read(path).unwrap();
     assert_eq!(&bytes[..8], b"\0asm\x01\0\0\0");
     let name = b"kandelo.test.sdk-upgrade-padding";
-    let difference = wanted
-        .checked_sub(bytes.len())
-        .expect("new driver must be larger than old driver");
-    let payload = (difference.saturating_sub(10)..difference)
-        .find(|n| 1 + leb(*n).len() + n == difference)
-        .expect("custom-section padding size");
-    assert!(payload > name.len() + 1);
+    // The section's id and its size in five bytes, which any size fits in.
+    let payload = wanted - bytes.len() - 6;
+    assert!(payload > name.len() && name.len() < 128);
     bytes.push(0);
-    bytes.extend(leb(payload));
-    bytes.extend(leb(name.len()));
+    bytes.extend((0..5).map(|i| (payload >> (7 * i) & 127) as u8 | if i < 4 { 128 } else { 0 }));
+    bytes.push(name.len() as u8);
     bytes.extend(name);
     bytes.resize(wanted, 0);
-    // Integrity-bound lazy files are immutable. Convert this one to an
-    // ordinary guest file BEFORE priming Cargo's baseline cache. Only a
-    // benign custom section is added; original executable instructions remain.
-    fs::remove_file(DRIVER).unwrap();
-    fs::write(DRIVER, bytes).unwrap();
-    fs::set_permissions(DRIVER, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::remove_file(path).unwrap();
+    fs::write(path, bytes).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn pad_old_driver(new_size: usize) {
+    // Either driver can be the larger one, so both get a section: this one
+    // now, and the new one when it is installed.
+    let old_size = fs::metadata(DRIVER).unwrap().len() as usize;
+    // Integrity-bound lazy files are immutable. This also converts the driver to
+    // an ordinary guest file BEFORE priming Cargo's baseline cache.
+    pad(DRIVER, old_size.max(new_size) + 64);
     set_time();
     fs::write(format!("{STATE}/driver-stat-before"), stats()).unwrap();
     println!("padded-old-driver: {}", stats());
@@ -111,6 +102,8 @@ fn upgrade() {
         .unwrap()
         .success());
     eprintln!("SDK extracted; replacing installed files");
+    let new_driver = format!("{stage}/bin/kandelo-rustc");
+    pad(&new_driver, fs::metadata(DRIVER).unwrap().len() as usize);
     // Hashed old standard-library filenames must disappear during a real
     // upgrade, or rustc can correctly reject two different matching rlibs.
     fs::remove_dir_all("/usr/lib/rustlib/wasm32-unknown-kandelo-std/lib").unwrap();
@@ -122,14 +115,14 @@ fn upgrade() {
         stats(),
         "replacement must retain actual inode, size and mtime"
     );
-    let mut input = fs::File::open(format!("{stage}/bin/kandelo-rustc")).unwrap();
+    let mut input = fs::File::open(&new_driver).unwrap();
     let mut installed = fs::File::open(DRIVER).unwrap();
     loop {
         let mut a = [0; 65536];
         let mut b = [0; 65536];
         let n = input.read(&mut a).unwrap();
         installed.read_exact(&mut b[..n]).unwrap();
-        assert_eq!(&a[..n], &b[..n], "installed new driver is unmodified");
+        assert_eq!(&a[..n], &b[..n], "the new driver is installed");
         if n == 0 {
             break;
         }

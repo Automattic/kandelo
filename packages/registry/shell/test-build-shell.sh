@@ -116,9 +116,13 @@ fi
 FAKE_NODE
 chmod 0755 "$FAKE_BIN/node"
 
+# Only the composer is replaced. The contract reader asks xtask what the
+# manifests say, before the wrapper prepares anything.
+REAL_XTASK="$(bash "$REPO_ROOT/scripts/prepare-xtask.sh")"
 cat >"$FAKE_BIN/xtask" <<'FAKE_XTASK'
 #!/bin/bash
 set -euo pipefail
+[ "${1:-} ${2:-}" = "vfs-image build-shell" ] || exec "$REAL_XTASK" "$@"
 for name in \
     GH_TOKEN GITHUB_TOKEN \
     NPM_TOKEN NODE_AUTH_TOKEN NODE_OPTIONS NODE_PATH \
@@ -178,6 +182,7 @@ run_fixture() {
     local dependency dependency_key
     local env_args=(
         "REAL_NODE=$REAL_NODE"
+        "REAL_XTASK=$REAL_XTASK"
         "FAKE_LOG=$FAKE_LOG"
         "KANDELO_XTASK_BIN=$FAKE_BIN/xtask"
         "FAKE_COMPOSER_FAILURE=$fail_composer"
