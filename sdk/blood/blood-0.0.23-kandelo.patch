@@ -1,0 +1,530 @@
+# Blood 0.0.23: add the wasm32-unknown-kandelo target to the Blood compiler.
+#
+# Purpose:
+# - compiler/codegen/target_profile.blood, target_contract.blood: add the
+#   target row `Wasm32Kandelo` (short name `wasm32-kandelo`, triple
+#   `wasm32-unknown-kandelo`), the OS kind `Kandelo` and the runtime kind
+#   `Kandelo`. The other compiler files name the new target in their
+#   exhaustive matches beside `Wasm32Wasi`.
+# - compiler/llvm/llvm_unit_rt.blood, compiler/llvm/runtime/wasm.blood: the
+#   runtime unit declares the libc symbols it calls and defines none.
+# - compiler/emit/cc/flags.blood, stage.blood: compile with `-matomics`
+#   and write `+atomics` in each function's `"target-features"`.
+# - compiler/drive/cli_parse.blood: `blood build` refuses the Kandelo target
+#   without `--emit ir`. Blood links a WebAssembly executable with a direct
+#   `wasm-ld` call, which cannot add Kandelo's sysroot, linker flags, fork
+#   instrumentation or ABI stamp. `sdk/blood/build-program.sh` links the
+#   bundle through `wasm32posix-cc`.
+# - compiler/codegen/target_spec_tests.blood, compiler/drive/cli_parse_tests.blood,
+#   compiler/emit/cc_tests.blood: Blood's own tests cover the new target row,
+#   the refusal and the `+atomics` feature.
+#
+# Reason: Blood's `wasm32-wasip1` runtime defines 44 weak libc symbols and
+# imports `wasi_snapshot_preview1`. A weak definition in an object wins over
+# a `libc.a` member, so Kandelo's musl stays out of the link and the kernel
+# refuses the module. Blood also compiles without atomics, and `wasm-ld`
+# refuses such objects for Kandelo's shared memory: "--shared-memory is
+# disallowed by 0021-rt.ll.o because it was not compiled with 'atomics'".
+#
+# Justification: the boundary is upstream portability. Blood has no target
+# for a POSIX system on WebAssembly, and no build flag selects one.
+#
+# Exit: Blood ships a Kandelo target upstream.
+#
+# Known gap: `std` still sees the OS tag `Wasm`, so a program gets
+# `std.sys.Stdio` and one thread only.
+diff --git a/compiler/codegen/c_ffi.blood b/compiler/codegen/c_ffi.blood
+index 1300106..aa70fbd 100644
+--- a/compiler/codegen/c_ffi.blood
++++ b/compiler/codegen/c_ffi.blood
+@@ -30,7 +30,7 @@ pub fn c_target_int_bits(t: LlvmTarget, kind: CTargetIntKind) -> u64 {
+             .Windows => 32
+             .Linux | .Android | .MacOs | .Ios | .IosSimulator | .MacCatalyst
+             | .Tvos | .TvosSimulator | .VisionOs | .VisionOsSimulator
+-            | .WatchOs | .WatchOsSimulator | .Wasi | .Unknown => ptr_bits
++            | .WatchOs | .WatchOsSimulator | .Wasi | .Unknown | .Kandelo => ptr_bits
+         }
+         .Size => ptr_bits
+         .Nfds => if linux { 64 } else { 32 }
+diff --git a/compiler/codegen/simd_target.blood b/compiler/codegen/simd_target.blood
+index 1f78251..dd913ae 100644
+--- a/compiler/codegen/simd_target.blood
++++ b/compiler/codegen/simd_target.blood
+@@ -883,7 +883,7 @@ pub fn simd_isa_for(target: LlvmTarget, cc_flags: [str]) -> SimdIsa {
+     match target {
+         LlvmTarget.Aarch64Linux | LlvmTarget.Aarch64Android | LlvmTarget.Aarch64Windows => simd_isa_arm(cc_flags, ArmBaseline.Generic)
+         LlvmTarget.X86_64Linux | LlvmTarget.X86_64MacOs | LlvmTarget.X86_64Windows => simd_isa_x86(cc_flags)
+-        LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi => simd_isa_wasm(cc_flags)
++        LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi | LlvmTarget.Wasm32Kandelo => simd_isa_wasm(cc_flags)
+         _ => SimdIsa.Generic,
+     }
+ }
+diff --git a/compiler/codegen/target_contract.blood b/compiler/codegen/target_contract.blood
+index d3ef949..e8beb59 100644
+--- a/compiler/codegen/target_contract.blood
++++ b/compiler/codegen/target_contract.blood
+@@ -30,6 +30,7 @@ pub enum TargetId {
+     Aarch64Watchos,
+     Aarch64WatchosSimulator,
+     Aarch64Android,
++    Wasm32Kandelo,
+ }
+ 
+ /// The C library family providing POSIX runtime symbols.
+@@ -75,6 +76,7 @@ pub enum TargetRuntime {
+     Windows { crt: WindowsCrt },
+     WasiP1,
+     Freestanding,
++    Kandelo,
+ }
+ 
+ /// How IEEE-754 binary16 conversion helpers (`__truncsfhf2`, `__extendhfsf2`, `__truncdfhf2`,
+@@ -151,7 +153,7 @@ priv fn windows_spec(id: TargetId, target: LlvmTarget) -> TargetSpec {
+ }
+ 
+ /// Declarative table of all 20 supported target specifications, projected from `TARGET_PROFILES`.
+-pub const TARGET_SPECS: [TargetSpec; 20] = [
++pub const TARGET_SPECS: [TargetSpec; 21] = [
+     posix_spec(TargetId.Aarch64MacOs, LlvmTarget.Aarch64MacOs, PosixLibc.Darwin, TlsDialect.Default),
+     posix_spec(TargetId.X86_64MacOs, LlvmTarget.X86_64MacOs, PosixLibc.Darwin, TlsDialect.Default),
+     posix_spec(TargetId.X86_64LinuxGnu, LlvmTarget.X86_64Linux, PosixLibc.Gnu, TlsDialect.Default),
+@@ -172,6 +174,7 @@ pub const TARGET_SPECS: [TargetSpec; 20] = [
+     posix_spec(TargetId.Aarch64Watchos, LlvmTarget.Aarch64Watchos, PosixLibc.Darwin, TlsDialect.Default),
+     posix_spec(TargetId.Aarch64WatchosSimulator, LlvmTarget.Aarch64WatchosSimulator, PosixLibc.Darwin, TlsDialect.Default),
+     posix_spec(TargetId.Aarch64Android, LlvmTarget.Aarch64Android, PosixLibc.Bionic, TlsDialect.Default),
++    TargetSpec { id: TargetId.Wasm32Kandelo, layout: target_profile(LlvmTarget.Wasm32Kandelo), runtime: TargetRuntime.Kandelo, fp16: Fp16Mode.Toolchain },
+ ]
+ 
+ @budget(max_heap_allocs: 0)
+@@ -197,6 +200,7 @@ priv fn target_id_index(id: TargetId) -> u64 {
+         TargetId.Aarch64Watchos => 17u64,
+         TargetId.Aarch64WatchosSimulator => 18u64,
+         TargetId.Aarch64Android => 19u64,
++        TargetId.Wasm32Kandelo => 20u64,
+     }
+ }
+ 
+@@ -231,6 +235,7 @@ pub fn compiler.target_id_from_parsed(pt: ParsedTarget) -> Option<TargetId> {
+         (LlvmTarget.Aarch64Watchos, ParsedEnv.Darwin) => .Some(TargetId.Aarch64Watchos),
+         (LlvmTarget.Aarch64WatchosSimulator, ParsedEnv.Darwin) => .Some(TargetId.Aarch64WatchosSimulator),
+         (LlvmTarget.Aarch64Android, ParsedEnv.Android) => .Some(TargetId.Aarch64Android),
++        (LlvmTarget.Wasm32Kandelo, ParsedEnv.Wasm) => .Some(TargetId.Wasm32Kandelo),
+         _ => .None,
+     }
+ }
+@@ -266,6 +271,7 @@ pub fn compiler.target_spec_for_llvm(t: LlvmTarget) -> TargetSpec {
+         LlvmTarget.Aarch64Watchos => TargetId.Aarch64Watchos,
+         LlvmTarget.Aarch64WatchosSimulator => TargetId.Aarch64WatchosSimulator,
+         LlvmTarget.Aarch64Android => TargetId.Aarch64Android,
++        LlvmTarget.Wasm32Kandelo => TargetId.Wasm32Kandelo,
+     }
+     target_spec(id)
+ }
+@@ -274,7 +280,7 @@ pub fn compiler.target_spec_for_llvm(t: LlvmTarget) -> TargetSpec {
+ @budget(max_heap_allocs: 0)
+ pub fn compiler.stderr_sink(rt: TargetRuntime) -> StderrSink {
+     match rt {
+-        TargetRuntime.Posix { .. } => StderrSink.PosixWrite,
++        TargetRuntime.Posix { .. } | TargetRuntime.Kandelo => StderrSink.PosixWrite,
+         TargetRuntime.Windows { .. } => StderrSink.WinWriteFile,
+         TargetRuntime.WasiP1 => StderrSink.WasiFdWrite,
+         TargetRuntime.Freestanding => StderrSink.Noop,
+@@ -288,6 +294,7 @@ pub fn compiler.errno_provider(rt: TargetRuntime) -> ErrnoProvider {
+         TargetRuntime.Posix { libc, .. } => ErrnoProvider.Host(libc.errno()),
+         TargetRuntime.Windows { crt: WindowsCrt.Msvc } => ErrnoProvider.Host(ErrnoKind.MsvcErrno),
+         TargetRuntime.WasiP1 => ErrnoProvider.WasiWeakLocation,
++        TargetRuntime.Kandelo => ErrnoProvider.Host(ErrnoKind.GlibcLocation),
+         TargetRuntime.Freestanding => ErrnoProvider.FreestandingStub,
+     }
+ }
+@@ -307,7 +314,7 @@ pub fn TargetId.env(id: TargetId) -> ParsedEnv {
+         TargetRuntime.Posix { libc: PosixLibc.Musl, .. } => ParsedEnv.Musl,
+         TargetRuntime.Posix { libc: PosixLibc.Bionic, .. } => ParsedEnv.Android,
+         TargetRuntime.Windows { crt: WindowsCrt.Msvc } => ParsedEnv.Msvc,
+-        TargetRuntime.WasiP1 | TargetRuntime.Freestanding => ParsedEnv.Wasm,
++        TargetRuntime.WasiP1 | TargetRuntime.Freestanding | TargetRuntime.Kandelo => ParsedEnv.Wasm,
+     }
+ }
+ 
+diff --git a/compiler/codegen/target_profile.blood b/compiler/codegen/target_profile.blood
+index c2da069..3caa3ee 100644
+--- a/compiler/codegen/target_profile.blood
++++ b/compiler/codegen/target_profile.blood
+@@ -63,7 +63,7 @@ pub fn compiler.apple_sdk(os: TargetOsKind) -> Option<AppleSdk> {
+         TargetOsKind.VisionOsSimulator => .Some(AppleSdk.XrSimulator),
+         TargetOsKind.WatchOs => .Some(AppleSdk.WatchOs),
+         TargetOsKind.WatchOsSimulator => .Some(AppleSdk.WatchSimulator),
+-        TargetOsKind.Linux | TargetOsKind.Android | TargetOsKind.Windows | TargetOsKind.Wasi | TargetOsKind.Unknown => .None,
++        TargetOsKind.Linux | TargetOsKind.Android | TargetOsKind.Windows | TargetOsKind.Wasi | TargetOsKind.Unknown | TargetOsKind.Kandelo => .None,
+     }
+ }
+ 
+@@ -82,7 +82,7 @@ pub fn compiler.apple_os_runs_on_mac(os: TargetOsKind) -> bool {
+         TargetOsKind.MacOs | TargetOsKind.MacCatalyst | TargetOsKind.IosSimulator
+         | TargetOsKind.TvosSimulator | TargetOsKind.VisionOsSimulator | TargetOsKind.WatchOsSimulator => true,
+         TargetOsKind.Ios | TargetOsKind.Tvos | TargetOsKind.VisionOs | TargetOsKind.WatchOs
+-        | TargetOsKind.Linux | TargetOsKind.Android | TargetOsKind.Windows | TargetOsKind.Wasi | TargetOsKind.Unknown => false,
++        | TargetOsKind.Linux | TargetOsKind.Android | TargetOsKind.Windows | TargetOsKind.Wasi | TargetOsKind.Unknown | TargetOsKind.Kandelo => false,
+     }
+ }
+ 
+@@ -202,6 +202,7 @@ pub enum LlvmTarget {
+     Aarch64Watchos,
+     Aarch64WatchosSimulator,
+     Aarch64Android,
++    Wasm32Kandelo,
+ }
+ 
+ /// The instruction set a target's emitted code runs on.
+@@ -239,6 +240,7 @@ pub enum TargetOsKind {
+     WatchOs,
+     WatchOsSimulator,
+     Android,
++    Kandelo,
+ }
+ 
+ /// The object and executable container format a target emits.
+@@ -358,7 +360,7 @@ priv fn wasm_profile(target: LlvmTarget, os: TargetOsKind, blame_section: BlameS
+     TargetProfile { target, arch: TargetArch.Wasm32, os, ptr_width: PtrWidth.B32, c_abi: CAbi.Wasm32, c_narrow_int_ext: CNarrowIntExt.SignZeroExt, c_bool_ext: CBoolExt.ZeroExt, obj_format: ObjFormat.Wasm, weak_strategy: WeakStrategy.WasmWeak, blame_section, errno: ErrnoKind.GlibcLocation, endian: Endian.Little }
+ }
+ 
+-pub const TARGET_PROFILES: [TargetProfile; 18] = [
++pub const TARGET_PROFILES: [TargetProfile; 19] = [
+     apple_arm64_profile(LlvmTarget.Aarch64MacOs, TargetOsKind.MacOs),
+     TargetProfile { target: LlvmTarget.X86_64MacOs, arch: TargetArch.X86_64, c_abi: CAbi.SysV64, ..apple_arm64_profile(LlvmTarget.Aarch64MacOs, TargetOsKind.MacOs) },
+     linux_profile(LlvmTarget.X86_64Linux, TargetArch.X86_64, CAbi.SysV64, CNarrowIntExt.SignZeroExt, CBoolExt.ZeroExt),
+@@ -377,6 +379,7 @@ pub const TARGET_PROFILES: [TargetProfile; 18] = [
+     apple_arm64_profile(LlvmTarget.Aarch64Watchos, TargetOsKind.WatchOs),
+     apple_arm64_profile(LlvmTarget.Aarch64WatchosSimulator, TargetOsKind.WatchOsSimulator),
+     TargetProfile { target: LlvmTarget.Aarch64Android, arch: TargetArch.Aarch64, os: TargetOsKind.Android, ptr_width: PtrWidth.B64, c_abi: CAbi.Aapcs64, c_narrow_int_ext: CNarrowIntExt.None, c_bool_ext: CBoolExt.None, obj_format: ObjFormat.Elf, weak_strategy: WeakStrategy.ElfComdat, blame_section: BlameSection.DotBloodBlame, errno: ErrnoKind.BionicErrno, endian: Endian.Little },
++    wasm_profile(LlvmTarget.Wasm32Kandelo, TargetOsKind.Kandelo, BlameSection.DotBloodBlame),
+ ]
+ 
+ /// The zero-based index of `t` in `TARGET_PROFILES`.
+@@ -401,6 +404,7 @@ priv fn target_profile_index(t: LlvmTarget) -> u64 {
+         LlvmTarget.Aarch64Watchos => 15u64,
+         LlvmTarget.Aarch64WatchosSimulator => 16u64,
+         LlvmTarget.Aarch64Android => 17u64,
++        LlvmTarget.Wasm32Kandelo => 18u64,
+     }
+ }
+ 
+@@ -431,6 +435,7 @@ priv fn target_names(t: LlvmTarget) -> (str, str) {
+         LlvmTarget.Aarch64WatchosSimulator =>
+             ("watchos-sim-arm64", "arm64-apple-watchos10.4-simulator"),
+         LlvmTarget.Aarch64Android => ("android-arm64", "aarch64-unknown-linux-android28"),
++        LlvmTarget.Wasm32Kandelo => ("wasm32-kandelo", "wasm32-unknown-kandelo"),
+     }
+ }
+ 
+@@ -481,7 +486,7 @@ pub fn TargetProfile.os_tag(p: TargetProfile) -> u8 {
+         | .Tvos | .TvosSimulator | .VisionOs | .VisionOsSimulator
+         | .WatchOs | .WatchOsSimulator => 1,
+         .Windows => 2,
+-        .Wasi | .Unknown => 3,
++        .Wasi | .Unknown | .Kandelo => 3,
+     }
+ }
+ 
+@@ -512,7 +517,7 @@ pub fn TargetProfile.is_freestanding(p: TargetProfile) -> bool {
+         | TargetOsKind.Tvos | TargetOsKind.TvosSimulator
+         | TargetOsKind.VisionOs | TargetOsKind.VisionOsSimulator
+         | TargetOsKind.WatchOs | TargetOsKind.WatchOsSimulator
+-        | TargetOsKind.Android => false,
++        | TargetOsKind.Android | TargetOsKind.Kandelo => false,
+     }
+ }
+ 
+@@ -751,7 +756,7 @@ pub fn compiler.triple_default_env(os: TargetOsKind) -> ParsedEnv {
+         .Linux => .Gnu,
+         .Android => .Android,
+         .Windows => .Msvc,
+-        .Wasi | .Unknown => .Wasm,
++        .Wasi | .Unknown | .Kandelo => .Wasm,
+     }
+ }
+ 
+diff --git a/compiler/codegen/target_spec_tests.blood b/compiler/codegen/target_spec_tests.blood
+index 0d88ea5..b65cc71 100644
+--- a/compiler/codegen/target_spec_tests.blood
++++ b/compiler/codegen/target_spec_tests.blood
+@@ -1,4 +1,4 @@
+-/// Exhaustive contract tests for `TARGET_SPECS`, `TargetId`, and `TargetSpec` across all 20
++/// Exhaustive contract tests for `TARGET_SPECS`, `TargetId`, and `TargetSpec` across all 21
+ /// supported targets and all 108 `(LlvmTarget, ParsedEnv)` combinations.
+ namespace compiler;
+ 
+@@ -90,12 +90,13 @@ priv fn ts_all_fixtures() -> Vec<TargetSpecFixture> {
+             .Darwin, .Default, .DarwinError, "__error",
+         ),
+         ts_posix_fixture(TargetId.Aarch64Android, LlvmTarget.Aarch64Android, ParsedEnv.Android, "aarch64-unknown-linux-android28", PosixLibc.Bionic, TlsDialect.Default, ErrnoKind.BionicErrno, "__errno"),
++        TargetSpecFixture { id: TargetId.Wasm32Kandelo, llvm: LlvmTarget.Wasm32Kandelo, env: ParsedEnv.Wasm, triple: "wasm32-unknown-kandelo", runtime: TargetRuntime.Kandelo, fp16: Fp16Mode.Toolchain, stderr: StderrSink.PosixWrite, errno: ErrnoProvider.Host(ErrnoKind.GlibcLocation), errno_sym: "__errno_location" },
+     ]
+ }
+ 
+-test "TARGET_SPECS matches the declarative fixture for all 20 supported targets" {
++test "TARGET_SPECS matches the declarative fixture for all 21 supported targets" {
+     let fixtures = ts_all_fixtures()
+-    assert TARGET_SPECS.len() == 20u64
++    assert TARGET_SPECS.len() == 21u64
+     assert fixtures.len() == TARGET_SPECS.len()
+     let gnu2_count: u64 = 0u64
+     for i in 0u64..TARGET_SPECS.len() {
+diff --git a/compiler/drive/cli_parse.blood b/compiler/drive/cli_parse.blood
+index 14f7edd..d415e1a 100644
+--- a/compiler/drive/cli_parse.blood
++++ b/compiler/drive/cli_parse.blood
+@@ -649,6 +649,10 @@ priv fn parse_verb_operands(kind: CommandVerb, verb: str, split: SplitFlags) ->
+                     let trimmed_target = target.trim()
+                     if trimmed_target != "" {
+                         let supported_wasm = try { blood.drive_core.Target.parse(trimmed_target)?.is_wasm() } catch { blood.drive_core.TargetInvalid.Unrecognized { .. } => false }
++                        let kandelo = try { blood.drive_core.Target.parse(trimmed_target)?.os() is compiler.TargetOsKind.Kandelo } catch { blood.drive_core.TargetInvalid.Unrecognized { .. } => false }
++                        if kandelo && !emit_ir {
++                            fail CliError.BadOperand { verb: verb.clone(), arg: "--target", want: "--target $trimmed_target requires --emit ir; the Kandelo C SDK links the bundle", refusal: true }
++                        }
+                         if supported_wasm || blood.drive_core.target_spelling_is_wasm(trimmed_target) {
+                             let purpose = if dev_mode { blood.drive_core.EmitPurpose.Dev } else { blood.drive_core.EmitPurpose.Release }
+                             let knobs = blood.drive_core.BuildKnobs { lto, pgo: pgo.clone(), opt }
+diff --git a/compiler/drive/cli_parse_tests.blood b/compiler/drive/cli_parse_tests.blood
+index cbfabc0..e06d153 100644
+--- a/compiler/drive/cli_parse_tests.blood
++++ b/compiler/drive/cli_parse_tests.blood
+@@ -1772,6 +1772,15 @@ test "cli_parse: build rejects repeated --pgo, --lto, and --opt flags in either
+     }
+ }
+ 
++test "cli_parse: build for Kandelo requires --emit ir" {
++    for target in ["wasm32-unknown-kandelo", "wasm32-kandelo"] {
++        assert pa(["build", "app.main", "-o", "app.ll", "--target", target.clone(), "--emit", "ir"])?.cmd is Command.Build { .. }
++        assert try { let _ = pa(["build", "app.main", "-o", "app.wasm", "--target", target.clone()])?; false } catch {
++            e => e is CliError.BadOperand { arg: "--target", refusal: true, .. }
++        }
++    }
++}
++
+ test "cli_parse: build rejects unsupported explicit --lto and --pgo overrides on WebAssembly targets" {
+     let ok_cases: Vec<Vec<str>> = [
+         ["build", "app.main", "-o", "app.wasm", "--target", "wasm32-unknown-unknown"],
+diff --git a/compiler/drive/std_sysroot/runtime.blood b/compiler/drive/std_sysroot/runtime.blood
+index b7d6cfa..a113604 100644
+--- a/compiler/drive/std_sysroot/runtime.blood
++++ b/compiler/drive/std_sysroot/runtime.blood
+@@ -25,7 +25,7 @@ priv fn k2_target_os_bit(target: compiler.LlvmTarget) -> Option<u8> {
+         .X86_64Linux | .Aarch64Linux => .Linux
+         .Aarch64MacOs | .X86_64MacOs => .MacOs
+         .X86_64Windows | .Aarch64Windows => .Windows
+-        .Wasm32Unknown | .Wasm32Wasi => .Wasm
++        .Wasm32Unknown | .Wasm32Wasi | .Wasm32Kandelo => .Wasm
+         _ => return .None
+     }
+     for row in blood.TARGET_OS_WORDS {
+diff --git a/compiler/drive_core/workspace/native_link.blood b/compiler/drive_core/workspace/native_link.blood
+index b5421fb..d047584 100644
+--- a/compiler/drive_core/workspace/native_link.blood
++++ b/compiler/drive_core/workspace/native_link.blood
+@@ -226,7 +226,7 @@ priv fn FfiSpec.os_section(ffi: FfiSpec, os: compiler.TargetOsKind) -> Option<vi
+         | .Tvos | .TvosSimulator
+         | .VisionOs | .VisionOsSimulator
+         | .WatchOs | .WatchOsSimulator
+-        | .Android | .Wasi | .Unknown => .None
++        | .Android | .Wasi | .Unknown | .Kandelo => .None
+     }
+ }
+ 
+diff --git a/compiler/emit/cc/flags.blood b/compiler/emit/cc/flags.blood
+index dd07830..4a791c8 100644
+--- a/compiler/emit/cc/flags.blood
++++ b/compiler/emit/cc/flags.blood
+@@ -175,6 +175,10 @@ priv fn coff_target_flags(p: compiler.TargetProfile) -> Vec<str> {
+ /// Baseline WebAssembly target features pinned explicitly so older distro toolchains never drift.
+ priv const WASM_BASE_FEATURE_FLAGS: [str; 4] = ["-mbulk-memory", "-mmutable-globals", "-msign-ext", "-mnontrapping-fptoint"]
+ 
++/// Kandelo gives every process a shared linear memory, and `wasm-ld --shared-memory` refuses an
++/// object compiled without atomics.
++priv const KANDELO_ATOMICS_FLAG: str = "-matomics"
++
+ /// Append the target CPU flag (and, for a native probe with `-target-feature` tokens, each
+ /// ordered `-Xclang -target-feature -Xclang <feat>` tuple) to `out`.
+ priv fn emit_cc_cpu_flags(target: str, resolved: ResolvedCpu, mut out: Vec<str>) {
+@@ -250,6 +254,11 @@ priv fn emit_cc_flags_for_resolved(purpose: blood.drive_core.EmitPurpose, target
+             if !out.contains(wf) { out.push(wf.clone()) }
+         }
+     }
++    let kandelo = match cc_parsed_target(target) {
++        Option.Some { value: pt } => pt.os() is compiler.TargetOsKind.Kandelo
++        Option.None => false
++    }
++    if kandelo && !out.contains(KANDELO_ATOMICS_FLAG) { out.push(KANDELO_ATOMICS_FLAG.clone()) }
+     for f in EMIT_CC_BASE_FLAGS {
+         // Apple ld does not consume __DATA,__llvm_addrsig (only ELF ld.lld uses --icf=safe)
+         // and warns on its align-1 atoms; omit -faddrsig on Mach-O targets alongside wasm.
+diff --git a/compiler/emit/cc/stage.blood b/compiler/emit/cc/stage.blood
+index af66e3f..644a491 100644
+--- a/compiler/emit/cc/stage.blood
++++ b/compiler/emit/cc/stage.blood
+@@ -237,6 +237,7 @@ priv fn emit_wasm_feature_attr(flag: str) -> Option<str> {
+     if flag == "-mmutable-globals" { return Option.Some { value: "+mutable-globals" } }
+     if flag == "-msign-ext" { return Option.Some { value: "+sign-ext" } }
+     if flag == "-mnontrapping-fptoint" { return Option.Some { value: "+nontrapping-fptoint" } }
++    if flag == "-matomics" { return Option.Some { value: "+atomics" } }
+     Option.None
+ }
+ 
+diff --git a/compiler/emit/cc_tests.blood b/compiler/emit/cc_tests.blood
+index 6a1a067..0ac205e 100644
+--- a/compiler/emit/cc_tests.blood
++++ b/compiler/emit/cc_tests.blood
+@@ -1556,6 +1556,10 @@ test "wasm32 takes -msimd128 and no -fPIC, and its objects get no ELF sections"
+     assert !o.elf && o.triple == "wasm32-unknown-unknown" && o.level == 3 && o.features == "+simd128,+bulk-memory,+mutable-globals,+sign-ext,+nontrapping-fptoint"
+     assert compiler.simd_isa_for(compiler.LlvmTarget.Wasm32Unknown, flags.view_of()) == compiler.SimdIsa.WasmSimd128
+     assert compiler.simd_isa_for(compiler.LlvmTarget.Wasm32Wasi, test_flags.view_of()) == compiler.SimdIsa.WasmSimd128
++    let kandelo_flags = cc_identity_flags(blood.drive_core.EmitPurpose.Release, "wasm32-unknown-kandelo", "", blood.drive_core.LtoMode.Thin)
++    assert kandelo_flags.contains("-matomics") && !flags.contains("-matomics")
++    let ko = emit_llvm_options(CcIdentity { version: "libLLVM", target: "wasm32-unknown-kandelo", flags: kandelo_flags, backend: CcBackend.LibLlvm })
++    assert ko.features == "+simd128,+bulk-memory,+mutable-globals,+sign-ext,+nontrapping-fptoint,+atomics"
+ 
+     // generic, none, and non-SIMD feature overrides omit -msimd128 and must map to SimdIsa.Generic
+     // in lockstep with LLVM target features (no +simd128).
+diff --git a/compiler/llvm/crypto/sha256.blood b/compiler/llvm/crypto/sha256.blood
+index 0117723..5b2ddbb 100644
+--- a/compiler/llvm/crypto/sha256.blood
++++ b/compiler/llvm/crypto/sha256.blood
+@@ -167,7 +167,7 @@ priv fn sha256_plan(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) ->
+             else if isa is .NeonCrypto { ("@__blood_sha256_arm", .Arm) }
+             else { ("@__blood_sha256_dispatch", .ArmWinDispatch) }
+         }
+-        LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi => {
++        LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi | LlvmTarget.Wasm32Kandelo => {
+             if isa is .WasmSimd128 && crypto.wasm_simd128 { ("@__blood_sha256_wasm_v128", .WasmV128) } else { ("@__blood_sha256_scalar", .Scalar) }
+         }
+     }
+@@ -306,7 +306,7 @@ pub fn clmul_u64_mode(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -
+             SimdIsa.Generic => ClmulMode.Software
+             _ => if target is LlvmTarget.Aarch64Linux | LlvmTarget.Aarch64Android { ClmulMode.ArmPmullLinuxProbe } else { ClmulMode.ArmPmullWinProbe }
+         }
+-        LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi => ClmulMode.Software
++        LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi | LlvmTarget.Wasm32Kandelo => ClmulMode.Software
+         _ => ClmulMode.Software,
+     }
+ }
+diff --git a/compiler/llvm/ir.blood b/compiler/llvm/ir.blood
+index 708eb42..c157390 100644
+--- a/compiler/llvm/ir.blood
++++ b/compiler/llvm/ir.blood
+@@ -908,7 +908,7 @@ pub fn shard_layout(target: LlvmTarget) -> str {
+         LlvmTarget.Aarch64Linux | LlvmTarget.Aarch64Android => "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128",
+         LlvmTarget.X86_64Windows => "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128",
+         LlvmTarget.Aarch64Windows => "e-m:w-p270:32:32-p271:32:32-p272:64:64-p:64:64-i32:32-i64:64-i128:128-n32:64-S128-Fn32",
+-        LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi => "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20",
++        LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi | LlvmTarget.Wasm32Kandelo => "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20",
+     }
+ }
+ 
+diff --git a/compiler/llvm/llvm_crash_unwind.blood b/compiler/llvm/llvm_crash_unwind.blood
+index aa8692e..6a54d93 100644
+--- a/compiler/llvm/llvm_crash_unwind.blood
++++ b/compiler/llvm/llvm_crash_unwind.blood
+@@ -76,7 +76,7 @@ priv fn posix_crash_target_layout(target: LlvmTarget) -> Option<CrashTargetLayou
+         LlvmTarget.X86_64Windows
+         | LlvmTarget.Aarch64Windows
+         | LlvmTarget.Wasm32Unknown
+-        | LlvmTarget.Wasm32Wasi => .None
++        | LlvmTarget.Wasm32Wasi | LlvmTarget.Wasm32Kandelo => .None
+     }
+ }
+ 
+diff --git a/compiler/llvm/llvm_unit_entry.blood b/compiler/llvm/llvm_unit_entry.blood
+index fb1ca74..1025af8 100644
+--- a/compiler/llvm/llvm_unit_entry.blood
++++ b/compiler/llvm/llvm_unit_entry.blood
+@@ -56,7 +56,7 @@ priv fn entry_test_done_open_flags(target: LlvmTarget) -> Option<i32> {
+             .Some(std.os.O_WRONLY | LINUX_O_CREAT | LINUX_O_EXCL | LINUX_O_CLOEXEC | std.os.o_nofollow_for(true, .X86_64))
+         .Aarch64Linux | .Aarch64Android =>
+             .Some(std.os.O_WRONLY | LINUX_O_CREAT | LINUX_O_EXCL | LINUX_O_CLOEXEC | std.os.o_nofollow_for(true, .Aarch64))
+-        .X86_64Windows | .Aarch64Windows | .Wasm32Unknown | .Wasm32Wasi => .None
++        .X86_64Windows | .Aarch64Windows | .Wasm32Unknown | .Wasm32Wasi | .Wasm32Kandelo => .None
+     }
+ }
+ 
+diff --git a/compiler/llvm/llvm_unit_rt.blood b/compiler/llvm/llvm_unit_rt.blood
+index a4818e3..9762f50 100644
+--- a/compiler/llvm/llvm_unit_rt.blood
++++ b/compiler/llvm/llvm_unit_rt.blood
+@@ -380,6 +380,8 @@ priv fn write_unit_runtime(rt: RtInput, image: CrashImage) -> str fails { BodyGa
+     } else if target is LlvmTarget.Wasm32Wasi {
+         // Define write before the stderr helper would declare it as an external.
+         push_wasi_stdio(mut out)
++    } else if target is LlvmTarget.Wasm32Kandelo {
++        push_kandelo_libc_decls(mut out)
+     } else {
+         push_c_decls(
+             mut decls,
+diff --git a/compiler/llvm/runtime/export_frame.blood b/compiler/llvm/runtime/export_frame.blood
+index a71281b..739f9eb 100644
+--- a/compiler/llvm/runtime/export_frame.blood
++++ b/compiler/llvm/runtime/export_frame.blood
+@@ -297,7 +297,7 @@ priv fn write_mutex_unwind(mut out: str, link: str, target: LlvmTarget) {
+             out.push(DECL_FUTEX_WAKE_BY_ADDRESS_ALL_LINE)
+             out.push("\ndefine internal void @__blood_futex_wake_all(i64 %a) cold noinline #0 {\nentry:\n  %p = inttoptr i64 %a to ptr\n  call void @WakeByAddressAll(ptr %p)\n  ret void\n}\n\n")
+         }
+-        LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi => {
++        LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi | LlvmTarget.Wasm32Kandelo => {
+             out.push("define internal void @__blood_futex_wake_all(i64 %a) cold noinline #0 {\nentry:\n  ret void\n}\n\n")
+         }
+         .Aarch64Linux | .Aarch64Android => push_futex_syscall_wake_all(mut out, target, "98")
+diff --git a/compiler/llvm/runtime/wasm.blood b/compiler/llvm/runtime/wasm.blood
+index 5576cfd..0c95c4e 100644
+--- a/compiler/llvm/runtime/wasm.blood
++++ b/compiler/llvm/runtime/wasm.blood
+@@ -66,3 +66,25 @@ pub fn push_wasi_weak_libc_fallbacks(mut out: str) {
+     push_freestanding_reset_clone_stack(mut out, FreestandingCloneFree.Direct)
+     out.push("define weak void @_longjmp(ptr %env, i32 %val) noreturn #0 {\nentry:\n  call void @__blood_wasm_reset_clone_stack()\n  call void @llvm.trap()\n  unreachable\n}\n\n")
+ }
++
++/// Kandelo libc declarations for `wasm32-unknown-kandelo` `rt.ll`: Kandelo's musl defines every
++/// symbol, so the runtime unit declares them and defines no fallback. A weak definition here
++/// would win over the `libc.a` member and keep musl out of the link.
++pub fn push_kandelo_libc_decls(mut out: str) {
++    ensure_rt_decl(mut out, "@read", "declare i32 @read(i32, ptr, i32) nounwind")
++    ensure_rt_decl(mut out, "@write", "declare i32 @write(i32, ptr, i32) nounwind")
++    ensure_rt_decl(mut out, "@malloc", "declare noalias ptr @malloc(i32) nounwind")
++    ensure_rt_decl(mut out, "@free", "declare void @free(ptr) nounwind")
++    ensure_rt_decl(mut out, "@posix_memalign", "declare i32 @posix_memalign(ptr, i32, i32) nounwind")
++    ensure_rt_decl(mut out, "@calloc", "declare ptr @calloc(i32, i32) nounwind")
++    ensure_rt_decl(mut out, "@realloc", "declare ptr @realloc(ptr, i32) nounwind")
++    ensure_rt_decl(mut out, "@getenv", "declare ptr @getenv(ptr nocapture readonly) nounwind")
++    ensure_rt_decl(mut out, "@__errno_location", "declare ptr @__errno_location() nounwind")
++    ensure_rt_decl(mut out, "@printf", "declare i32 @printf(ptr nocapture readonly, ...) nounwind")
++    ensure_rt_decl(mut out, "@dprintf", "declare i32 @dprintf(i32, ptr nocapture readonly, ...) nounwind")
++    ensure_rt_decl(mut out, "@fflush", "declare i32 @fflush(ptr) nounwind")
++    ensure_rt_decl(mut out, "@dup2", "declare i32 @dup2(i32, i32) nounwind")
++    ensure_rt_decl(mut out, "@snprintf", "declare i32 @snprintf(ptr, i32, ptr nocapture readonly, ...) nounwind")
++    ensure_rt_decl(mut out, "@_exit", "declare void @_exit(i32) noreturn nounwind")
++    ensure_rt_decl(mut out, "@_longjmp", "declare void @_longjmp(ptr, i32) noreturn nounwind")
++}
+diff --git a/compiler/llvm/simd/lane_ops.blood b/compiler/llvm/simd/lane_ops.blood
+index 83aa0f2..0168efc 100644
+--- a/compiler/llvm/simd/lane_ops.blood
++++ b/compiler/llvm/simd/lane_ops.blood
+@@ -177,7 +177,7 @@ priv fn emit_lane_fma(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, dst: Opti
+     let av = load_lane_value(mut out, mut fe, ctx.c.f, args[0], ctx.vt, ctx.al)
+     let bv = load_lane_value(mut out, mut fe, ctx.c.f, args[1], ctx.vt, ctx.al)
+     let cv = load_lane_value(mut out, mut fe, ctx.c.f, args[2], ctx.vt, ctx.al)
+-    let is_wasm = ctx.c.target is .Wasm32Unknown || ctx.c.target is .Wasm32Wasi
++    let is_wasm = ctx.c.target is .Wasm32Unknown || ctx.c.target is .Wasm32Wasi || ctx.c.target is .Wasm32Kandelo
+     if is_wasm && ctx.parts.scalar is .F16 {
+         // Widen f16 -> f32 -> f64 (lossless) and round once via f64 -> f16 (__truncdfhf2):
+         // LLVM 21 promotes @llvm.fma.vNf16 through f32, which double-rounds (e.g.
+diff --git a/compiler/llvm/simd/movemask.blood b/compiler/llvm/simd/movemask.blood
+index 21b0d3a..af23e01 100644
+--- a/compiler/llvm/simd/movemask.blood
++++ b/compiler/llvm/simd/movemask.blood
+@@ -64,7 +64,7 @@ priv fn target_is_le_neon(t: LlvmTarget) -> bool {
+         | LlvmTarget.Aarch64Xros | LlvmTarget.Aarch64XrosSimulator
+         | LlvmTarget.Aarch64Watchos | LlvmTarget.Aarch64WatchosSimulator => true
+         LlvmTarget.X86_64MacOs | LlvmTarget.X86_64Linux | LlvmTarget.X86_64Windows
+-        | LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi => false
++        | LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi | LlvmTarget.Wasm32Kandelo => false
+     }
+ }
+ 
