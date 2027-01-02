@@ -4,7 +4,7 @@
  * WHY TypeScript: only the JavaScript host can hold a `WebAssembly.Module`,
  * and only `postMessage` gives one to another Worker. libc decides which
  * library a program loads and names it by the kernel's file version
- * (docs/program-extensions.md, side module mapping version 3).
+ * (docs/program-extensions.md, side module mapping).
  */
 import { decodeLibraryFacts, type LibraryFacts } from "./library-facts";
 import { computeForkModuleTemplateIdSync } from "./fork-module-state";

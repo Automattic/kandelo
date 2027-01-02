@@ -94,7 +94,7 @@ test("platform failures trap while replayed exceptions keep their behavior", asy
     expect(messages).toEqual([{ type: "ready", pid: 71 }]);
     expect(failure).toEqual({
       cause: "illegalInstruction",
-      message: expect.stringContaining("__wasm_dlopen_prepare bytes: memory range"),
+      message: expect.stringContaining("kernel_fork reached without complete wasm-fork-instrument"),
     });
   }
   expect(result.replayed).toEqual({ caught: true });

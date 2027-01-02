@@ -736,27 +736,6 @@ describe('integration: compile C program', () => {
     }
   }, 60_000);
 
-  it('refuses a new link that requests an ABI-56 host loader import', () => {
-    mkdirSync(TMP_DIR, { recursive: true });
-    const main = join(TMP_DIR, 'old-loader-main.c');
-    const output = join(TMP_DIR, 'old-loader-main.wasm');
-    try {
-      writeFileSync(main, `
-        #include <stddef.h>
-        __attribute__((import_module("env"), import_name("__wasm_dlerror")))
-        extern int __wasm_dlerror(char *, size_t);
-        int main(void) { char error[192]; return __wasm_dlerror(error, sizeof(error)); }
-      `);
-      const result = sdk(CC, [main, '-o', output]);
-      expect(result.exitCode).not.toBe(0);
-      expect(result.stderr).toContain('link inputs request the old ABI-56 loader');
-    } finally {
-      for (const file of [main, output]) {
-        if (existsSync(file)) unlinkSync(file);
-      }
-    }
-  }, 60_000);
-
   it('links a C++ program whose link command has -Werror', () => {
     mkdirSync(TMP_DIR, { recursive: true });
     const source = join(TMP_DIR, 'werror-link.cpp');

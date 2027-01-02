@@ -548,7 +548,6 @@ function completeForkWasm(options: {
   includeStaticRootTable?: boolean;
   staticRootCount?: number;
   includeUnwindTag?: boolean;
-  includeLegacyDlopenImport?: boolean;
   includeNativeStart?: boolean;
   abiVersion?: number;
   includeAbiMarker?: boolean;
@@ -583,17 +582,6 @@ function completeForkWasm(options: {
   const emptyType = internType([], [], pointerWidth);
   const funcImports: FuncImport[] = [
     { module: "kernel", name: "kernel_fork", typeIdx: kernelForkType },
-    ...(options.includeLegacyDlopenImport === true
-      ? [{
-          module: "env",
-          name: "__wasm_dlopen",
-          typeIdx: internType(
-            ["ptr", "i32", "ptr", "i32", "i32"],
-            ["i32"],
-            pointerWidth,
-          ),
-        }]
-      : []),
     ...WPK_FORK_REQUIRED_IMPORTS
       .filter(({ name }) => !options.omitRuntimeImports?.includes(name))
       .map((requirement) => ({
@@ -1519,15 +1507,6 @@ describe("wasm artifact policy helpers", () => {
     expect(artifactPolicyFailures(wasm, {
       expectedAbi: ABI_VERSION,
     })).toContain(`ABI ${ABI_VERSION - 1}, expected ${ABI_VERSION}`);
-  });
-
-  it("does not let a reentrant legacy loader import carry the ABI 43 safety claim", () => {
-    const wasm = completeForkWasm({ includeLegacyDlopenImport: true });
-    expect(hasCompleteForkInstrumentation(wasm)).toBe(false);
-    expect(artifactPolicyFailures(wasm)).toContain(
-      "ABI 43 fork artifact retains reentrant env.__wasm_dlopen; " +
-        "rebuild and reinstrument it with the staged loader lowering",
-    );
   });
 
   it("does not let a native start section carry the ABI 43 safety claim", () => {

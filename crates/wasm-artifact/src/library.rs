@@ -11,7 +11,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-use wasm_posix_program_abi::program_extensions::{loader_v1, loader_v2, memory_group_growth_v1, memory_group_v3};
+use wasm_posix_program_abi::program_extensions::{loader_v3 as loader, memory_group_growth_v1, memory_group_v3};
 use wasmparser::{BinaryReader, DataKind, Dylink0Subsection, Export, ExportSectionReader, ExternalKind, KnownCustom, Parser, Payload, SymbolFlags};
 
 use crate::condense::{Condensed, Cursor, EXPORT, START, Source, condense_library, put_var_u32};
@@ -77,9 +77,8 @@ pub struct Library {
     pub record: Result<Vec<u8>, Refusal>,
 }
 
-/// Read the library `source` for a program that brings the library loader of
-/// version `loader`.
-pub fn read(source: &(impl Source + ?Sized), loader: u8) -> Result<Library, FactsError> {
+/// Read the library `source`.
+pub fn read(source: &(impl Source + ?Sized)) -> Result<Library, FactsError> {
     let copy = condense_library(source)?;
     let module = &copy.module[..];
     let facts = read_artifact_facts(module)?;
@@ -115,12 +114,12 @@ pub fn read(source: &(impl Source + ?Sized), loader: u8) -> Result<Library, Fact
     let Some(dylink) = dylink else {
         return Err(FactsError("not a shared library (no dylink.0 section)".into()));
     };
-    let bindings = bindings(&facts, &dylink, loader);
-    let too_many = |count: usize| count > loader_v1::MAX_IMPORTS as usize;
+    let bindings = bindings(&facts, &dylink);
+    let too_many = |count: usize| count > loader::MAX_IMPORTS as usize;
     let record = match indexes[..] {
         _ if too_many(dylink.needed.len()) || too_many(bindings.len()) => Err(Refusal::Invalid),
         [] => Err(Refusal::NotExecutable),
-        [index] => Ok(record(&facts, &dylink, &bindings, index, loader)),
+        [index] => Ok(record(&facts, &dylink, &bindings, index)),
         _ => Err(Refusal::Invalid),
     };
 
@@ -322,19 +321,18 @@ fn read_dylink<'a>(reader: wasmparser::Dylink0SectionReader<'a>) -> Result<Dylin
 }
 
 /// The imports that libc finds for the library, by their place among all
-/// imports, and how each is bound (`loader_v1::program_binding`).
-fn bindings(facts: &ArtifactFacts, dylink: &Dylink<'_>, loader: u8) -> Vec<(usize, u32)> {
-    let rule = if loader == 1 { loader_v1::program_binding } else { loader_v2::program_binding };
+/// imports, and how each is bound (`loader_v3::program_binding`).
+fn bindings(facts: &ArtifactFacts, dylink: &Dylink<'_>) -> Vec<(usize, u32)> {
     facts.import_descriptors.iter().enumerate().filter_map(|(index, import)| {
-        let kind = rule(&import.module, &import.name,
+        let kind = loader::program_binding(&import.module, &import.name,
             import.kind == DescriptorKind::Function, import.kind == DescriptorKind::Global)?;
-        let weak = if dylink.weak.contains(import.name.as_str()) { loader_v1::BIND_WEAK } else { 0 };
+        let weak = if dylink.weak.contains(import.name.as_str()) { loader::BIND_WEAK } else { 0 };
         Some((index, kind | weak))
     }).collect()
 }
 
 fn record(
-    facts: &ArtifactFacts, dylink: &Dylink<'_>, bindings: &[(usize, u32)], index: &[u8], loader: u8,
+    facts: &ArtifactFacts, dylink: &Dylink<'_>, bindings: &[(usize, u32)], index: &[u8],
 ) -> Vec<u8> {
     let word = |out: &mut Vec<u8>, value: usize| out.extend((value as u32).to_le_bytes());
     let name = |out: &mut Vec<u8>, name: &str| {
@@ -352,10 +350,7 @@ fn record(
     for (import, kind) in bindings {
         let import = &facts.import_descriptors[*import];
         word(&mut out, *kind as usize);
-        // Since version 2 a row says which module it is from.
-        if loader != 1 {
-            name(&mut out, &import.module);
-        }
+        name(&mut out, &import.module);
         name(&mut out, &import.name);
     }
     out.extend(index);

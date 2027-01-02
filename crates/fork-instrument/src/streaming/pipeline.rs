@@ -73,8 +73,6 @@ struct Components<'a> {
 }
 
 struct ForkComponents {
-    loader: NativeLegacyLoader,
-    loader_activation: Option<NativeLoaderActivation>,
     entries: EntryBoundaries,
     abi_marker: AbiMarker,
     sinks: SinkEntry,
@@ -88,8 +86,7 @@ struct ForkComponents {
 
 impl<'a> NativePipeline<'a> {
     /// Freeze every import, helper, source mapping and module definition before
-    /// writing output. The closure must include any legacy loader imports;
-    /// generated driver capture is planned in its own small source domain.
+    /// writing output.
     pub fn plan(
         scan: Scan<'a>,
         reaching: ReachingPlan,

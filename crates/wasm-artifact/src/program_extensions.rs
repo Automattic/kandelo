@@ -6,27 +6,19 @@ use wasm_posix_program_abi::program_extensions::{
     clock_v1 as clock, extension_import, is_extension_import_name, kgpu_v2 as kgpu2, klog_v1 as klog,
     stack_v2 as stack,
     memory_group_growth_v1 as growth, stat_cache_v1 as stat_cache,
-    loader_v1 as loader, loader_v2 as loader2, loader_v3 as loader3, psync_v1 as psync, stack_fault_v1 as stack_fault,
+    loader_v3 as loader, psync_v1 as psync, stack_fault_v1 as stack_fault,
     fork_tables_v1 as fork_tables, memgroup_v1 as memgroup, syscall_submit_v1 as syscall_submit,
     syscall_submit_v2 as syscall_submit2,
     fork_resume_v1 as fork_resume, continuation_resume_v3 as continuation_resume,
     continuation_library_v1 as continuation_library, fork_functions_v1 as fork_functions,
-    ABI56_LOADER_IMPORTS, RESERVED_MODULE_PREFIX,
+    RESERVED_MODULE_PREFIX,
 };
-
-pub fn uses_abi56_loader(facts: &ArtifactFacts) -> bool {
-    facts.function_import_entries.iter().any(|entry| {
-        entry.module == "env" && ABI56_LOADER_IMPORTS.contains(&entry.name.as_str())
-    })
-}
 
 pub const IMPLEMENTED: &[&str] = &[
     stack::MODULE,
     klog::MODULE,
     kgpu2::MODULE,
     loader::MODULE,
-    loader2::MODULE,
-    loader3::MODULE,
     psync::MODULE,
     stat_cache::MODULE,
     stack_fault::MODULE,
@@ -293,21 +285,9 @@ pub fn declares_psync(bytes: &[u8]) -> bool {
     false
 }
 
-/// The version of the process-owned loader (`kandelo.loader.v<N>`) that the
-/// program imports. Admission refuses one that imports two.
-pub fn loader_version(facts: &ArtifactFacts) -> Option<u8> {
-    let imports = |module: &str, name: &str| {
-        facts.function_import_entries.iter().any(|entry| entry.module == module && entry.name == name)
-    };
-    if imports(loader3::MODULE, loader3::IMPORT) {
-        Some(3)
-    } else if imports(loader2::MODULE, loader2::IMPORT) {
-        Some(2)
-    } else if imports(loader::MODULE, loader::IMPORT) {
-        Some(1)
-    } else {
-        None
-    }
+/// Whether the program can load libraries: libc's loader is in it.
+pub fn loads_libraries(facts: &ArtifactFacts) -> bool {
+    facts.function_import_entries.iter().any(|entry| entry.module == loader::MODULE && entry.name == loader::IMPORT)
 }
 
 /// Whether the host generates the code that resumes the program's guest-local
@@ -330,24 +310,6 @@ pub fn suspends_continuations(facts: &ArtifactFacts) -> bool {
 
 pub fn describe_failures(facts: &ArtifactFacts, supported: &[&str]) -> Vec<String> {
     let mut failures = Vec::new();
-    let imports_module = |module: &str| {
-        facts.function_import_entries.iter().any(|entry| entry.module == module)
-    };
-    let loaders: Vec<&str> = [loader::MODULE, loader2::MODULE, loader3::MODULE]
-        .into_iter()
-        .filter(|module| imports_module(module))
-        .collect();
-    let process_loader = !loaders.is_empty();
-    if uses_abi56_loader(facts) && process_loader {
-        failures.push("artifact mixes the ABI-56 loader with the process-owned loader".into());
-    }
-    // One loader version decides how the host binds every side module the
-    // program maps (by export name in v1, by table slot since v2), so a
-    // program declaring two has no single meaning.
-    if loaders.len() > 1 {
-        failures.push(format!("artifact mixes {}", loaders.join(" with ")));
-    }
-
     if declares_fork_tables(facts) && supported.contains(&fork_tables::MODULE) {
         describe_fork_tables_failures(facts, &mut failures);
     }
@@ -572,39 +534,24 @@ mod tests {
         }
     }
 
-    /// A program imports one loader version, as it imports one loader.
     #[test]
-    fn loader_versions_and_the_abi56_loader_are_never_mixed() {
-        let signature = "(func (param i32 i32 i32) (result i32))";
-        let module = |imports: &[(&str, &str)]| {
-            let imports: String = imports
-                .iter()
-                .map(|(module, name)| format!(r#"(import "{module}" "{name}" {signature})"#))
-                .collect();
-            let bytes = wat::parse_str(format!("(module {imports} (memory 1))")).unwrap();
-            describe_failures(&read_artifact_facts(&bytes).unwrap(), IMPLEMENTED)
+    fn a_program_loads_libraries_through_one_interface() {
+        let failures = |module: &str, name: &str| {
+            let bytes = wat::parse_str(format!(
+                r#"(module (import "{module}" "{name}" (func (param i32 i32 i32) (result i32))) (memory 1))"#
+            ))
+            .unwrap();
+            let facts = read_artifact_facts(&bytes).unwrap();
+            assert_eq!(loads_libraries(&facts), module == loader::MODULE && name == loader::IMPORT);
+            describe_failures(&facts, IMPLEMENTED)
         };
-        for accepted in [&[(loader::MODULE, loader::IMPORT)][..], &[(loader2::MODULE, loader2::IMPORT)], &[(loader3::MODULE, loader3::IMPORT)]] {
-            assert!(module(accepted).is_empty(), "{accepted:?}");
+        assert_eq!(failures(loader::MODULE, loader::IMPORT), Vec::<String>::new());
+        // Retired with program ABI 57.
+        for version in [1, 2] {
+            let (module, name) = (format!("kandelo.loader.v{version}"), format!("__kandelo_map_module_v{version}"));
+            assert!(!failures(&module, &name).is_empty(), "{module}");
+            assert!(!failures(loader::MODULE, &name).is_empty(), "{name}");
         }
-        let mixed = module(&[(loader::MODULE, loader::IMPORT), (loader2::MODULE, loader2::IMPORT)]);
-        assert_eq!(mixed, [format!("artifact mixes {} with {}", loader::MODULE, loader2::MODULE)]);
-        let mixed = module(&[(loader2::MODULE, loader2::IMPORT), (loader3::MODULE, loader3::IMPORT)]);
-        assert_eq!(mixed, [format!("artifact mixes {} with {}", loader2::MODULE, loader3::MODULE)]);
-        for process in [
-            (loader::MODULE, loader::IMPORT),
-            (loader2::MODULE, loader2::IMPORT),
-            (loader3::MODULE, loader3::IMPORT),
-        ] {
-            let failures = module(&[process, ("env", "__wasm_dlopen")]);
-            assert!(
-                failures.iter().any(|failure| failure.contains("mixes the ABI-56 loader")),
-                "{process:?}: {failures:?}"
-            );
-        }
-        // Each version supplies only its own import.
-        assert!(!module(&[(loader2::MODULE, loader::IMPORT)]).is_empty());
-        assert!(!module(&[(loader::MODULE, loader2::IMPORT)]).is_empty());
     }
 
     #[test]

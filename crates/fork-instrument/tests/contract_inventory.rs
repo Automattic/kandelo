@@ -53,7 +53,7 @@ fn inventories_gc_and_exception_modules_without_decoding_code_bodies() {
     let inventory = parse_contract("i32", "(memory 1)");
     assert_eq!(
         inventory.to_string(),
-        "0\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t0\t0\t0\t0"
+        "0\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t0\t0\t0"
     );
 }
 
@@ -71,7 +71,7 @@ fn inventories_the_side_module_fork_entry() {
     assert_eq!(inventory.imports_side_fork, 1);
     assert_eq!(
         inventory.to_string(),
-        "0\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t0\t0\t0\t0"
+        "0\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t0\t0\t0"
     );
 }
 
@@ -375,7 +375,7 @@ fn cli_contract_inventory_emits_only_the_stable_tsv_row() {
     );
     assert_eq!(
         String::from_utf8(output.stdout).expect("UTF-8 inventory"),
-        "0\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t0\t0\t0\t0\n"
+        "0\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t0\t0\t0\n"
     );
     assert!(output.stderr.is_empty());
 
@@ -469,23 +469,6 @@ fn cli_reserved_import_inventory_emits_typed_rows() {
         )
     );
     assert!(output.stderr.is_empty());
-}
-
-#[test]
-fn inventories_the_reentrant_legacy_loader_import() {
-    let bytes = wat::parse_str(
-        contract_wat("i32", "(memory 1)").replace(
-            r#"(import "kernel" "kernel_fork"
-            (func $kernel_fork (param i32) (result i32)))"#,
-            r#"(import "kernel" "kernel_fork"
-                 (func $kernel_fork (param i32) (result i32)))
-               (import "env" "__wasm_dlopen"
-                 (func (param i32 i32 i32 i32 i32) (result i32)))"#,
-        ),
-    )
-    .expect("compile legacy loader inventory WAT");
-    let inventory = fork_contract_inventory(&bytes).expect("inventory legacy loader");
-    assert_eq!(inventory.legacy_dlopen, 1);
 }
 
 #[test]

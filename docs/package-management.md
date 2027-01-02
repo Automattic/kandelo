@@ -1159,7 +1159,7 @@ imports through `GOT.func` or `GOT.mem` must be an export of the program, or
 `dlopen` fails ("unresolved side module binding: <symbol>: <library>", from
 libc's loader as it binds the module's imports). wasm-ld gives each exported
 symbol a row in the program's dynamic symbol index, and the loader binds from
-that row ([side module mapping version 2](program-extensions.md#side-module-mapping-version-2)). A static program links
+that row ([side module mapping](program-extensions.md#side-module-mapping)). A static program links
 only the libc members it calls, so it must be linked with
 `-Wl,-u,<symbol> -Wl,--export=<symbol>` for each. Three pieces make that hold
 (`tools/xtask/src/side_module_imports.rs`):
@@ -1185,7 +1185,7 @@ only the libc members it calls, so it must be linked with
   library without its pkg-config file (LÖVE, the SDL2 playground, ScummVM's
   `sdl2-config` shim) turns the resolver's list into the same flags.
 - **The check.** After a program package builds, the resolver fails it when one
-  of its programs imports the SDK's dynamic loader (`env.__wasm_dlopen`) and
+  of its programs can load libraries (it imports `kandelo.loader.v3`) and
   does not export every symbol of every list in its closure, naming the program
   and the missing symbols. A program that cannot `dlopen` (ffmpeg and ffprobe
   beside ffplay) is not checked. ScummVM checks its own engine plugins the same

@@ -254,11 +254,6 @@ fn visit_fixed_targets(scan: &Scan<'_>, mut visit: impl FnMut(FixedTarget)) -> R
             .map(|(idx, _)| idx as u32),
     );
 
-    // Kandelo executables export their table. Report its initial binding and
-    // expose that assumption. The dynamic linker can install fresh entries.
-    if let (Some(table), _) = crate::call_graph::runtime_table_exports(scan) {
-        unresolved.insert(table);
-    }
     let exported: BTreeSet<_> = scan
         .exports
         .iter()

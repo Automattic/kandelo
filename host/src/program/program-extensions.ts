@@ -8,6 +8,3 @@ import { FORK_FUNCTIONS_DECLARATION, FORK_FUNCTIONS_MODULE } from "../generated/
 export const DECLARATION_IMPORTS: WebAssembly.Imports = {
   [FORK_FUNCTIONS_MODULE]: { [FORK_FUNCTIONS_DECLARATION]: () => {} },
 };
-
-/** A version of the process-owned loader interface (`kandelo.loader.v<N>`). */
-export type LoaderVersion = 1 | 2 | 3;

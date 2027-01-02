@@ -58,8 +58,7 @@ fn emit_mode(input: &[u8], state: State, staging_wide: bool) -> Vec<u8> {
     )
     .unwrap();
     let mut inputs = RuntimeInputs::default();
-    let loader_plan = LegacyLoaderPlan::reserve(&scan, &mut inputs, 7, Default::default()).unwrap();
-    let first_constructors = 7 + loader_plan.helper_count();
+    let first_constructors = 7;
     if staging_wide {
         assert_eq!(scan.types.as_ref().memory_count(), 0);
         inputs.imports.push(PlannedImport {
@@ -108,7 +107,6 @@ fn emit_mode(input: &[u8], state: State, staging_wide: bool) -> Vec<u8> {
         1 << 20,
     )
     .unwrap();
-    let loader = loader_plan.freeze(&scan, &imports, &mut module).unwrap();
     let gc = gc
         .freeze(&scan, &plan, &imports, runtime.indices(), &mut module)
         .unwrap();
@@ -198,7 +196,6 @@ fn emit_mode(input: &[u8], state: State, staging_wide: bool) -> Vec<u8> {
     });
     let mut parts = vec![
         runtime.function_declarations(),
-        loader.declarations(),
         constructors.declarations(),
         gc.declarations(),
         exception.declarations(),
@@ -237,7 +234,6 @@ fn emit_mode(input: &[u8], state: State, staging_wide: bool) -> Vec<u8> {
     }
     let mut transform = Provider {
         identities,
-        loader,
         first_constructors,
         runtime,
         plan,

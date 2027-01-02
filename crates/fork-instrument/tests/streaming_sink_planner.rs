@@ -157,7 +157,6 @@ fn native_sink_planner_keeps_unresolved_external_dispatch_open() {
 fn native_sink_planner_declines_unsupported_normalization_without_a_partial_proof() {
     for extra in [
         r#"(import "env" "__wasm_longjmp" (func))"#.to_owned(),
-        r#"(import "env" "__wasm_dlopen" (func))"#.to_owned(),
         "(tag)".repeat(63),
     ] {
         let bytes = wat::parse_str(format!(

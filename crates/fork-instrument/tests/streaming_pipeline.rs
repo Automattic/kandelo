@@ -158,17 +158,6 @@ fn closure_boundary_and_process_memory_inputs_are_checked() {
             .unwrap();
         assert!(error.to_string().contains(expected), "{error:#}");
     }
-    let input = wat::parse_str(
-        r#"(module
-        (import "env" "__wasm_dlopen" (func (param i32 i32) (result i32))))"#,
-    )
-    .unwrap();
-    let scan = scan_module(&input).unwrap();
-    let reaching = scan.reaching_from_seeds([], false).unwrap();
-    let error = NativePipeline::plan(scan, reaching, Default::default(), Default::default())
-        .err()
-        .unwrap();
-    assert!(error.to_string().contains("omits a legacy loader boundary"));
 }
 
 #[test]

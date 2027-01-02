@@ -145,7 +145,7 @@ describe.skipIf(!hasSysroot || !hasKernel || !existsSync(CC))("SDK plugin module
   });
 
   it("provides the program's symbols and the libc it links, but not the platform glue", { timeout: 60_000 }, () => {
-    // Since kandelo.loader.v2, -rdynamic symbols are rows of the program's dynamic
+    // -rdynamic symbols are rows of the program's dynamic
     // symbol index, which plugins bind from, and not Wasm exports.
     const names = [...programProvidedSymbols(readFileSync(host))];
     for (const name of ["host_callback", "host_scale", "printf", "dlopen", "dlsym"]) {
@@ -191,7 +191,7 @@ describe.skipIf(!hasSysroot || !hasKernel || !existsSync(CC))("SDK plugin module
   // way. Position-independent compiles therefore keep hidden visibility.
   it("a C++ plugin uses its own inline, virtual and template definitions when the program has none", { timeout: 120_000 }, async () => {
     const pluginCxx = buildPlugin("plugin-cxx.cpp", CXX, ["-O0", "-fno-rtti"]);
-    const own = new Set(exports(pluginCxx));
+    const own = programProvidedSymbols(readFileSync(pluginCxx));
     const fromProgram = WebAssembly.Module.imports(new WebAssembly.Module(readFileSync(pluginCxx)))
       .filter((i) => i.module === "env" && i.kind === "function")
       .map((i) => i.name);

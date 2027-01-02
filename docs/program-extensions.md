@@ -687,22 +687,24 @@ rights) is recorded under `wire` in `abi/program-extensions.json`. A change to
 it fails `cargo xtask program-extensions --check` until the record is
 regenerated, so it shows in review as the ABI change it is.
 
-## Side module mapping version 1
+## Side module mapping
 
-An executable that can open a named side module declares
-`kandelo.loader.v1.__kandelo_map_module_v1`. Its arguments are a pointer
-to a request in process memory, a byte length and an action. Its result
-is an i32. Four pointer-width words form each request; actions 1 to 6
-are defined.
+An executable that can open a named side module, or is linked against shared
+libraries, declares `kandelo.loader.v3.__kandelo_map_module_v3`. Its arguments
+are a pointer to a request in process memory, a byte length and an action. Its
+result is an i32. Four pointer-width words form each request.
 
 | Action | Request words | Result |
 | --- | --- | --- |
 | Inspect (1) | Module bytes, byte count, response buffer, capacity | Encoded byte count or negative error |
 | Map (2) | Module bytes, byte count, guest mapping record, table high-water mark | Staged mapping token or negative error |
-| Advance (3) | Token and three output words | Positive table slot to call, zero when finished, or negative error |
+| Advance (3) | Token and three output words; the second is a flag on entry | Positive table slot to call, zero when finished, or negative error |
 | Retire (4) | Guest mapping record and three reserved words | Zero on retirement or negative error |
 | Reason (5) | Buffer, capacity, two reserved words | Copied length, or zero when no refusal is pending |
 | TLS base (6) | Guest mapping record and three words; the second receives the base | Zero, or `-ENOENT` when the calling thread has no block for the module |
+| Inspect version (7) | Version, response buffer, capacity, zero | Inspect's encoded byte count, with the buffer filled when it fits, or `-ENOENT` when this Worker holds no such module |
+| Map version (8) | Version, zero, guest mapping record, table high-water mark | As Map |
+| Name version (9) | Version, path, path length, zero | Zero, or a negative error; libc ignores both |
 
 A negative result is a negated errno. `ENOEXEC` means the module is
 not a Kandelo side module for the program's pointer width.
@@ -711,8 +713,11 @@ but lacks the instrumenter's table barriers
 ([fork instrumentation](fork-instrumentation.md#fork-sinks-and-compiler-facts)).
 Libc's `dlerror()` names both causes.
 
-Inspection returns the module's needed names, import rows and symbol
-index in one transfer. Libc selects providers and builds a binding
+Versions 1 and 2, and the host's own `dlopen` before them
+(`env.__wasm_dlopen` and its relatives), were removed with program ABI 57.
+
+**Mapping.** Inspection returns the module's needed names, import rows and
+symbol index in one transfer. Libc selects providers and builds a binding
 vector before calling Map. The stable record contains addresses for
 the binding and dependency vectors, their counts and the nonzero
 mapping generation. Libc calls initializer slots from Wasm. Advance
@@ -720,60 +725,37 @@ returns the memory and table bases and tracks the table high-water
 mark across Workers. Retire releases the process-selected mapping
 after libc has applied its lifetime rules and called finalizers.
 
-Reason copies the host's account of why it refused this Worker's last
-Inspect, Map or Advance (a module the engine can't compile, a grouped
+**Reasons.** Reason copies the host's account of why it refused this Worker's
+last Inspect, Map or Advance (a module the engine can't compile, a grouped
 process's missing variant, a variant naming other bytes, a link on the
-variant's path) into the buffer, and clears it. The text is truncated at a UTF-8 boundary to capacity minus one and
+variant's path) into the buffer, and clears it. The text is truncated at a UTF-8
+boundary to capacity minus one and
+always NUL-terminated; the result counts the bytes before the NUL. The
+host clears a pending reason at the next Inspect or Map, so a reason never outlives
 always NUL-terminated; the result counts the bytes before the NUL. The
 host clears a pending reason at the next Inspect or Map, so a reason never outlives
 the refusal it explains. Libc's `dlerror` uses it when it is nonempty and
 appends the library's path when the reason does not name it.
 
-TLS base answers the calling thread's thread-local block for a mapped
-module: the base the loader gave this thread (in a fork child, the
-forking thread's). `dlsym` of a thread-local symbol adds the symbol's
+**Thread-local variables.** TLS base answers the calling thread's thread-local
+block for a mapped module: the base the loader gave this thread (in a fork
+child, the forking thread's). `dlsym` of a thread-local symbol adds the symbol's
 offset to it, so each thread names its own object, as POSIX requires.
 
-Both actions are additive within ABI 56. An older host answers either
-with `-EINVAL`; libc then keeps its generic "side module mapping failed"
-message, and `dlsym` of a thread-local symbol fails with "no thread-local
-block for symbol".
+**Symbols come from the dynamic symbol index only.** The SDK links
+executables and libraries with `--kandelo-table-bound-dynsym`, so the symbols
+that a library offers, or that `-rdynamic` selects, have rows in the module's
+dynamic symbol index (table slot or address) and no Wasm exports. The host binds a side module import that the
+executable provides to the function in that row's table slot. A row that a side
+module provides is bound to its Wasm export when there is one, and otherwise to
+the function in the row's table slot.
 
-The extension preserves the base program ABI. The runtime still
-recognizes artifacts using the ABI-56 host loader imports. SDK links
-refuse those imports in new executables. Artifacts may declare one
-loader interface. The host rejects mixed interfaces before execution.
-
-New links use [version 3](#side-module-mapping-version-3); the SDK
-linker allowance no longer offers version 1 or 2. The host keeps serving
-version 1 for programs already built with it. **Removal condition:**
-remove version 1 once no supported package artifact imports
-`kandelo.loader.v1`.
-
-## Side module mapping version 2
-
-An executable that can open a named side module declares
-`kandelo.loader.v2.__kandelo_map_module_v2`. It has version 1's
-signature, actions 1 to 6, request words, results and errors. Three
-things differ.
-
-**Executable symbols come from the dynamic symbol index only.** The SDK
-links every loader-capable executable with
-`--kandelo-table-bound-dynsym`, so the symbols `-rdynamic` selects have
-rows in the program's dynamic symbol index (table slot or address) and
-no Wasm exports. The host binds a side module import that the
-executable provides to the function in that row's table slot. It never
-looks an executable symbol up by export name. Version 1 binds by export
-name, including in a fork child, so its programs keep their exports.
-
-**Inspect rows name their import module.** A version 1 row is the
-binding kind (`u32`), then the name (`u32` length plus one, bytes,
-NUL). A version 2 row is the kind, the import module in the same
-length-prefixed form, then the name. Rows cover `env` functions,
-`GOT.func` and `GOT.mem` as in version 1, plus function imports from any
-module that is neither `env`, `GOT.*` nor a `kandelo.*` extension; the
-host supplies the extension modules itself. Those provided-module rows
-always bind directly (`loader_v2::program_binding`).
+**Inspect rows name their import module.** A row is the binding kind (`u32`),
+then the import module and the name, each as a `u32` length plus one, the bytes
+and a NUL. Rows cover `env` functions, `GOT.func` and `GOT.mem`, and function
+imports from any module that is neither `env`, `GOT.*` nor a `kandelo.*`
+extension; the host supplies the extension modules itself. Those
+provided-module rows always bind directly (`loader_v3::program_binding`).
 
 **Libraries can declare the import modules they provide.** The dynamic
 symbol index (custom section `kandelo.dynsym.v1`, and the copy the
@@ -785,13 +767,12 @@ a `u32` count, then that many NUL-terminated names. Each name is an
 import module that is neither `env`, `GOT.*` nor `kandelo.*`. wasm-ld
 writes `KDS2` only for a link given
 `--kandelo-provide-import-module=<name>`, and refuses that flag on a
-link that writes no index. Every other link writes `KDS1`, which a
-version 1 libc still reads. `loader_v2::INDEX_*` holds the layout
-constants; libc reads them from the generated
-`libc/glue/kandelo-loader-wire.h`.
+link that writes no index. Every other link writes `KDS1`.
+`loader_v3::INDEX_*` holds the layout constants; libc reads them from the
+generated `libc/glue/kandelo-loader-wire.h`.
 
-Libc resolves an `env` row as before: the executable, then
-`RTLD_GLOBAL` modules, then the module's own dependency scope. A row
+Libc resolves an `env` row in the executable, then in `RTLD_GLOBAL`
+modules, then in the module's own dependency scope. A row
 from another module `M` is searched in the same order, but libc only
 considers modules whose index lists `M`. An unresolved strong row fails
 `dlopen()` with `unresolved side module binding: M.name: <library>`,
@@ -803,20 +784,6 @@ functions in the `napi` import module, and the `spidermonkey-node`
 executable links with `--kandelo-provide-import-module=napi`, so an
 addon built with stock headers by node-gyp loads unchanged.
 
-A program imports exactly one loader version. Native admission and the
-host refuse an artifact that imports two versions, or any with the
-ABI-56 host loader imports. The host answers `-EINVAL` to a request
-through a version the program did not import.
-
-**Removal condition:** remove version 2 once no supported package artifact
-imports `kandelo.loader.v2`.
-
-## Side module mapping version 3
-
-An executable that can open a named side module declares
-`kandelo.loader.v3.__kandelo_map_module_v3`. It has version 2's
-signature, actions, rows and index formats. Three things differ.
-
 **A library the host already compiled is mapped without its bytes.** The
 kernel gives each content of a file a version, a number it never uses
 again for other content. `fcntl(fd, F_KANDELO_FILE_VERSION)` (command
@@ -825,12 +792,6 @@ one that not everyone may read, or one in a host directory that has just
 changed. The host keeps one
 compiled module per version and gives a new process those it holds, so
 libc asks for the version before it reads the file.
-
-| Action | Request words | Result |
-| --- | --- | --- |
-| Inspect version (7) | Version, response buffer, capacity, zero | Inspect's encoded byte count, with the buffer filled when it fits, or `-ENOENT` when this Worker holds no such module |
-| Map version (8) | Version, zero, guest mapping record, table high-water mark | As Map |
-| Name version (9) | Version, path, path length, zero | Zero, or a negative error; libc ignores both |
 
 After `-ENOENT` libc reads the file and uses Inspect and Map. If the version
 is still the same after the read, it calls Name version, so that later
@@ -845,27 +806,19 @@ translation. It keeps the library's import rows and symbol index, so the
 answers are the same. Name version then only names the file: the kernel
 worker finds and compiles its translation itself.
 
-**libc runs constructors itself.** Advance takes a flag in its second word.
-With 1, it finishes the mapping without the module's constructors. A
+**libc runs constructors itself.** With 1 as its flag, Advance finishes the
+mapping without the module's constructors. A
 library lists them in its symbol index as `__wasm_call_ctors`, and libc
 calls that slot when the host is done with the module. A constructor
 may therefore start threads and fork. For the libraries a program was linked
 against, libc calls the constructors after all libraries and the program are
 bound, so a constructor can use a function or variable that the program
-defines for the library. The host still runs the constructors of a library
-without that row, as in version 2: until December 2026 only table-bound
-libraries had it.
-
-**Side module functions bind through table slots too.** The host binds a
-row that a side module provides to its Wasm export when there is one, and
-otherwise to the function in the row's table slot. wasm-ld writes a library
-without exports for its indexed symbols when given
-`--kandelo-table-bound-dynsym` with `-shared`. Programs on version 1 or 2
-cannot load such a library.
+defines for the library. The host runs the constructors of a library
+without that row.
 
 ### Programs linked against libraries
 
-A program linked against shared libraries imports version 3 and nothing from
+A program linked against shared libraries imports the loader and nothing from
 its libraries. wasm-ld writes a `kandelo_dynlink` data segment, which libc
 reads and fills in before any library or program constructor runs:
 `__wasm_call_ctors` calls libc's `__kandelo_start_libraries` before the first

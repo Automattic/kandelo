@@ -5,12 +5,12 @@ T	forker	_ZTSFivE
 C	forker	0	kernel_fork
 D	forker	0	1
 F	direct	0	E	0	direct
-C	direct	0	__wasm_dlsym
+C	direct	0	__kandelo_map_module_v3
 S	direct	1	i32->i64	icall	_ZTSFxiE
 C	direct	2	forker
 D	direct	0	3
 F	plugin	0	E	0	plugin
-C	plugin	0	__wasm_dlsym
+C	plugin	0	__kandelo_map_module_v3
 S	plugin	1	i32->i64	icall	_ZTSFxiE
 D	plugin	0	2
 F	_start	0	E	0	_start

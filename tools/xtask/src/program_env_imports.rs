@@ -185,7 +185,7 @@ mod tests {
         let allowed = allowed_env_imports();
         let bytes = module(
             &[
-                ("env", "__wasm_dlopen"),
+                ("env", "__wasm_posix_vm_interrupt_after"),
                 ("env", abi::WPK_FORK_REQUIRED_IMPORTS[0].name),
                 ("kernel", "kernel_fork"),
             ],
@@ -197,7 +197,7 @@ mod tests {
     #[test]
     fn a_library_function_left_as_an_import_is_reported() {
         let allowed = allowed_env_imports();
-        let bytes = module(&[("env", "re_compile_pattern"), ("env", "__wasm_dlsym")], false);
+        let bytes = module(&[("env", "re_compile_pattern"), ("env", "__wasm_posix_vm_interrupt_after")], false);
         assert_eq!(
             survey(&bytes, &allowed),
             Ok(Survey::Program { undeclared: vec!["re_compile_pattern".into()] })

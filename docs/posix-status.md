@@ -144,7 +144,7 @@ shared input consumes no more of it than upstream musl does.
 | `F_DUPFD` | Full | Lowest fd >= arg. FD_CLOEXEC cleared. A negative arg, or one not below the `RLIMIT_NOFILE` soft limit, is EINVAL: POSIX bounds it by `{OPEN_MAX}`, which for a process is its `RLIMIT_NOFILE` soft limit; EMFILE means no free descriptor at or above a valid arg. The same rule applies to `F_DUPFD_CLOEXEC` and `F_DUPFD_CLOFORK`. |
 | `F_DUPFD_CLOEXEC` | Full | Atomic dup + set FD_CLOEXEC. |
 | `F_DUPFD_QUERY` | Full (Linux extension) | Returns 1 for two descriptors sharing one computer-wide open-file identity, 0 for independent descriptions, and EBADF for either invalid descriptor. Does not compare paths, inodes or reusable local table slots. |
-| `F_KANDELO_FILE_VERSION` | Kandelo only, private to libc | Returns the version that names an open regular file's content, or 0 when it has none to give. libc's loader uses it to find a library the host already compiled ([side module mapping version 3](program-extensions.md#side-module-mapping-version-3)). |
+| `F_KANDELO_FILE_VERSION` | Kandelo only, private to libc | Returns the version that names an open regular file's content, or 0 when it has none to give. libc's loader uses it to find a library the host already compiled ([side module mapping](program-extensions.md#side-module-mapping)). |
 | `F_GETFD` | Full | Returns FD_CLOEXEC flag. |
 | `F_SETFD` | Full | Sets FD_CLOEXEC flag. Per-fd, not per-OFD. |
 | `F_GETFL` | Full | Returns status flags + access mode. Use O_ACCMODE mask. |
@@ -446,7 +446,7 @@ synchronize separate processes. Two things cause this. Futex waits are
 keyed by address space (see `futex()`). Shared mappings converge only at
 syscall boundaries (see "No immediate cross-process shared-memory or
 futex semantics" below), so a user-space atomic on a shared word is not
-atomic between processes outside a shared-memory group. Newly linked libc
+atomic between processes outside a shared-memory group. Libc
 uses kernel objects through `kandelo.psync.v1` in both memory models.
 The ABI-56 libc's mutex, condition-variable and barrier requests 400–414
 use a separate kernel table recorded in `abi/snapshot.json` under
@@ -1135,17 +1135,9 @@ These PHP needs are well-handled by the current kernel:
   numbers at the Wasm boundary. `DT_NEEDED`, `RTLD_LOCAL`/`RTLD_GLOBAL`,
   dependency/provider lifetimes, nested loader transactions, pthread
   `dlopen`/`dlsym`, and fork after dynamic loading use a process archive plus a
-  fresh local linker replica in each Worker. ABI 43 libc stages
-  prepare/initialization so a host import never calls back into Wasm before
-  returning; constructors and relocation helpers run as ordinary
-  Wasm-to-Wasm calls. Instrumentation removes native start sections from
-  accepted ABI 43 modules and lowers the historical canonical two-, four-, and
-  five-argument `env.__wasm_dlopen` forms to that same staged path while
-  preserving direct, table, export, and `ref.func` aliases. The earliest
-  two-argument form retains its deterministic historical buffer-derived module
-  name. ABI 43 publication and launch guards reject a remaining monolithic
-  import or native start section in a completed instrumented artifact; source
-  start sections remain supported through the explicit module bootstrap.
+  fresh local linker replica in each Worker. No host import calls back into
+  Wasm: constructors and relocation helpers run as calls that libc makes.
+  Instrumentation turns a native start section into an explicit bootstrap.
   A fork-instrumented main program built with the default
   `--side-modules=traced-entries` makes `dlopen` fail, with a `dlerror()`
   naming the import, for a side module that could reach a function the

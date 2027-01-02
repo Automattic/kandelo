@@ -139,24 +139,6 @@ function buildMainProgram(source: string, exportFlag = "-Wl,--export-all"): stri
   return wasmPath;
 }
 
-function encodeLegacyLoaderImports(wasmPath: string): void {
-  // The SDK refuses to link retired loader imports. Introduce them into the
-  // linked fixture so it presents the original ABI to the fork instrumenter.
-  const watPath = `${wasmPath}.wat`;
-  const features = [
-    "--enable-threads", "--enable-exceptions", "--enable-tail-call", "--enable-annotations",
-  ];
-  execFileSync("wasm2wat", [...features, wasmPath, "-o", watPath], { stdio: "pipe" });
-  let wat = readFileSync(watPath, "utf8");
-  for (const name of ["dlopen", "dlsym"]) {
-    const placeholder = `(import "env" "__fixture_${name}" `;
-    expect(wat.split(placeholder)).toHaveLength(2);
-    wat = wat.replace(placeholder, `(import "env" "__wasm_${name}" `);
-  }
-  writeFileSync(watPath, wat);
-  execFileSync("wat2wasm", [...features, watPath, "-o", wasmPath], { stdio: "pipe" });
-}
-
 describe.skipIf(!hasPrerequisites)("fork from a dlopened side module", () => {
   beforeAll(() => mkdirSync(buildDir, { recursive: true }));
 
@@ -305,114 +287,6 @@ describe.skipIf(!hasPrerequisites)("fork from a dlopened side module", () => {
     });
     expect(result.exitCode, `stderr:\n${result.stderr}`).toBe(0);
     expect(result.stdout).toContain("constructor fork ok");
-  }, 30_000);
-
-  it("lowers the original two-argument loader before a constructor can fork", async () => {
-    const libraryPath = buildSharedLibrary(`
-      extern int fork(void);
-      extern void exit(int);
-      static int constructor_child = -1;
-      __attribute__((constructor))
-      static void fork_during_legacy_load(void) {
-        volatile int preserved = 89;
-        int pid = fork();
-        if (preserved != 89) exit(93);
-        if (pid == 0) exit(0);
-        constructor_child = pid;
-      }
-      int legacy_constructor_child_pid(void) {
-        return constructor_child;
-      }
-    `, "liblegacy-constructor-fork");
-    const programPath = linkMainProgram(`
-      #include <fcntl.h>
-      #include <stdio.h>
-      #include <stdlib.h>
-      #include <string.h>
-      #include <sys/stat.h>
-      #include <sys/wait.h>
-      #include <unistd.h>
-
-      __attribute__((import_module("env"), import_name("__fixture_dlopen")))
-      extern int legacy_host_dlopen(const void *, int);
-      __attribute__((import_module("env"), import_name("__fixture_dlsym")))
-      extern int legacy_host_dlsym(int, const char *, int);
-
-      static int legacy_open(const char *path) {
-        struct stat st;
-        if (stat(path, &st) != 0 || st.st_size <= 0) return 0;
-        int fd = open(path, O_RDONLY);
-        if (fd < 0) return 0;
-        void *bytes = malloc((size_t)st.st_size);
-        if (!bytes) {
-          close(fd);
-          return 0;
-        }
-        ssize_t total = 0;
-        while (total < st.st_size) {
-          ssize_t count = read(
-            fd, (char *)bytes + total, (size_t)(st.st_size - total));
-          if (count <= 0) break;
-          total += count;
-        }
-        close(fd);
-        int handle = total == st.st_size
-          ? legacy_host_dlopen(bytes, (int)st.st_size)
-          : 0;
-        free(bytes);
-        return handle;
-      }
-
-      typedef int (*child_pid_fn)(void);
-      int main(int argc, char **argv) {
-        int handle = legacy_open(argv[1]);
-        if (handle <= 0) {
-          fputs("legacy loader failed\\n", stderr);
-          return 2;
-        }
-        const char *symbol = "legacy_constructor_child_pid";
-        child_pid_fn child_pid = (child_pid_fn)(long)legacy_host_dlsym(
-          handle, symbol, (int)strlen(symbol));
-        if (!child_pid) return 3;
-        int pid = child_pid();
-        if (pid <= 0) return 4;
-        int status = 0;
-        if (waitpid(pid, &status, 0) != pid) return 5;
-        if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) return 6;
-        puts("lowered legacy constructor fork ok");
-        return 0;
-      }
-    `, "-Wl,--export-all", ["-Wl,--undefined=fork"]);
-    encodeLegacyLoaderImports(programPath);
-    const linked = new WebAssembly.Module(readFileSync(programPath));
-    expect(WebAssembly.Module.imports(linked)).toEqual(expect.arrayContaining([
-      { module: "env", name: "__wasm_dlopen", kind: "function" },
-      { module: "env", name: "__wasm_dlsym", kind: "function" },
-    ]));
-    instrumentInPlace(programPath);
-
-    const programModule = new WebAssembly.Module(
-      new Uint8Array(readFileSync(programPath)) as unknown as BufferSource,
-    );
-    const imports = WebAssembly.Module.imports(programModule);
-    expect(imports.some(
-      (entry) => entry.module === "env" && entry.name === "__wasm_dlopen",
-    )).toBe(false);
-    expect(imports.some(
-      (entry) => entry.module === "env"
-        && entry.name === "__wasm_dlopen_prepare",
-    )).toBe(true);
-    expect(WebAssembly.Module.exports(programModule).map((entry) => entry.name))
-      .toContain("__wasm_posix_signal_checkpoint");
-
-    const result = await runCentralizedProgram({
-      programPath,
-      argv: ["legacy-constructor-main", libraryPath],
-      timeout: 30_000,
-      io: new NodePlatformIO(),
-    });
-    expect(result.exitCode, `stderr:\n${result.stderr}`).toBe(0);
-    expect(result.stdout).toContain("lowered legacy constructor fork ok");
   }, 30_000);
 
   it("resolves and replays a real DT_NEEDED closure from the process VFS", async () => {

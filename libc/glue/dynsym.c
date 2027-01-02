@@ -5,7 +5,7 @@
 #include "kandelo-loader-wire.h"
 #include "loader-internal.h"
 
-/* The index wasm-ld writes (sdk/lld; layout in loader_v2,
+/* The index wasm-ld writes (sdk/lld; layout in loader_v3,
  * crates/program-abi). A KDS1 index has a zero fourth word. In a KDS2
  * index it is the byte offset of the import modules the library provides:
  * a u32 count, then that many NUL-terminated names. */

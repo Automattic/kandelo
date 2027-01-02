@@ -721,10 +721,9 @@ pub fn link_flags(
     flags
 }
 
-/// Compile position-independent code, as `-fPIC` does, and give `-shared`
-/// links the smaller form that only programs with loader version 3 can open
-/// (docs/sdk-guide.md, "Programs that share libraries"). Every `-shared`
-/// link builds a library that programs can be linked against.
+/// Compile position-independent code, as `-fPIC` does, and bind a library's own
+/// definitions inside it (docs/sdk-guide.md, "Programs that share libraries").
+/// Every `-shared` link builds a library that programs can be linked against.
 pub const SHARED_LIBRARIES_FLAG: &str = "-fkandelo-shared-libraries";
 
 /// `-fkandelo-link-default=static`: programs link the library being built
@@ -782,6 +781,8 @@ pub fn shared_link_flags(parsed: &ParsedArgs) -> Vec<String> {
     // Every shared library can be opened with dlopen and linked against, as
     // on other systems. Its interface is every symbol it does not hide.
     flags.push("-Wl,--export-dynamic");
+    // The symbol index lists that interface, so it needs no Wasm exports.
+    flags.push("-Wl,--kandelo-table-bound-dynsym");
     if parsed.shared_libraries {
         flags.extend([
             // A library's own strong definitions bind inside it, which leaves
@@ -791,11 +792,6 @@ pub fn shared_link_flags(parsed: &ParsedArgs) -> Vec<String> {
             // share type information with its program, which then could not
             // catch the library's exceptions.
             "-Wl,--Bsymbolic",
-            // No Wasm export for each function the symbol index already lists.
-            // WHY not for every library: programs that import loader version 1
-            // or 2 find a library's functions only by their exports
-            // (docs/program-extensions.md).
-            "-Wl,--kandelo-table-bound-dynsym",
         ]);
     }
     let mut flags: Vec<String> = flags.into_iter().map(String::from).collect();
@@ -1382,14 +1378,9 @@ fn skip_spaces(text: &[char], mut at: usize) -> usize {
 
 /// The source patterns that make a program's thread use uncertain:
 /// `pthread_create`, `thrd_create`, `\bclone\s*\(`, `std::thread`,
-/// `#include\s*<thread>`, `\bdlopen\b`, `__wasm_dlopen`.
+/// `#include\s*<thread>`, `\bdlopen\b`.
 fn suggests_threads_or_dynamic_linking(text: &str) -> bool {
-    if [
-        "pthread_create",
-        "thrd_create",
-        "std::thread",
-        "__wasm_dlopen",
-    ]
+    if ["pthread_create", "thrd_create", "std::thread"]
     .iter()
     .any(|literal| text.contains(literal))
     {

@@ -548,16 +548,6 @@ extern int32_t __kandelo_syscall_submit_v2(void *channel, int32_t flags,
  * trampoline. GETPID is side-effect-free and gives the pending signal an exact
  * libc-owned completion without introducing a host-to-Wasm callback.
  */
-/*
- * The fork instrumenter uses this stable local entry when it lowers the
- * historical monolithic __wasm_dlopen import to ABI 43's staged protocol.
- * Exporting it lets the generated adapter hand deferred signal delivery back
- * to libc after each host-owned loader request, without a host-to-Wasm
- * callback or a second signal implementation in the instrumenter.
- */
-__attribute__((used))
-__attribute__((retain))
-__attribute__((export_name("__wasm_posix_signal_checkpoint")))
 void __wasm_posix_signal_checkpoint(void)
 {
     (void)__do_syscall(SYS_GETPID, 0, 0, 0, 0, 0, 0);

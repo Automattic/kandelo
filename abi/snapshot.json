@@ -3131,46 +3131,6 @@
     {
       "kind": "function",
       "link_time": true,
-      "name": "__wasm_dlclose"
-    },
-    {
-      "kind": "function",
-      "link_time": true,
-      "name": "__wasm_dlerror"
-    },
-    {
-      "kind": "function",
-      "link_time": true,
-      "name": "__wasm_dlopen"
-    },
-    {
-      "kind": "function",
-      "link_time": true,
-      "name": "__wasm_dlopen_commit"
-    },
-    {
-      "kind": "function",
-      "link_time": true,
-      "name": "__wasm_dlopen_main"
-    },
-    {
-      "kind": "function",
-      "link_time": true,
-      "name": "__wasm_dlopen_next"
-    },
-    {
-      "kind": "function",
-      "link_time": true,
-      "name": "__wasm_dlopen_prepare"
-    },
-    {
-      "kind": "function",
-      "link_time": true,
-      "name": "__wasm_dlsym"
-    },
-    {
-      "kind": "function",
-      "link_time": true,
       "name": "__wasm_posix_vm_interrupt_after"
     },
     {

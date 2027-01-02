@@ -283,13 +283,10 @@ fn every_shared_link_builds_a_library_that_programs_link_against() {
         assert!(has(&library, flag), "{flag}");
     }
     assert!(!has(&library, "-Wl,--export-all"));
-    // It shares C++ type information with its program, as on other systems,
-    // and programs with loader version 1 or 2 find its functions by their
-    // exports.
-    for flag in ["-Wl,--Bsymbolic", "-Wl,--kandelo-table-bound-dynsym"] {
-        assert!(!has(&library, flag), "{flag}");
-        assert!(has(&build(&["-fkandelo-shared-libraries", "-shared", "a.c", "-o", "liba.so"]), flag), "{flag}");
-    }
+    assert!(has(&library, "-Wl,--kandelo-table-bound-dynsym"));
+    // It shares C++ type information with its program, as on other systems.
+    assert!(!has(&library, "-Wl,--Bsymbolic"));
+    assert!(has(&build(&["-fkandelo-shared-libraries", "-shared", "a.c", "-o", "liba.so"]), "-Wl,--Bsymbolic"));
     // zlib's name for position-independent objects.
     assert!(has(&build(&["-shared", "a.lo", "-o", "liba.so"]), "-nostdlib"));
     let fixed = build(&["-shared", "a.c", "-fkandelo-link-default=static", "-o", "liba.so"]);

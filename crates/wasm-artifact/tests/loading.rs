@@ -4,7 +4,7 @@ use wasm_artifact::fork_contract::describe_facts_fork_contract_failures;
 use wasm_artifact::loading::{CONTRACT_SECTION, Contract, Role, boundaries, contract, refusals, refuses_libraries, resumes_on_demand, role};
 use wasm_artifact::{ArtifactFacts, read_artifact_facts};
 use wasm_posix_program_abi::abi;
-use wasm_posix_program_abi::program_extensions::{fork_resume_v1 as fork_resume, loader_v1::FORK_STAND_IN};
+use wasm_posix_program_abi::program_extensions::{fork_resume_v1 as fork_resume};
 
 fn facts(body: &str) -> ArtifactFacts {
     read_artifact_facts(&wat::parse_str(format!("(module {body})")).unwrap()).unwrap()
@@ -28,10 +28,7 @@ fn a_program_has_one_role() {
     assert_eq!(role(&facts(&claims(abi::WPK_FORK_CAP_DYLINK_MAIN, FORK)), true), Role::Forking);
     // It can fork, but was not built to load libraries that do.
     assert_eq!(role(&facts(FORK), true), Role::None);
-    let stand_in = facts(&format!(r#"(func (export "{FORK_STAND_IN}"))"#));
-    assert_eq!(role(&stand_in, true), Role::NonForking);
-    assert_eq!(role(&stand_in, false), Role::None);
-    assert_eq!(role(&facts(""), true), Role::NoForkStandIn);
+    assert_eq!(role(&facts(""), true), Role::NonForking);
     assert_eq!(role(&facts(""), false), Role::None);
 }
 
@@ -101,21 +98,20 @@ fn malformed_sections_break_the_fork_contract() {
 
 const PLAIN: &str = "fork-capable process requires complete ABI 43 side-boundary instrumentation; rebuild the side module with wasm-fork-instrument";
 const FIBERS: &str = "this program uses fibers (guest-local continuations), so it can only load libraries prepared with wasm-fork-instrument; rebuild the library with it";
-const NO_FORK: &str = "this program cannot fork, so it cannot load a library that imports env.fork; link the program with -ldl to support such libraries";
 const FORKS: &str = "env.fork requires complete side-module instrumentation; rebuild with wasm-fork-instrument --entry env.fork";
 const FRAMES: &str = "incomplete linked fork instrumentation imports; rebuild the module";
 
 /// `dlerror` for programs of each role, first without fibers and then with. The
-/// roles are, in order: none, `fork` fails, `fork` works, no `fork` at all.
-fn answers(body: &str, declared: Option<i32>) -> [Option<String>; 8] {
+/// roles are, in order: none, `fork` fails, `fork` works.
+fn answers(body: &str, declared: Option<i32>) -> [Option<String>; 6] {
     refusals(&facts(body), declared)
 }
 
-fn every(text: &str) -> [Option<String>; 8] {
+fn every(text: &str) -> [Option<String>; 6] {
     core::array::from_fn(|_| Some(text.into()))
 }
 
-fn each(texts: [&str; 8]) -> [Option<String>; 8] {
+fn each(texts: [&str; 6]) -> [Option<String>; 6] {
     texts.map(|text| (!text.is_empty()).then(|| text.into()))
 }
 
@@ -125,19 +121,19 @@ fn frames(names: &[&str]) -> String {
 
 #[test]
 fn a_library_without_instrumentation_needs_a_program_without_fork_and_fibers() {
-    assert_eq!(answers("", None), each(["", "", PLAIN, "", FIBERS, FIBERS, PLAIN, FIBERS]));
+    assert_eq!(answers("", None), each(["", "", PLAIN, FIBERS, FIBERS, PLAIN]));
 }
 
 #[test]
 fn a_library_that_forks_needs_instrumentation_only_where_fork_works() {
     assert_eq!(answers(r#"(import "env" "fork" (func (result i32)))"#, None),
-        each([FORKS, "", PLAIN, NO_FORK, FIBERS, FIBERS, PLAIN, NO_FORK]));
+        each([FORKS, "", PLAIN, FIBERS, FIBERS, PLAIN]));
 }
 
 #[test]
 fn the_imports_that_save_frames_belong_together() {
     let all = [abi::WPK_FORK_FRAME_IMPORT_RESERVE, abi::WPK_FORK_FRAME_IMPORT_COMMIT, abi::WPK_FORK_FRAME_IMPORT_NEXT];
-    assert_eq!(answers(&frames(&all[..2]), None), each([FRAMES, FRAMES, PLAIN, FRAMES, FIBERS, FIBERS, PLAIN, FIBERS]));
+    assert_eq!(answers(&frames(&all[..2]), None), each([FRAMES, FRAMES, PLAIN, FIBERS, FIBERS, PLAIN]));
     assert_eq!(answers(&frames(&all), None)[0], None);
 }
 

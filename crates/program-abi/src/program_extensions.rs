@@ -178,24 +178,33 @@ pub mod memgroup_v1 {
     ];
 }
 
-/// Host-owned loader entry points accepted for previously linked ABI-56
-/// artifacts. New SDK links use the process-owned loader.
-pub const ABI56_LOADER_IMPORTS: &[&str] = &[
-    "__wasm_dlclose",
-    "__wasm_dlerror",
-    "__wasm_dlopen",
-    "__wasm_dlopen_commit",
-    "__wasm_dlopen_main",
-    "__wasm_dlopen_next",
-    "__wasm_dlopen_prepare",
-    "__wasm_dlsym",
-];
-
-/// Worker-local mapping transport. No POSIX scopes or handles
-/// are part of the transport. The packet fields are fixed-width offsets.
-pub mod loader_v1 {
-    pub const MODULE: &str = "kandelo.loader.v1";
-    pub const IMPORT: &str = "__kandelo_map_module_v1";
+/// Worker-local mapping transport: what libc's `dlopen` (libc/glue/dlopen.c)
+/// asks of the host for one library file. No POSIX scopes or handles are part
+/// of it. The packet fields are fixed-width offsets.
+///
+/// - An executable's dynamic symbols are reached only through its dynamic
+///   symbol index. It is linked with `--kandelo-table-bound-dynsym` (sdk/lld),
+///   so a symbol with an index row is not also a Wasm export, and a binding
+///   goes through the row's table slot. The same holds for the functions that
+///   a library offers.
+/// - INSPECT rows name their import module: the kind word, then the module
+///   (`u32` length plus one, bytes, NUL), then the name in the same form.
+/// - A library's index may declare the import modules it provides
+///   (`INDEX_MAGIC_V2`). Libc resolves a row from a module other than `env`
+///   only against libraries that declare it.
+/// - A library file has a version: `fcntl(fd, F_KANDELO_FILE_VERSION)`
+///   answers the kernel's name for the exact content of an open file. The
+///   host keeps one compiled module per version and gives it to every
+///   program, so libc asks for the version before it reads the file. A host
+///   may hold no module for any version; the caller then reads the file and
+///   uses INSPECT and MAP.
+/// - With `DEFER_CONSTRUCTORS`, ADVANCE finishes without the module's
+///   constructors, which the caller runs as ordinary guest code. So every
+///   library of a program can be bound before any library code runs, and a
+///   constructor may start threads and fork.
+pub mod loader_v3 {
+    pub const MODULE: &str = "kandelo.loader.v3";
+    pub const IMPORT: &str = "__kandelo_map_module_v3";
     pub const INSPECT: u32 = 1;
     pub const MAP: u32 = 2;
     pub const ADVANCE: u32 = 3;
@@ -203,21 +212,18 @@ pub mod loader_v1 {
     /// `[buffer, capacity, 0, 0]`: copy the reason the host refused this
     /// Worker's last MAP or ADVANCE into `buffer` (NUL-terminated,
     /// truncated to `capacity`) and clear it. Returns the copied length,
-    /// or zero when no refusal is pending. Additive within ABI 56: libc
-    /// keeps its generic message when an older host answers -EINVAL.
+    /// or zero when no refusal is pending.
     pub const REASON: u32 = 5;
     /// `[module, 0, 0, 0]`: write the calling thread's thread-local block
     /// base for the mapped module into field 1 and return zero, or
     /// -ENOENT when this thread has no block for it. dlsym of a
-    /// thread-local symbol adds the symbol's offset to it. Additive
-    /// within ABI 56.
+    /// thread-local symbol adds the symbol's offset to it.
     pub const TLS_BASE: u32 = 6;
     /// The most import rows, or needed libraries, one library may have: the
-    /// WebAssembly JavaScript API's limit on a module's imports. An older
-    /// libc refuses more than 8192.
+    /// WebAssembly JavaScript API's limit on a module's imports.
     pub const MAX_IMPORTS: u32 = 1_000_000;
     /// The largest library file: the WebAssembly JavaScript API's limit on a
-    /// module's size. An older libc refuses more than 64 MiB.
+    /// module's size.
     pub const MAX_LIBRARY_BYTES: u32 = 1 << 30;
     pub const BIND_DIRECT: u32 = 1;
     pub const BIND_FUNCTION_POINTER: u32 = 2;
@@ -230,7 +236,7 @@ pub mod loader_v1 {
     pub const ACTIVATION_FUNCTION_PREFIX: &str = "__wpk_fork_";
     /// The export of a program's loader (libc/glue/dlopen.c) that supplies a
     /// side module's `fork` in a program without the fork entry: it fails with
-    /// `ENOSYS`. Hosts refuse the module in a program without this export.
+    /// `ENOSYS`.
     pub const FORK_STAND_IN: &str = "__kandelo_fork_unavailable";
     /// `GOT.mem` addresses the loader supplies itself: a module's own DSO
     /// handle (C++ `__cxa_atexit` registrations name it), which is the
@@ -249,74 +255,6 @@ pub mod loader_v1 {
     pub const PROGRAM_EXPORTS: &[&str] =
         &["__kandelo_stack_overflow", "__stack_base", "__stack_check_suspend", "__stack_limit"];
 
-    /// How the loader binds a side module's import from the program that
-    /// maps it: the binding row INSPECT answers, or `None` when the
-    /// loader, the activation or the engine supplies it (memory, table,
-    /// `__memory_base`, ...) or the loader takes it from the program's
-    /// exports (`PROGRAM_EXPORTS`). The one definition of which imports a
-    /// program must provide: the host's INSPECT reads the same constants
-    /// (generated into `host/src/generated/program-extensions.ts`), and
-    /// the build's export check (`xtask side-module-imports`) calls this.
-    pub fn program_binding(module: &str, name: &str, function: bool, global: bool) -> Option<u32> {
-        match module {
-            "env" if function
-                && !ACTIVATION_FUNCTIONS.contains(&name)
-                && !name.starts_with(ACTIVATION_FUNCTION_PREFIX)
-                && !PROGRAM_EXPORTS.contains(&name) => Some(BIND_DIRECT),
-            "GOT.func" if global => Some(BIND_FUNCTION_POINTER),
-            "GOT.mem" if global && !LOADER_DATA.contains(&name) => Some(BIND_DATA),
-            _ => None,
-        }
-    }
-    pub const WIRE: &[(&str, u32)] = &[
-        ("INSPECT", INSPECT),
-        ("MAP", MAP),
-        ("ADVANCE", ADVANCE),
-        ("RETIRE", RETIRE),
-        ("REASON", REASON),
-        ("TLS_BASE", TLS_BASE),
-        ("MAX_IMPORTS", MAX_IMPORTS),
-        ("MAX_LIBRARY_BYTES", MAX_LIBRARY_BYTES),
-        ("BIND_DIRECT", BIND_DIRECT),
-        ("BIND_FUNCTION_POINTER", BIND_FUNCTION_POINTER),
-        ("BIND_DATA", BIND_DATA),
-        ("BIND_WEAK", BIND_WEAK),
-    ];
-}
-
-/// Worker-local mapping transport, version 2: v1's signature, actions,
-/// request words and binding kinds, with three differences.
-///
-/// 1. An executable's dynamic symbols are reached only through its
-///    dynamic symbol index. A v2 executable is linked with
-///    `--kandelo-table-bound-dynsym` (sdk/lld), so a symbol with an index
-///    row is not also a Wasm export, and the host binds an import the
-///    executable provides to the function in the row's table slot. It
-///    never looks an executable symbol up by export name.
-/// 2. INSPECT rows name their import module: the kind word, then the
-///    module (`u32` length plus one, bytes, NUL), then the name in the
-///    same form. Rows cover v1's `env` and `GOT.*` imports plus function
-///    imports from any other module that is not a `kandelo.` extension
-///    ([`program_binding`]).
-/// 3. A library's dynamic symbol index may declare the import modules it
-///    provides (`INDEX_MAGIC_V2`, `--kandelo-provide-import-module` in
-///    sdk/lld). Libc resolves a row from a module other than `env` only
-///    against libraries that declare it.
-///
-/// WHY a new version: v1's meanings are immutable, and a host that binds
-/// v1 executable symbols by export name cannot load a table-bound
-/// executable's side modules. v1 stays served unchanged beside v2 for
-/// existing artifacts. Removal condition for v1: no supported package
-/// artifact imports `kandelo.loader.v1`.
-pub mod loader_v2 {
-    pub use super::loader_v1::{
-        ACTIVATION_FUNCTIONS, ACTIVATION_FUNCTION_PREFIX, ADVANCE, BIND_DATA, BIND_DIRECT,
-        BIND_FUNCTION_POINTER, BIND_WEAK, FORK_STAND_IN, INSPECT, LOADER_DATA, MAP, MAX_IMPORTS,
-        MAX_LIBRARY_BYTES, PROGRAM_EXPORTS, REASON, RETIRE, TLS_BASE,
-    };
-    pub const MODULE: &str = "kandelo.loader.v2";
-    pub const IMPORT: &str = "__kandelo_map_module_v2";
-
     /// The dynamic symbol index wasm-ld writes (sdk/lld) and libc reads
     /// (libc/glue/dynsym.c): a 16-byte header of four little-endian words
     /// (magic, total size, row count, a fourth word), then 16-byte rows
@@ -326,8 +264,7 @@ pub mod loader_v2 {
     /// An index whose fourth word is the byte offset of the provided import
     /// module list: a `u32` count, then that many NUL-terminated module
     /// names. wasm-ld writes it only for a link given
-    /// `--kandelo-provide-import-module`, so a v1 libc keeps reading every
-    /// other library.
+    /// `--kandelo-provide-import-module`, so all other libraries keep the first form.
     pub const INDEX_MAGIC_V2: u32 = u32::from_le_bytes(*b"KDS2");
     pub const INDEX_HEADER_BYTES: u32 = 16;
     pub const INDEX_ROW_BYTES: u32 = 16;
@@ -347,112 +284,28 @@ pub mod loader_v2 {
             && !module.starts_with(super::RESERVED_MODULE_PREFIX)
     }
 
-    /// v1's rule ([`super::loader_v1::program_binding`]), plus a direct
-    /// binding for every function import from a provided module
-    /// ([`is_provided_module`]), such as N-API's `napi`. The one
-    /// definition of which imports a v2 program or library must provide:
-    /// INSPECT (`wasm_artifact::library`) and the build's export check
-    /// (`xtask side-module-imports`) call this.
+    /// How the loader binds a side module's import from the program that
+    /// maps it: the binding row INSPECT answers, or `None` when the
+    /// loader, the activation or the engine supplies it (memory, table,
+    /// `__memory_base`, ...) or the loader takes it from the program's
+    /// exports (`PROGRAM_EXPORTS`). Every function import from a provided
+    /// module ([`is_provided_module`]), such as N-API's `napi`, is bound
+    /// directly. The one definition of which imports a program or library
+    /// must provide: INSPECT (`wasm_artifact::library`) and the build's
+    /// export check (`xtask side-module-imports`) call this.
     pub fn program_binding(module: &str, name: &str, function: bool, global: bool) -> Option<u32> {
-        if function && is_provided_module(module) {
-            return Some(BIND_DIRECT);
-        }
-        super::loader_v1::program_binding(module, name, function, global)
-    }
-
-    pub const WIRE: &[(&str, u32)] = &[
-        ("INSPECT", INSPECT),
-        ("MAP", MAP),
-        ("ADVANCE", ADVANCE),
-        ("RETIRE", RETIRE),
-        ("REASON", REASON),
-        ("TLS_BASE", TLS_BASE),
-        ("MAX_IMPORTS", MAX_IMPORTS),
-        ("MAX_LIBRARY_BYTES", MAX_LIBRARY_BYTES),
-        ("BIND_DIRECT", BIND_DIRECT),
-        ("BIND_FUNCTION_POINTER", BIND_FUNCTION_POINTER),
-        ("BIND_DATA", BIND_DATA),
-        ("BIND_WEAK", BIND_WEAK),
-        ("INDEX_MAGIC_V1", INDEX_MAGIC_V1),
-        ("INDEX_MAGIC_V2", INDEX_MAGIC_V2),
-        ("INDEX_HEADER_BYTES", INDEX_HEADER_BYTES),
-        ("INDEX_ROW_BYTES", INDEX_ROW_BYTES),
-        ("INDEX_PROVIDED_MODULES_OFFSET", INDEX_PROVIDED_MODULES_OFFSET),
-    ];
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        /// v2 keeps v1's transport words and adds only the index constants.
-        #[test]
-        fn v2_wire_is_v1_with_the_index_format() {
-            let v1 = super::super::loader_v1::WIRE;
-            assert!(v1.iter().all(|entry| WIRE.contains(entry)));
-            for (name, _) in WIRE.iter().filter(|entry| !v1.contains(entry)) {
-                assert!(name.starts_with("INDEX_"), "{name}");
-            }
-        }
-
-        /// v2 binds what v1 binds, and function imports from any module
-        /// other than `env`, `GOT.*` and the `kandelo.` extensions.
-        #[test]
-        fn v2_binds_v1_rows_and_provided_module_functions() {
-            use super::super::loader_v1;
-            for (module, name, function, global) in [
-                ("env", "calloc", true, false),
-                ("env", "fork", true, false),
-                ("env", "__wpk_fork_frame_commit", true, false),
-                ("env", "__kandelo_stack_overflow", true, false),
-                ("env", "__memory_base", false, true),
-                ("GOT.func", "free", false, true),
-                ("GOT.mem", "stderr", false, true),
-                ("GOT.mem", "__dso_handle", false, true),
-            ] {
-                assert_eq!(
-                    program_binding(module, name, function, global),
-                    loader_v1::program_binding(module, name, function, global),
-                    "{module}.{name}"
-                );
-            }
-            assert_eq!(program_binding("napi", "napi_create_function", true, false), Some(BIND_DIRECT));
-            assert_eq!(loader_v1::program_binding("napi", "napi_create_function", true, false), None);
-            // Only functions: a provider module's global or memory has no row.
-            assert_eq!(program_binding("napi", "value", false, true), None);
-            // The host supplies the extensions and the relocation modules.
-            assert_eq!(program_binding(super::MODULE, super::IMPORT, true, false), None);
-            assert_eq!(program_binding("kandelo.stack.v2", "__kandelo_stack_capture_v2", true, false), None);
-            assert_eq!(program_binding("GOT.other", "f", true, false), None);
-            assert!(!is_provided_module("env") && !is_provided_module("GOT.func"));
-            assert!(is_provided_module("napi") && is_provided_module("wasi_snapshot_preview1"));
+        match module {
+            "env" if function
+                && !ACTIVATION_FUNCTIONS.contains(&name)
+                && !name.starts_with(ACTIVATION_FUNCTION_PREFIX)
+                && !PROGRAM_EXPORTS.contains(&name) => Some(BIND_DIRECT),
+            "GOT.func" if global => Some(BIND_FUNCTION_POINTER),
+            "GOT.mem" if global && !LOADER_DATA.contains(&name) => Some(BIND_DATA),
+            _ if function && is_provided_module(module) => Some(BIND_DIRECT),
+            _ => None,
         }
     }
-}
 
-/// Version 2, plus libraries the host already compiled.
-///
-/// A library file has a version: `fcntl(fd, F_KANDELO_FILE_VERSION)`
-/// answers the kernel's name for the exact content of an open file. The
-/// host keeps one compiled module per version and gives it to every
-/// program, so libc asks for the version before it reads the file. A host
-/// may hold no module for any version; the caller then reads the file and
-/// uses INSPECT and MAP.
-///
-/// ADVANCE takes a flag in field 1. With `DEFER_CONSTRUCTORS` it finishes
-/// without the module's constructors, which the caller runs as ordinary guest
-/// code. So every library of a program can be bound before any library code
-/// runs, and a constructor may start threads and fork. A binding to a side module's
-/// function goes through that module's table slot, as a binding to the
-/// executable's does since version 2, so a library need not export the
-/// functions it offers.
-pub mod loader_v3 {
-    pub use super::loader_v2::{
-        ADVANCE, INDEX_HEADER_BYTES, INDEX_MAGIC_V1, INDEX_MAGIC_V2, INDEX_PROVIDED_MODULES_OFFSET,
-        INDEX_ROW_BYTES, INSPECT, MAP, PROGRAM_MODULE, REASON, RELOCATION_MODULE_PREFIX, RETIRE,
-        TLS_BASE, is_provided_module, program_binding,
-    };
-    pub const MODULE: &str = "kandelo.loader.v3";
-    pub const IMPORT: &str = "__kandelo_map_module_v3";
     /// `[version, buffer, capacity, 0]`: answer INSPECT's metadata for the
     /// module of `version`. Returns its byte count and fills the buffer when
     /// it fits, or `-ENOENT` when the host holds no such module.
@@ -478,32 +331,65 @@ pub mod loader_v3 {
     /// before a program starts by the same list.
     pub const LIBRARY_PATH: &str = "/lib:/usr/local/lib:/usr/lib";
 
-    /// The constants version 3 adds to [`super::loader_v2::WIRE`].
-    pub const ADDED_WIRE: &[(&str, u32)] = &[
+    pub const WIRE: &[(&str, u32)] = &[
+        ("INSPECT", INSPECT),
+        ("MAP", MAP),
+        ("ADVANCE", ADVANCE),
+        ("RETIRE", RETIRE),
+        ("REASON", REASON),
+        ("TLS_BASE", TLS_BASE),
         ("INSPECT_VERSION", INSPECT_VERSION),
         ("MAP_VERSION", MAP_VERSION),
         ("NAME_VERSION", NAME_VERSION),
         ("DEFER_CONSTRUCTORS", DEFER_CONSTRUCTORS),
+        ("MAX_IMPORTS", MAX_IMPORTS),
+        ("MAX_LIBRARY_BYTES", MAX_LIBRARY_BYTES),
+        ("BIND_DIRECT", BIND_DIRECT),
+        ("BIND_FUNCTION_POINTER", BIND_FUNCTION_POINTER),
+        ("BIND_DATA", BIND_DATA),
+        ("BIND_WEAK", BIND_WEAK),
+        ("INDEX_MAGIC_V1", INDEX_MAGIC_V1),
+        ("INDEX_MAGIC_V2", INDEX_MAGIC_V2),
+        ("INDEX_HEADER_BYTES", INDEX_HEADER_BYTES),
+        ("INDEX_ROW_BYTES", INDEX_ROW_BYTES),
+        ("INDEX_PROVIDED_MODULES_OFFSET", INDEX_PROVIDED_MODULES_OFFSET),
     ];
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn binds_what_a_program_or_a_library_must_provide() {
+            for (module, name, function, global, expected) in [
+                ("env", "calloc", true, false, Some(BIND_DIRECT)),
+                ("env", "fork", true, false, None),
+                ("env", "__wpk_fork_frame_commit", true, false, None),
+                ("env", "__kandelo_stack_overflow", true, false, None),
+                ("env", "__memory_base", false, true, None),
+                ("GOT.func", "free", false, true, Some(BIND_FUNCTION_POINTER)),
+                ("GOT.mem", "stderr", false, true, Some(BIND_DATA)),
+                ("GOT.mem", "__dso_handle", false, true, None),
+                ("napi", "napi_create_function", true, false, Some(BIND_DIRECT)),
+                // Only functions: a provider module's global or memory has no row.
+                ("napi", "value", false, true, None),
+                // The host supplies the extensions and the relocation modules.
+                (MODULE, IMPORT, true, false, None),
+                ("kandelo.stack.v2", "__kandelo_stack_capture_v2", true, false, None),
+                ("GOT.other", "f", true, false, None),
+            ] {
+                assert_eq!(program_binding(module, name, function, global), expected, "{module}.{name}");
+            }
+            assert!(!is_provided_module("env") && !is_provided_module("GOT.func"));
+            assert!(is_provided_module("napi") && is_provided_module("wasi_snapshot_preview1"));
+        }
+    }
 }
 
-/// The process-owned loaders' mapping imports, newest first. A program
-/// imports exactly one (`wasm_artifact::program_extensions` refuses one
-/// that mixes them). Code that detects a program able to map modules by
-/// its import names reads this list, so a new loader version is never
-/// missed by one of them.
-pub const PROCESS_LOADER_IMPORTS: &[(&str, &str)] = &[
-    (loader_v3::MODULE, loader_v3::IMPORT),
-    (loader_v2::MODULE, loader_v2::IMPORT),
-    (loader_v1::MODULE, loader_v1::IMPORT),
-];
-
-/// Whether an import is a process-owned loader's mapping import, of any
-/// version ([`PROCESS_LOADER_IMPORTS`]).
+/// Whether an import is the loader's: a program that has it can load side
+/// modules.
 pub fn is_process_loader_import(module: &str, name: &str) -> bool {
-    PROCESS_LOADER_IMPORTS
-        .iter()
-        .any(|(candidate_module, candidate_name)| *candidate_module == module && *candidate_name == name)
+    module == loader_v3::MODULE && name == loader_v3::IMPORT
 }
 
 /// Try a cached result for an ordinary memory32 stat-family request.
@@ -1088,8 +974,6 @@ pub const EXTENSIONS: &[(&str, &str)] = &[
     (stack_v2::MODULE, stack_v2::IMPORT),
     (klog_v1::MODULE, klog_v1::IMPORT),
     (kgpu_v2::MODULE, kgpu_v2::IMPORT),
-    (loader_v1::MODULE, loader_v1::IMPORT),
-    (loader_v2::MODULE, loader_v2::IMPORT),
     (loader_v3::MODULE, loader_v3::IMPORT),
     (stat_cache_v1::MODULE, stat_cache_v1::IMPORT),
     (psync_v1::MODULE, psync_v1::IMPORT),

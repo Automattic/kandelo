@@ -482,44 +482,6 @@ local declaration layouts include these mappings in their source binding.
 The writer inserts absent sections in canonical order and emits one source
 or helper body at a time.
 
-`LegacyLoaderPlan` replaces historical `env.__wasm_dlopen` imports with local
-staged adapters while preserving every original function identity. It accepts
-the existing two-, four- and five-argument integer/pointer shapes, including
-mixed widths. Canonically equivalent staged imports are reused. Missing name
-ranges and flags keep their historical defaults; empty four/five-argument
-ranges select main-program lookup. The adapter calls prepare and tail-calls a
-shared scalar driver, removing dead byte/name pointer parameters before guest
-initializers or deferred-signal checkpoints can fork. The canonical function
-table can be table32 or table64. As in the old transform, an absent canonical
-table gets an unexported fallback, and prepare/next reports that unavailable
-linker contract before an initializer can use it.
-
-`NativeLoaderActivation` captures the generated driver using a small validated
-source domain of its own. Original functions keep their exact input bytes and
-compiler-fact coordinates. The fixed-size driver body is regenerated, planned
-and emitted separately with the normal continuation machinery. Its only user
-locals are the i32 transaction token and entry; its frame is 24 bytes on both
-pointer widths. All three checkpoint sites and the indirect initializer call
-use frozen transports. The initializer transport reconciles the process table
-before normal or private resume routing. In replay output the generated driver
-gets a resume catalog entry after the original activation entries. In
-on-demand output it gets a resume map entry instead, at that same ordinal, so
-a fork inside an initializer of a program that imports the historical
-`__wasm_dlopen` resumes the driver through generated code like any other
-frame; the driver is emitted as a helper body, and helper bodies are placed
-for the resume map as source bodies are. Callers must seed the
-original loader imports and enable conservative external dispatch in the
-original closure, then include this generated activation in resume planning.
-Raw protocol emission alone does not claim fork capability.
-
-Standalone fixtures check staged call order, argument defaults, main/failure
-paths, checkpoint counts and function-reference identity. Linked fixtures
-execute initializer and all three checkpoint fork sites, fresh-instance replay
-and allocation failure at each captured frame. They cover both memory/table
-widths, all three historical argument counts and shared/inline scalar codecs.
-Replay does not repeat prepare, next or commit work. The original caller retains
-its live reference while the driver has no reference vector.
-
 `ModuleDeclarationBuilder` reserves final indices for appended local tables,
 memories, tags, globals and element segments, plus new exports. It rejects
 duplicate exports and bounds declaration metadata. Frozen catalogs bind both
@@ -1503,48 +1465,27 @@ calls through shared-table function pointers and side-originated
 continuation; the journal supplies their exact leaf-to-root
 activation/function order.
 
-The ABI 43 POSIX `dlopen()` path deliberately separates host-owned
-instantiation from guest initialization:
+`dlopen()` separates host-owned instantiation from guest initialization
+([side module mapping](program-extensions.md#side-module-mapping)):
 
-1. Libc reads the side-module bytes through ordinary file operations and calls
-   `__wasm_dlopen_prepare`.
-2. The process worker copies and validates the request, claims loader
-   ownership, creates a private transaction, and returns its token without
-   entering guest Wasm.
-3. Each `__wasm_dlopen_next` advances host-only compilation/instantiation of
-   the complete `DT_NEEDED` closure as needed, recording provisional module
-   identities, memory/table bases, symbol visibility, dependency/provider
-   edges, and rollback ownership. ABI 43 instrumentation has removed every
-   native start section and converted active segments plus the original start
-   function into an explicit bootstrap, so instantiation cannot enter that
-   guest path. The call publishes at most one canonical `() -> ()` bootstrap,
-   relocation, or constructor entry in a transaction-owned table slot and
-   returns its index.
-4. Libc calls that entry only after the import has returned. The initializer is
+1. Libc reads the library, or finds it by its file version, chooses a provider
+   for each of its imports and calls the loader's Map. The process worker
+   claims loader ownership and returns a token without entering guest Wasm.
+2. Each Advance compiles and instantiates as needed and records the module's
+   memory and table bases, its providers and what to undo after a failure.
+   Instrumentation has turned the native start section and the active segments
+   into an explicit bootstrap, so instantiation cannot enter guest code.
+   Advance puts at most one `() -> ()` bootstrap, relocation or constructor
+   entry in a table slot and returns its index.
+3. Libc calls that entry only after the import has returned. The initializer is
    therefore an ordinary Wasm-to-Wasm activation and may call another side
-   module or `fork()`. The next host call acknowledges the completed stage and
-   either returns another entry or atomically commits the public handle.
+   module or `fork()`. The next Advance acknowledges it.
 
-This staged path is non-reentrant: no host import calls back into Wasm before
-returning. ABI 43 libc uses only the staged `prepare`/`next` path. Before call
-graph discovery, the instrumenter also replaces either historical canonical
-two-, four-, or five-argument `env.__wasm_dlopen` import in place with a local
-adapter. Retaining the original function identity preserves direct calls,
-exports, table elements, and `ref.func` aliases. The adapter prepares the load
-and then tail-calls a generated driver; after the import has returned, that
-driver invokes each initializer through the process function table and commits
-the transaction. The original two-argument form had no pathname and retains
-its deterministic historical `dlopen:<buffer-address>:<byte-length>` module
-identity. ABI 43 host and publication guards require the legacy import count
-and native start-section count to be zero, so stale or forged safety metadata
-cannot expose either the monolithic callback or instantiation-time guest
-reentry. Source modules may contain a start section; the zero-count rule
-applies to the completed instrumented artifact after its start has become an
-explicit bootstrap. `DynamicLinker.dlopenSync()` remains a lower-level embedder
-API, not an import reachable from an accepted ABI 43 process artifact. The
-next program ABI removes the import and this lowering; see
-[required changes for the next program
-ABI](abi-versioning.md#required-changes-for-the-next-program-abi).
+No host import calls back into Wasm before it returns. Admission refuses an
+instrumented module that still has a native start section, so stale or forged
+safety metadata cannot make instantiation enter guest code. The instrumenter
+refuses a program that imports `env.__wasm_dlopen` or its relatives, which
+loaded libraries before program ABI 57.
 
 The staged host can issue internal VFS and mapping channel requests while an
 import is active. Those completions set the ABI 43

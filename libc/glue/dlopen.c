@@ -551,7 +551,7 @@ static int find_for_libc(const char *name, uintptr_t *address, uint32_t *kind,
  *
  * The host binds a library's direct calls of fork(), which fork
  * instrumentation has a part in, and takes this one from the program's export
- * (loader_v1::FORK_STAND_IN). The loader binds the rest. */
+ * (loader_v3::FORK_STAND_IN). The loader binds the rest. */
 __attribute__((export_name("__kandelo_fork_unavailable"))) int __kandelo_fork_unavailable(void)
 {
     errno = ENOSYS;

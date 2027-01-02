@@ -793,35 +793,6 @@ fi
 wasm_require_fork_instrumentation_if_needed "$work/complete-fork.wasm"
 
 awk '
-    { print }
-    /\(func \$kernel_fork/ {
-        print "  (import \"env\" \"__wasm_dlopen\""
-        print "    (func (param i32 i32 i32 i32 i32) (result i32)))"
-    }
-' "$work/complete-fork.wat" >"$work/legacy-loader-fork.wat"
-wat2wasm --enable-annotations \
-    "$work/legacy-loader-fork.wat" -o "$work/legacy-loader-fork.wasm"
-if wasm_has_complete_fork_instrumentation "$work/legacy-loader-fork.wasm"; then
-    echo "ERROR: complete-fork predicate accepted the reentrant legacy loader import" >&2
-    exit 1
-fi
-if ! wasm_has_missing_fork_instrumentation "$work/legacy-loader-fork.wasm"; then
-    echo "ERROR: missing-fork predicate accepted the reentrant legacy loader import" >&2
-    exit 1
-fi
-if wasm_require_fork_instrumentation_if_needed \
-    "$work/legacy-loader-fork.wasm" 2>"$work/legacy-loader-fork.error"; then
-    echo "ERROR: fork guard accepted the reentrant legacy loader import" >&2
-    exit 1
-fi
-grep -F '       loader: retains reentrant env.__wasm_dlopen' \
-    "$work/legacy-loader-fork.error" >/dev/null || {
-    echo "ERROR: fork guard did not identify the legacy loader failure" >&2
-    cat "$work/legacy-loader-fork.error" >&2
-    exit 1
-}
-
-awk '
     /\(func \(export "_start"/ {
         sub(/\(func /, "(func $native_start ")
     }

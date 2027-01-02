@@ -447,9 +447,8 @@ fn a_library_that_a_forking_program_enters_must_allow_that() {
     };
     const BOUNDARY: &str = "fork-capable process requires the versioned side-entry boundary capability; rebuild the side module";
     const ENTRY: &str = "env.fork requires the versioned side-entry capability; rebuild with the current wasm-fork-instrument --entry env.fork";
-    const NO_FORK: &str = "this program cannot fork, so it cannot load a library that imports env.fork; link the program with -ldl to support such libraries";
-    assert_eq!(answers(0, false), ["", "", BOUNDARY, "", "", "", BOUNDARY, ""]);
-    assert_eq!(answers(0, true), [ENTRY, "", ENTRY, NO_FORK, ENTRY, "", ENTRY, NO_FORK]);
-    assert_eq!(answers(abi::WPK_FORK_CAP_SIDE_ENTRY, false), [""; 8]);
-    assert_eq!(answers(abi::WPK_FORK_CAP_SIDE_ENTRY, true), ["", "", "", NO_FORK, "", "", "", NO_FORK]);
+    assert_eq!(answers(0, false), ["", "", BOUNDARY, "", "", BOUNDARY]);
+    assert_eq!(answers(0, true), [ENTRY, "", ENTRY, ENTRY, "", ENTRY]);
+    assert_eq!(answers(abi::WPK_FORK_CAP_SIDE_ENTRY, false), [""; 6]);
+    assert_eq!(answers(abi::WPK_FORK_CAP_SIDE_ENTRY, true), [""; 6]);
 }

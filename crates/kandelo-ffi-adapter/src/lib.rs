@@ -1,7 +1,7 @@
 //! Target code generation, not a Node signature parser or dynamic loader.
 //! All emitted side modules require the original instrumentation/admission path.
 use wasm_encoder::*;
-use wasm_posix_program_abi::program_extensions::loader_v2;
+use wasm_posix_program_abi::program_extensions::loader_v3;
 
 mod capi;
 pub use capi::kandelo_ffi_emit_adapter;
@@ -191,15 +191,15 @@ fn publish(m: &mut Module, functions: &[(&str, u32)], code: &CodeSection) {
     m.section(code);
 
     const FUNCTION: u32 = 1;
-    let rows = loader_v2::INDEX_ROW_BYTES * functions.len() as u32;
-    let mut name_at = loader_v2::INDEX_HEADER_BYTES + rows;
+    let rows = loader_v3::INDEX_ROW_BYTES * functions.len() as u32;
+    let mut name_at = loader_v3::INDEX_HEADER_BYTES + rows;
     let (mut table, mut names) = (Vec::new(), Vec::new());
     for (slot, (name, _)) in functions.iter().enumerate() {
         table.extend([name_at, FUNCTION, slot as u32, 0]);
         name_at += name.len() as u32 + 1;
         names.extend(name.bytes().chain([0]));
     }
-    let header = [loader_v2::INDEX_MAGIC_V1, name_at, functions.len() as u32, 0];
+    let header = [loader_v3::INDEX_MAGIC_V1, name_at, functions.len() as u32, 0];
     let mut index: Vec<u8> = header.into_iter().chain(table).flat_map(u32::to_le_bytes).collect();
     index.extend(names);
     m.section(&CustomSection {

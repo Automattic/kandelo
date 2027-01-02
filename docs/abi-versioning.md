@@ -3747,71 +3747,6 @@ fork from the child. Cover small and multi-page TLS, over-alignment, thread
 isolation, slot reuse, and fork on Node and in the browser. Follow the normal
 supported-program baseline and ABI fixture workflow for that version bump.
 
-### Remove the single-step loader import
-
-The first program ABI after **56** must also remove the single-step
-`env.__wasm_dlopen` host import. ABI 43 replaced it with the staged
-`__wasm_dlopen_prepare`/`next`/`commit` protocol. Current libc emits only the
-staged imports, and no in-tree package or SDK toolchain emits the old one.
-ABI 56 still declares it in `HOST_ENV_IMPORTS`, so the SDK lets a program
-leave it undefined, the host implements it, and the fork instrumenter lowers
-it into a local staged adapter (`LegacyLoaderPlan`; see
-[fork instrumentation](fork-instrumentation.md)). The adapter runs side-module
-initializers that compiler facts do not describe, so the sink planner declines
-such modules and they fall back to the full closure. Keeping an import that
-nothing produces costs a second host loader entry point, an instrumenter
-rewrite and several dedicated artifact guards.
-
-Remove the `HOST_ENV_IMPORTS` entry, which also removes the name from the
-generated SDK link and host import lists and from host admission. Remove the
-host implementation in `host/src/program/main.ts`, `LegacyLoaderPlan`, and the
-instrumenter's other special cases for the import: dynamic-linker detection,
-the closure seed, the contract inventory count and the sink planner's refusal.
-The planner must still refuse an imported `__wasm_longjmp`. Replace the
-retained-import guards in `host/src/shared/constants.ts`,
-`crates/wasm-artifact/src/fork_contract.rs`,
-`scripts/wasm-artifact-guards.sh` and `tools/xtask/src/build_deps.rs` with
-ordinary undeclared-import rejection. Drop the `__wasm_dlopen` source
-heuristic in `kandelo-cc` and the name from the Go toolchain patch's
-host-function list.
-
-Acceptance: an SDK link that leaves `__wasm_dlopen` undefined fails; the host
-refuses an artifact that imports it as undeclared; the instrumenter rejects
-such an input instead of lowering it; and the `dylink`, `dylink-fork-archive`,
-`dlopen-e2e`, `dlopen-host-imports`, `fork-dlopen-replay-e2e` and
-`fork-from-dlopen-side-module-e2e` host suites and the browser
-`dlopen-main-scope` spec pass. The ABI check fails above 56 while
-`host_env_imports` still lists `__wasm_dlopen`.
-
-### Remove syscall submit version 1
-
-The first program ABI after **56** must remove `kandelo.syscall-submit.v1`
-and version 1's signal handler protocol. Version 1 programs call
-`rt_sigreturn` with no arguments, decide `SA_RESTART` from the delivered
-action's flags and libc's own list of calls, and restore the mask with
-`sigprocmask`. The kernel follows them with a second bookkeeping path:
-`returned_handler_depths`, the acknowledgement in `sigprocmask`, the
-abandoned-handler branch of `cancel_signal_mask_wait_for`, and libc's
-self-targeted `SYS_THREAD_CANCEL` after a final `EINTR`. The host also
-clears `SA_RESTART` in delivered records for them. Version 2 moved all of
-this into the kernel; an ABI bump rebuilds every program, so nothing needs
-the old path afterwards.
-
-Remove `syscall_submit_v1` from `crates/program-abi/src/program_extensions.rs`
-and its host and native-runner bindings, the `SIGRETURN_V1` branch of the
-kernel's `rt_sigreturn`, the bookkeeping above, and the record-flag
-clearing in `#dequeueSignalForDelivery`. Current libc already uses version
-2 for memory32 and memory64 programs alike (host adapter 66), so only
-programs built before it read the channel's `SIG_OLD_MASK` field; the field
-then has no reader.
-
-Acceptance: libc-test, the POSIX suite and Sortix pass on Node and in
-Chromium, Firefox and WebKit for wasm32 and wasm64 programs, as do the
-host signal, `SA_RESTART`, `ppoll`/`pselect` mask, `siglongjmp` and
-fork-from-handler suites and the Go SDK tests. The ABI check fails above
-56 while `abi/program-extensions.json` still declares
-`kandelo.syscall-submit.v1`.
-
 To schedule another verified change for a specific program ABI, record its
 current epoch, required behavior, and acceptance tests here. Add a check to
 `check_scheduled_program_abi_changes` in `scripts/check-abi-version.sh` that
@@ -6174,6 +6109,10 @@ Rebuild the kernel, the host and all programs.
 Forms that no build produces any more are gone, so programs and hosts have one
 way to do each of these:
 
+- **Loading libraries:** `kandelo.loader.v3`. Versions 1 and 2 are gone, and so
+  are the imports with which the host loaded libraries itself
+  (`env.__wasm_dlopen` and its relatives). Every shared library lists its
+  functions only in its symbol index (`--kandelo-table-bound-dynsym`).
 - **Stack capture:** `kandelo.stack.v2`, which knows inlined functions.
 - **Resuming on demand:** `kandelo.continuation-resume.v3` and version 7 of the
   resume map. `kandelo.resume-map.v1`, which declared that version, is gone.

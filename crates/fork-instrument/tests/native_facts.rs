@@ -109,7 +109,7 @@ fn unsupported_or_stale_facts_use_native_baselines_and_can_be_ignored() {
 #[test]
 fn dynamic_facts_preserve_the_explicit_side_module_contract() {
     let source = include_str!("fixtures/typed_dispatch.wat").replace("  (memory 1)",
-        "  (import \"env\" \"__wasm_dlsym\" (func $lookup (param i32 i32 i32) (result i32)))\n  (memory 1)");
+        "  (import \"kandelo.loader.v3\" \"__kandelo_map_module_v3\" (func $lookup (param i32 i32 i32) (result i32)))\n  (memory 1)");
     let plain = wat::parse_str(source).unwrap();
     let mut input = plain.clone();
     append(
@@ -238,27 +238,6 @@ fn facts_activations(wat: &str, calltypes: &str, options: &Options) -> (Vec<Stri
         .collect();
     let contract = native.decision.dlopen_contract.unwrap_or_default();
     (activations, contract)
-}
-
-#[test]
-fn dlsym_installable_exports_are_indirect_targets_in_traced_entries() {
-    // WHY: dlsym(RTLD_DEFAULT, name) appends a main-program function export to
-    // __indirect_function_table at run time, so an export is a possible
-    // target of the program's own indirect calls even with no element
-    // segment. Without that, a call through the pointer has no targets, is
-    // treated as never returning, and the frames above a later fork are
-    // dropped from the plan.
-    let (activations, _) = facts_activations(
-        include_str!("fixtures/dlsym_dispatch.wat"),
-        include_str!("fixtures/dlsym_dispatch.calltypes"),
-        &Options::default(),
-    );
-    for name in ["direct", "through", "_start"] {
-        assert!(
-            activations.iter().any(|activation| activation == name),
-            "{name} must stay instrumented: {activations:?}"
-        );
-    }
 }
 
 #[test]

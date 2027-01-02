@@ -67,9 +67,9 @@ describe('linking against shared libraries', () => {
 
   it('links a program against a library built with plain -shared', () => {
     expect(linked(['-L.', '-lplain', './libbig.a', './libsmall.a'])).toEqual(['libplain.so.1']);
-    // It keeps its Wasm exports, which older programs' loaders look for.
+    // It names its functions only in its symbol index.
     const plain = new WebAssembly.Module(readFileSync(join(dir, 'libplain.so')));
-    expect(WebAssembly.Module.exports(plain).map(({ name }) => name)).toContain('plain');
+    expect(WebAssembly.Module.exports(plain).map(({ name }) => name)).not.toContain('plain');
   }, 60_000);
 
   it('lets a program without -fPIC use the variables of a plain library, not of a self-bound one', () => {

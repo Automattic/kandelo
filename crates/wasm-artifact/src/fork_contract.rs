@@ -88,17 +88,6 @@ pub fn describe_facts_fork_contract_failures(facts: &ArtifactFacts) -> Vec<Strin
             if count == 1 { "" } else { "s" },
         ));
     }
-    if facts.function_imports.contains_key("env.__wasm_dlopen") {
-        // WHY: this host import can synchronously enter side-module Wasm before
-        // returning. Instrumentation lowers every valid occurrence to the
-        // staged prepare/next/commit protocol, so retaining it proves that the
-        // activation-state capability was copied or emitted by an incomplete
-        // transform.
-        failures.push(String::from(
-            "ABI 43 fork artifact retains reentrant env.__wasm_dlopen; rebuild and \
-             reinstrument it with the staged loader lowering",
-        ));
-    }
     failures.extend(capability_failure(facts));
     failures.extend(crate::loading::boundaries(facts).err());
     failures.extend(crate::loading::contract(facts).err());

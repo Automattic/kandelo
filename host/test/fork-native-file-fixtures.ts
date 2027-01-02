@@ -34,7 +34,7 @@ export function runNativeFileFixtures(toolPath: string) {
           const forkModule = role === "side" ? "other" : "kernel";
           const forkName = role === "side" ? "callback" : "kernel_fork";
           const linker = role === "dynamic"
-            ? '(import "env" "__wasm_dlsym" (func (param i32 i32 i32) (result i32)))'
+            ? '(import "kandelo.loader.v3" "__kandelo_map_module_v3" (func (param i32 i32) (result i32)))'
             : "";
           const source = `(module
             (import "${forkModule}" "${forkName}" (func $fork (param i32) (result i32)))

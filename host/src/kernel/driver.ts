@@ -561,7 +561,7 @@ export class KernelDriver {
     // that loads the library has read the same file.
     read: (path) => this.#readWholeFile(path),
     admitTranslation: (digest) => retryKernelEntryResult(() => this.admitLibraryTranslation(digest)),
-  }, (library, loader) => this.wasmReader().library(library, loader), async (library, ptrWidth) =>
+  }, (library) => this.wasmReader().library(library), async (library, ptrWidth) =>
     await this.#retirementChecks?.service.rewrite(library, { wide: ptrWidth === 8 }));
   /** Capacity travels with the allocator-owned pointer. */
   #scratchRegion: KernelScratchRegion | null = null;

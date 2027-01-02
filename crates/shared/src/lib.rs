@@ -2705,7 +2705,7 @@ pub mod wasm_reader {
         ("wr_contract", 0, 1),
         ("wr_program", 2, 1),
         ("wr_facts", 0, 1),
-        ("wr_library", 2, 1),
+        ("wr_library", 1, 1),
         ("wr_record", 0, 1),
         ("wr_record_length", 0, 1),
         ("wr_debug", 1, 1),

@@ -82,7 +82,11 @@ pub fn analyze<'a>(
             entry_imports.push(index);
         }
         dynamic_linker |= crate::call_graph::is_dynamic_linker_function_import(module, name);
-        if side_module || entry || (module == "env" && name == "__wasm_dlopen") {
+        ensure!(
+            !(module == "env" && name.starts_with("__wasm_dl")),
+            "env.{name} loads libraries as before program ABI 57; link the program with the current SDK"
+        );
+        if side_module || entry {
             seeds.push(index);
         }
     }
@@ -208,8 +212,7 @@ pub fn analyze<'a>(
 /// main program with the dynamic-linker fork role
 /// (`WPK_FORK_CAP_DYLINK_MAIN`). That role requires the fork entry, so the
 /// hosts refuse such side modules at dlopen and no main-program frame is
-/// ever on a fork path. The module still participates so historical loader
-/// imports are rewritten.
+/// ever on a fork path.
 fn no_fork_entry(analysis: &mut Analysis<'_>) {
     let imported = analysis.scan.imported_functions;
     analysis

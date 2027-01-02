@@ -15,12 +15,11 @@ import type {
 } from "../shared/constants";
 import { WASM_READER_INITIAL_PAGES } from "../generated/abi";
 import type { ProgramBytes } from "../shared/program-bytes";
-import type { LoaderVersion } from "./program-extensions";
 import { registerDecodedWasmModuleReflection } from "./wasm-module-reflection";
 import { startReader, type Reader } from "./wasm-reader";
 
 /** `Role` in `crates/wasm-artifact/src/loading.rs`. */
-export const LIBRARY_ROLES = { none: 0, nonForking: 1, forking: 2, noForkStandIn: 3 } as const;
+export const LIBRARY_ROLES = { none: 0, nonForking: 1, forking: 2 } as const;
 export type LibraryRole = typeof LIBRARY_ROLES[keyof typeof LIBRARY_ROLES];
 
 /** Which libraries the program refuses for their imports, and why. */
@@ -43,7 +42,7 @@ export interface ProgramFacts {
   /** Built to run in a memory group, and only there. */
   readonly grouped: boolean;
   readonly canFork: boolean;
-  readonly loader: LoaderVersion | null;
+  readonly loadsLibraries: boolean;
   /** Generated code resumes the frames that a fork saved. */
   readonly resumesOnDemand: boolean;
   /** The functions that a fork child never returns through, and how it starts
@@ -158,11 +157,10 @@ export class WasmReader {
     });
   }
 
-  /** Read a shared library, for a program that brings this version of the
-   * library loader. */
-  library(bytes: Uint8Array, loader: LoaderVersion): LibraryRead {
+  /** Read a shared library. */
+  library(bytes: Uint8Array): LibraryRead {
     return this.#read(bytes, ({ exports, copy }, length) => {
-      const facts = new Uint8Array(exports.wr_library(length, loader) >>> 0);
+      const facts = new Uint8Array(exports.wr_library(length) >>> 0);
       copy(exports.wr_facts(), facts);
       const record = exports.wr_record_length();
       return { facts, record: record < 0 ? record : copy(exports.wr_record(), new Uint8Array(record)) };

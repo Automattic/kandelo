@@ -57,7 +57,7 @@ function guestBytes(
 }
 
 export async function runWorkerImportGuest(exitMarker = false) {
-  const source = guestBytes("env", "__wasm_dlopen_prepare", [-1, 1, 0, 0, 0]);
+  const source = guestBytes("kernel", "kernel_fork", [0]);
   const programBytes = new SharedArrayBuffer(source.byteLength);
   new Uint8Array(programBytes).set(new Uint8Array(source));
   const pid = 71;
