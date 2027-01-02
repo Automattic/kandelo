@@ -100,6 +100,11 @@ default branch, whose caches every pull request can read. Pull requests only
 read that cache. One that changes the linker builds it itself, which takes 11
 minutes more.
 
+A change to our GBM, DRM or Wayland C code in `libc/glue`, or to its tests, runs
+the native tests of those libraries: `bash scripts/ci-pr-check.sh
+graphics-native`. They need Nix, but no package and no sysroot, and take less
+than a minute once Nix has the tools.
+
 The daily gate covers ABI validation with both musl sysroots, SDK compiler
 and linker tests, browser tests that need compiled artifacts, guest tests,
 and conformance. Keep the PR checks advisory while measuring turnaround and

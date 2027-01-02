@@ -66,6 +66,8 @@ int _kandelo_wlegl_finish(void *lease,int present){
 static int descriptors[16], exported[16], fail_device, fail_bo, fail_export, fail_params, fail_buffer,
     reject_retarget, destroy_during_retarget;
 static unsigned opens, closed, bo_created, bo_destroyed;
+/* What the fake kernel opens for KANDELO_DRM_OWNED_RENDER_NODE. */
+#define KANDELO_GL_DEVICE "/dev/dri/renderD128"
 static int window_open(const char *path, int flags, ...) {
     assert(!strcmp(path, KANDELO_GL_DEVICE) && (flags & O_CLOEXEC));
     for (unsigned i = 0; i < 16; i++)

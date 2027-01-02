@@ -17,6 +17,7 @@ case "$check" in
         npm ci --no-audit --no-fund
         npm run docs:build
         ;;
+    graphics-native) scripts/run-graphics-native-tests.sh ;;
     host)
         npm ci --no-audit --no-fund
         npm --prefix host ci --no-audit --no-fund

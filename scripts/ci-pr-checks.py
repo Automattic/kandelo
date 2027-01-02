@@ -38,6 +38,7 @@ CHECK_NAMES = {
     "changelog": "Verify changelog rendering and publication",
     "crate-lists": "Check that packages build from all the crates they need",
     "docs": "Build the documentation site",
+    "graphics-native": "Run the native tests of the graphics libraries",
     "host": "Type-check the JavaScript host",
     "host-boundary": "Check that each thing the kernel needs from its host has a reason",
     "image-size": "Check what the file list of an image costs",
@@ -136,6 +137,16 @@ HOST_BOUNDARY_PATHS = {
     "scripts/check-host-boundary.py", "scripts/test-check-host-boundary.py",
     "scripts/ci-pr-check.sh",
 }
+# The C that programs link for GBM, DRM files and Wayland, and its native tests.
+# No other job runs them, and for weeks two of them did not compile.
+GRAPHICS_NATIVE = re.compile(r"""
+    libc/glue/(?:drm_|gbm_|libgbm_|libwayland-|wayland-|check-wayland-).*
+    | libc/musl-overlay/include/gbm\.h
+    | packages/registry/(?:libdrm|libwayland)/.*
+    | tests/graphics/(?:libc/.*|run-[^/]*)
+    | scripts/(?:ci-pr-check|run-graphics-native-tests)\.sh
+    | flake\.lock | \.github/actions/setup-nix/.* | \.github/workflows/targeted-pr-checks\.yml
+""", re.VERBOSE)
 MAX_PATH_EXAMPLES = 5
 
 
@@ -197,6 +208,8 @@ def select(paths):
             selected.add(("image-size", ""))
         if CRATE_LISTS.fullmatch(path):
             selected.add(("crate-lists", ""))
+        if GRAPHICS_NATIVE.fullmatch(path):
+            selected.add(("graphics-native", ""))
         if path in HOST_BOUNDARY_PATHS:
             selected.add(("host-boundary", ""))
         if path.startswith(("apps/browser-demos/", "web-libs/")):

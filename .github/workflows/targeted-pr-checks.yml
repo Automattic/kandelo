@@ -49,7 +49,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/setup-nix
-        if: matrix.check == 'workflow' || matrix.check == 'changelog' || matrix.check == 'source-tests' || startsWith(matrix.check, 'libc-shared') || startsWith(matrix.check, 'sdk-sandbox-')
+        if: matrix.check == 'workflow' || matrix.check == 'changelog' || matrix.check == 'source-tests' || matrix.check == 'graphics-native' || startsWith(matrix.check, 'libc-shared') || startsWith(matrix.check, 'sdk-sandbox-')
       - uses: ./.github/actions/fetch-submodules
         if: startsWith(matrix.check, 'libc-shared')
         with:

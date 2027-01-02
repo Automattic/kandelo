@@ -105,6 +105,18 @@ class SelectionTests(unittest.TestCase):
         self.assertTrue({"libc-shared", "libc-shared-programs"}.isdisjoint(
             checks("crates/runtime-core/src/lib.rs")[0]))
 
+    def test_graphics_libraries_run_their_native_tests(self):
+        for path in ("libc/glue/libgbm_stub.c", "libc/glue/drm_owned.h", "libc/glue/gbm_window.h",
+                     "libc/glue/libwayland-egl.c", "libc/glue/wayland-private-queue.inc",
+                     "libc/glue/check-wayland-client-layout.py", "libc/musl-overlay/include/gbm.h",
+                     "packages/registry/libwayland/package.toml", "packages/registry/libdrm/package.toml",
+                     "tests/graphics/libc/wayland-window.c", "tests/graphics/run-gbm-unit.sh",
+                     "scripts/run-graphics-native-tests.sh"):
+            self.assertTrue((Path(selector["ROOT"]) / path).is_file(), path)
+            self.assertIn("graphics-native", checks(path)[0], path)
+        for path in ("libc/glue/compiler_rt.c", "tests/graphics/cts-plan.mjs", "crates/kandelo-gl/src/kgpu.rs"):
+            self.assertNotIn("graphics-native", checks(path)[0], path)
+
     def test_sdk_check_only_uses_configure_inputs(self):
         self.assertIn("sdk", checks("sdk/config.site")[0])
         self.assertIn("sdk", checks("sdk/test/config-site.test.ts")[0])
@@ -143,6 +155,8 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(matrix, [
             {"check": "changelog", "name": "Verify changelog rendering and publication",
              "runner": linux, "arguments": []},
+            {"check": "graphics-native", "name": "Run the native tests of the graphics libraries",
+             "runner": linux, "arguments": []},
             {"check": "libc-shared", "name": "Check what libc.so needs from a program",
              "runner": linux, "arguments": []},
             {"check": "libc-shared-programs", "name": "Run programs with libc.so",
@@ -155,7 +169,7 @@ class SelectionTests(unittest.TestCase):
             {"check": "workflow", "name": "Lint GitHub Actions workflows", "runner": linux, "arguments": [path]},
         ])
         self.assertEqual(matched_paths, {
-            "changelog": [path], "libc-shared": [path], "libc-shared-programs": [path],
+            "changelog": [path], "graphics-native": [path], "libc-shared": [path], "libc-shared-programs": [path],
             "sdk-sandbox-linux": [path], "sdk-sandbox-macos": [path],
             "selector": [path], "workflow": [path],
         })
