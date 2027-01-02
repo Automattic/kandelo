@@ -1451,9 +1451,10 @@ class = "user-software"
 name = "kandelo-rustc"
 class = "user-software"
 
-[[exclusions]]
+# No image has it; the tests of Cargo and Rust inside Kandelo use it.
+[[packages]]
 name = "kandelo-rust-sdk"
-reason = "experimental guest Rust SDK bundle"
+class = "test-support"
 
 [[exclusions]]
 name = "rust-native-fixtures"
@@ -1488,14 +1489,15 @@ class = "test-support"
 name = "librsvg"
 class = "test-support"
 
+# The session bus. No image has it; dbus-smoke tests it.
+[[packages]]
+name = "dbus"
+class = "test-support"
+
 # Retired desktop recipes remain available for explicitly selected builds.
 
 [[exclusions]]
 name = "cli11"
-reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain supported"
-
-[[exclusions]]
-name = "dbus"
 reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain supported"
 
 [[exclusions]]
