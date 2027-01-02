@@ -7,8 +7,7 @@ use wasm_posix_program_abi::program_extensions::{
     stack_v2 as stack,
     memory_group_growth_v1 as growth, stat_cache_v1 as stat_cache,
     loader_v3 as loader, psync_v1 as psync, stack_fault_v1 as stack_fault,
-    fork_tables_v1 as fork_tables, memgroup_v1 as memgroup, syscall_submit_v1 as syscall_submit,
-    syscall_submit_v2 as syscall_submit2,
+    fork_tables_v1 as fork_tables, memgroup_v1 as memgroup, syscall_submit_v2 as syscall_submit,
     fork_resume_v1 as fork_resume, continuation_resume_v3 as continuation_resume,
     continuation_library_v1 as continuation_library, fork_functions_v1 as fork_functions,
     RESERVED_MODULE_PREFIX,
@@ -30,7 +29,6 @@ pub const IMPLEMENTED: &[&str] = &[
     fork_functions::MODULE,
     memgroup::MODULE,
     syscall_submit::MODULE,
-    syscall_submit2::MODULE,
 ];
 
 /// The older `env` table and resume import that `kandelo.fork-tables.v1`

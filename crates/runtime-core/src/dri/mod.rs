@@ -14,7 +14,6 @@ pub mod kgpu;
 pub mod kms;
 pub mod master;
 pub mod modes;
-pub mod old_gl;
 pub mod sync_file;
 pub mod syncobj;
 

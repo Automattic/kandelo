@@ -1030,25 +1030,6 @@ pub mod abi {
         results: &[I32],
     };
 
-    /// Process-worker import the syscall glue calls after a bounded wait
-    /// times out (ABI 52).
-    ///
-    /// JavaScriptCore is suspected to keep a blocked worker's heap access, so
-    /// a collection that began in its VM could finish only when that thread
-    /// allocates from JavaScript (suspected cause, not a confirmed WebKit
-    /// defect; see docs/browser-support.md). The host import allocates, then
-    /// returns the next wait bound in nanoseconds, or a negative value when
-    /// its engine needs no bound.
-    /// `libc/glue/channel_syscall.c` declares it outside `libc.a`, so the
-    /// package import audit adds it to the SDK contract from this
-    /// declaration.
-    pub const HEAP_SAFEPOINT_PROCESS_IMPORT: ProgramArtifactImport = ProgramArtifactImport {
-        module: "kernel",
-        name: "kernel_heap_safepoint",
-        params: &[],
-        results: &[I64],
-    };
-
     pub const WPK_FORK_REQUIRED_IMPORTS: &[ProgramArtifactImport] = &[
         ProgramArtifactImport {
             module: WPK_FORK_FRAME_IMPORT_MODULE,

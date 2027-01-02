@@ -1863,7 +1863,7 @@ pub extern "C" fn kernel_host_adapter_manifest_len() -> u32 {
 /// The syscall submit module (`crates/syscall-submit`) for memory32 and
 /// memory64 programs, built and checked by this crate's build script. A host
 /// compiles each once and instantiates the one that matches a program on that
-/// program's memory to supply its `kandelo.syscall-submit.v1` or `.v2` import
+/// program's memory to supply its `kandelo.syscall-submit.v2` import
 /// (docs/program-extensions.md).
 static SYSCALL_SUBMIT_MODULE32: &[u8] = include_bytes!(env!("KANDELO_SYSCALL_SUBMIT32_WASM"));
 static SYSCALL_SUBMIT_MODULE64: &[u8] = include_bytes!(env!("KANDELO_SYSCALL_SUBMIT64_WASM"));
@@ -4429,9 +4429,6 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
                     Ok(old) => old,
                     Err(e) => return -(e as i32),
                 };
-                proc.acknowledge_caught_handler_mask_restore_for(
-                    syscalls::current_tid_for_process(proc),
-                );
                 if args[2] != 0 {
                     let ptr = channel_mut_ptr!(2, u8);
                     unsafe {
@@ -5589,19 +5586,13 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
         }
 
         // SYS_RT_SIGRETURN: a caught handler's frame ended. It leaves the
-        // frame's alternate stack. A nonzero first argument is a program
-        // following kandelo.syscall-submit.v2, for which the kernel also
+        // frame's alternate stack. The first argument says how, and the kernel
         // restores the handler's mask and decides SA_RESTART
-        // (program_extensions::syscall_submit_v2). Zero is version 1's
-        // rt_sigreturn, after which libc restores the mask itself.
+        // (program_extensions::syscall_submit_v2).
         208 => {
             let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
             let tid = syscalls::current_tid_for_process(proc);
             use wasm_posix_shared::program_extensions::syscall_submit_v2 as submit;
-            if a1 as u32 == submit::SIGRETURN_V1 {
-                proc.return_from_caught_handler_for(tid);
-                return 0;
-            }
             let ending = match a1 as u32 {
                 submit::SIGRETURN_RETURNED => runtime_core::signal::HandlerEnding::Returned(None),
                 submit::SIGRETURN_ABANDONED => runtime_core::signal::HandlerEnding::Abandoned,
@@ -6481,13 +6472,6 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
             }
         }
 
-        // ───── PTHREAD_PROCESS_SHARED objects of ABI-56 programs ─────
-        // Recorded in abi/snapshot.json (`program_legacy_requests`). A call
-        // that must block parks in the kernel (`wait_retry::RetryOp::Pshared`).
-        wasm_posix_shared::legacy_pshared::MUTEX_INIT
-            ..=wasm_posix_shared::legacy_pshared::COND_WAIT_ABORT => {
-            channel_legacy_pshared(nr, a1 as u32, a2 as u32)
-        }
         syscall_numbers::SYS_THREAD_CANCEL => {
             // SYS_THREAD_CANCEL: (target_tid). The program has set the
             // target's cancel flag already, which counts for all but a thread
@@ -6733,25 +6717,6 @@ fn kernel_blocking_retry_token(pid: u32, tid: u32, syscall_nr: u32) -> i64 {
     {
         Ok(token) => token,
         Err(error) => -(error as i64),
-    }
-}
-
-/// Finish a mapping of an owned resource that a call reserved. No host needs
-/// this: the kernel finishes a mapping before it answers. The export stays
-/// because program ABI 56 names it (`mmap_constructor` in its snapshot).
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_owned_mapping_finish(
-    pid: u32,
-    tid: u32,
-    token: u32,
-    transaction: u64,
-    errno: u32,
-) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    match table.finish_owned_mapping(&mut WasmHostIO, pid, tid, token, transaction, errno) {
-        Ok(()) => 0,
-        Err(error) => -(error as i32),
     }
 }
 
@@ -8548,12 +8513,7 @@ pub fn kernel_sigprocmask(how: u32, set_lo: u32, set_hi: u32) -> i64 {
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     let set = ((set_hi as u64) << 32) | (set_lo as u64);
     let result = match syscalls::sys_sigprocmask(proc, how, set) {
-        Ok(old) => {
-            proc.acknowledge_caught_handler_mask_restore_for(
-                syscalls::current_tid_for_process(proc),
-            );
-            old as i64
-        }
+        Ok(old) => old as i64,
         Err(e) => -(e as i64),
     };
     let mut host = WasmHostIO;
@@ -12077,108 +12037,6 @@ fn channel_psync(args: &[i64; 6]) -> i32 {
         runtime_core::psync::request(proc, &mut WasmHostIO, task, request)
     })();
     report_park(outcome)
-}
-
-/// One legacy process-shared request (`wasm_posix_shared::legacy_pshared`)
-/// from the calling task. See `crate::pshared` for the semantics.
-///
-/// A blocking request that cannot complete parks the caller and is
-/// re-executed whenever its object changes; an operation that may unblock
-/// others notes their objects' wake sources, and the settle that follows
-/// this kernel entry re-executes the parked calls.
-fn channel_legacy_pshared(nr: u32, a1: u32, a2: u32) -> i32 {
-    use wasm_posix_shared::legacy_pshared as req;
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    let task = channel_guest_task(proc);
-    let who = crate::pshared::Owner { pid: task.pid, tid: task.tid };
-    let table = unsafe { crate::pshared::global_pshared_table() };
-    let wake = |ids: &[u32]| {
-        crate::wait_park::with(|parks| {
-            for &id in ids {
-                parks.note_source_ready(crate::wait_queue::WakeSource::PShared { id });
-            }
-        });
-    };
-    let id_or_errno = |r: Result<u32, Errno>| match r {
-        Ok(id) => id as i32,
-        Err(e) => -(e as i32),
-    };
-    let unit = |r: Result<(), Errno>| match r {
-        Ok(()) => 0,
-        Err(e) => -(e as i32),
-    };
-    let result = match nr {
-        req::MUTEX_INIT => id_or_errno(table.mutex_init(a1)),
-        req::MUTEX_TRYLOCK => unit(table.mutex_trylock(a1, who)),
-        req::MUTEX_UNLOCK => match table.mutex_unlock(a1, who) {
-            Ok(wakes) => {
-                wake(&wakes);
-                0
-            }
-            Err(e) => -(e as i32),
-        },
-        req::MUTEX_DESTROY => unit(table.mutex_destroy(a1)),
-        req::COND_INIT => id_or_errno(table.cond_init()),
-        req::COND_WAIT_BEGIN => match table.cond_wait_begin(a1, a2, who) {
-            Ok(wakes) => {
-                wake(&wakes);
-                0
-            }
-            Err(e) => -(e as i32),
-        },
-        req::COND_SIGNAL => match table.cond_signal(a1) {
-            Ok(_) => {
-                wake(&[a1]);
-                0
-            }
-            Err(e) => -(e as i32),
-        },
-        req::COND_BROADCAST => match table.cond_broadcast(a1) {
-            Ok(_) => {
-                wake(&[a1]);
-                0
-            }
-            Err(e) => -(e as i32),
-        },
-        req::COND_DESTROY => unit(table.cond_destroy(a1)),
-        req::BARRIER_INIT => id_or_errno(table.barrier_init(a1)),
-        req::BARRIER_DESTROY => unit(table.barrier_destroy(a1)),
-        req::COND_WAIT_ABORT => {
-            table.cond_wait_abort(a1, who);
-            0
-        }
-        req::MUTEX_LOCK | req::COND_WAIT_CHECK | req::BARRIER_WAIT => {
-            let mutex = if nr == req::COND_WAIT_CHECK { a2 } else { 0 };
-            let (outcome, wakes) =
-                crate::wait_retry::attempt_pshared(nr, a1, mutex, task.pid, task.tid);
-            wake(&wakes);
-            let outcome = match outcome {
-                Err(Errno::EAGAIN) => {
-                    let op = crate::wait_retry::RetryOp::Pshared { request: nr, id: a1, mutex };
-                    crate::wait_park::with(|parks| {
-                        parks.park(
-                            task.pid,
-                            task.tid,
-                            // The same kind of wait as the futex a
-                            // process-private object would use.
-                            crate::wait_queue::WaitKind::Futex,
-                            alloc::vec![op.source()],
-                            None,
-                            crate::wait_park::Resume::Retry(op),
-                        )
-                    })
-                    .map(syscalls::ParkOutcome::Parked)
-                }
-                Ok(value) => Ok(syscalls::ParkOutcome::Done(value)),
-                Err(e) => Err(e),
-            };
-            report_park(outcome)
-        }
-        _ => -(Errno::ENOSYS as i32),
-    };
-    let mut host = WasmHostIO;
-    deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
-    result
 }
 
 /// One `kandelo.kgpu.v2` op from the calling task (`crate::dri::kgpu`).

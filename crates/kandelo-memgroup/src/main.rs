@@ -110,7 +110,7 @@ fn bytes(fields: &[(String, String)], key: &str) -> String {
 
 fn list() -> ExitCode {
     const ROOT: &str = "/proc/kandelo/memgroups";
-    let Some(computer) = read_fields(&format!("{ROOT}/machine")) else {
+    let Some(computer) = read_fields(&format!("{ROOT}/computer")) else {
         eprintln!("kandelo-memgroup: this computer has no memory groups");
         return ExitCode::from(EXIT_FAILURE);
     };

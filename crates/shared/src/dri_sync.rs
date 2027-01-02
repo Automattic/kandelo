@@ -6,10 +6,6 @@
 //! Kandelo ABI number: programs compiled against Linux headers (libdrm,
 //! wlroots, Mesa-style EGL users) issue them unchanged. Every pointer-carrying
 //! field is a `__u64`, so one layout serves wasm32 and wasm64.
-//!
-//! The one Kandelo-private request, [`DRM_IOCTL_WPK_EXPORT_FENCE`], is how
-//! `eglDupNativeFenceFDANDROID` turns a GL fence of an EGL object session into
-//! a `sync_file` descriptor.
 
 // --- DRM sync objects ('d', 0xbf..0xcf) ------------------------------------
 
@@ -235,29 +231,6 @@ pub struct DmaBufSyncFile {
 
 // --- Kandelo: GL fence export ----------------------------------------------
 
-/// `_IOWR('d', 0xe6, WpkDrmExportFence)` on an EGL object session's render
-/// fd: publish the session's GL fence `token` as a new `sync_file` fd.
-///
-/// A fence on the virtual GPU's shared native context is complete in
-/// submission order (every later Kandelo consumer is ordered behind it), so
-/// its `sync_file` is signaled when it is created. A fence on a separate
-/// native context stays pending until the host observes its native status,
-/// which it polls only while a kernel waiter exists.
-///
-/// Frozen ABI-56 record; the kernel answers this request ENODEV since the Rust GPU switch (`dri::old_gl` in runtime-core).
-pub const DRM_IOCTL_WPK_EXPORT_FENCE: u32 = 0xc010_64e6;
-
-/// `DRM_IOCTL_WPK_EXPORT_FENCE` argument (16 bytes). `flags` accepts only
-/// `O_CLOEXEC`; `fd` is the returned descriptor.
-#[repr(C)]
-#[derive(Clone, Copy, Default, Debug)]
-pub struct WpkDrmExportFence {
-    pub token: u32,
-    pub flags: u32,
-    pub fd: i32,
-    pub pad: u32,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,7 +258,6 @@ mod tests {
         assert_eq!(size_of::<SyncFileInfo>(), 56);
         assert_eq!(size_of::<SyncSetDeadline>(), 16);
         assert_eq!(size_of::<DmaBufSyncFile>(), 8);
-        assert_eq!(size_of::<WpkDrmExportFence>(), 16);
     }
 
     #[test]
@@ -312,6 +284,5 @@ mod tests {
         assert_eq!(SYNC_IOC_SET_DEADLINE, ioc(W, b'>', 5, 16));
         assert_eq!(DMA_BUF_IOCTL_EXPORT_SYNC_FILE, ioc(RW, b'b', 2, 8));
         assert_eq!(DMA_BUF_IOCTL_IMPORT_SYNC_FILE, ioc(W, b'b', 3, 8));
-        assert_eq!(DRM_IOCTL_WPK_EXPORT_FENCE, ioc(RW, d, 0xe6, 16));
     }
 }

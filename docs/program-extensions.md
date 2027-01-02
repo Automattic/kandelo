@@ -677,7 +677,7 @@ number and descriptor are kernel-host surface, versioned by
 
 | Path | Content |
 |---|---|
-| `/proc/kandelo/memgroups/machine` | The computer's total and reserved group memory in bytes, the number of groups and the limit |
+| `/proc/kandelo/memgroups/computer` | The computer's total and reserved group memory in bytes, the number of groups and the limit |
 | `/proc/kandelo/memgroups/<id>/status` | One group's name, owner, mode, attributes, state, budget, allocation and counts |
 | `/proc/kandelo/memgroups/<id>/procs` | One member pid per line; needs the read right |
 | `/proc/<pid>/memgroup` | The group of that process's image, and its exec memory group |
@@ -887,22 +887,20 @@ ineligible requests use the syscall path.
 The SDK adds this import to memory32 programs that link the syscall glue.
 Those builds require a host that declares this extension. The extension does not change the filesystem disk format.
 
-## Syscall submit version 1
+## Syscall submit version 2
 
-Module `kandelo.syscall-submit.v1` supplies `__kandelo_syscall_submit_v1`:
+Module `kandelo.syscall-submit.v2` supplies `__kandelo_syscall_submit_v2`:
 
 ```text
 (channel: pointer, flags: i32, reserved: i32) -> i32
 ```
 
-The program writes a request into its syscall channel exactly as for the
-channel path (number, arguments, request flags and any marshalled record)
-and calls the import. A return of 0 means the channel holds the result,
-as if the program had published `PENDING` and waited itself; the program
-then reads the result, stores `IDLE` and delivers signals as before.
-Version 1 defines no flags: a nonzero `flags` or `reserved` returns `-22`
-without touching the channel. The import does not return when the host
-retires the calling thread (exec, exit or teardown); the call traps
+The program writes a request into its syscall channel (number, arguments,
+request flags and any marshalled record) and calls the import. A return of 0
+means the channel holds the result; the program reads it, stores `IDLE` and
+delivers signals. No flags are defined: a nonzero `flags` or `reserved`
+returns `-22` without touching the channel. The import does not return when the
+host retires the calling thread (exec, exit or teardown); the call traps
 instead.
 
 How the request reaches the kernel is the host's decision, not the
@@ -920,23 +918,8 @@ same behavior from a JavaScript implementation, and the Wasmtime runner
 (`crates/host-native`), which runs memory32 programs, links the memory32
 module itself.
 
-Programs built with an SDK from before version 2 import this version;
-current builds import version 2. Existing ABI-56 programs, and Go programs
-built before the Go runtime imported either version, keep their own
-channel wait and their original admission.
-
-## Syscall submit version 2
-
-Module `kandelo.syscall-submit.v2` supplies `__kandelo_syscall_submit_v2`,
-with version 1's signature, flags and transport. The host gives both
-imports the same submit-module export.
-
-What version 2 changes is how a program ends a caught signal handler. A
-version 1 program calls `rt_sigreturn` with no arguments, then decides
-from the delivered action's flags and its own list of calls whether
-`SA_RESTART` applies, and restores the pre-handler mask with
-`sigprocmask`. A version 2 program leaves both to the kernel. Its
-`rt_sigreturn` says how the handler ended:
+The kernel decides whether an interrupted call restarts, and restores the
+signal mask. A program's `rt_sigreturn` says how the handler ended:
 
 ```text
 rt_sigreturn(ending, nr, a1, a2, a4_nonzero) -> 0 or 1
@@ -967,18 +950,10 @@ skips `rt_sigreturn`; `siglongjmp` then installs the mask its
 jump buffer saved. A mask-swapping wait the abandoned handler interrupted
 is discarded without exposing the mask it replaced.
 
-The kernel tells the two protocols apart by `ending`: version 1's zero
-argument keeps version 1's behavior. A program that follows version 2
-imports it so that a host without version 2 refuses the program at
-instantiation, instead of running it on a kernel that would leave every
-handler's mask in place.
-
 The SDK adds this import to memory32 and memory64 programs that link the
-syscall glue, and the Go runtime (`sdk/go/patches`) imports it as well;
-their syscalls all travel through it. Those builds require a host that
-declares this extension. The next program ABI removes version 1
-(see "Required changes for the next program ABI" in
-[ABI versioning](abi-versioning.md)).
+syscall glue, and the Go runtime (`sdk/go/patches`) imports it as well; all
+their syscalls travel through it. Program ABI 57 removed version 1, whose
+programs restored the mask and restarted calls themselves.
 
 ## Process-shared POSIX synchronization version 1
 
@@ -1006,8 +981,7 @@ that cache and an exec starts with a fresh cache. Linking `sem_init`,
 pulls in the required import, even if the caller chooses private mode at
 runtime. The operation paths use weak references. An executable that
 only operates on a process-shared object created by another image must
-also opt in by linking one of these functions. Existing ABI-56 binaries
-keep their original imports and legacy requests.
+also opt in by linking one of these functions.
 
 For a retained executable, the kernel takes the declaration from the bytes
 it commits, including a prepared group image. The replacement's reservation

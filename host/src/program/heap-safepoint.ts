@@ -1,7 +1,7 @@
 /**
  * [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] Process heap
  * safepoints: the host half of the bounded syscall wait in
- * `libc/glue/channel_syscall.c`.
+ * `crates/syscall-submit`.
  *
  * WHY (suspected cause, not a confirmed WebKit defect): JavaScriptCore
  * (Safari on every device, and Bun) appears to keep a worker's heap access
@@ -19,12 +19,12 @@
  * measured; the helper pinning is shown only by a manual stack sample, so
  * the cause stays suspected until a standalone repro judges itself.
  *
- * On those engines the glue bounds each wait. After a timeout it calls
- * `kernel.kernel_heap_safepoint`, which allocates a small `ArrayBuffer` (an
+ * On those engines the submit module bounds each wait. After a timeout it
+ * calls `heap_safepoint`, which allocates a small `ArrayBuffer` (an
  * allocation slow path at which JavaScriptCore finishes a handed-off
  * collection) and returns the next bound. V8 and SpiderMonkey do not need
- * safepoints, so they receive a negative bound and the glue waits without a
- * timeout from then on. See docs/browser-support.md, "JavaScriptCore garbage
+ * safepoints, so they receive a negative bound and wait without a timeout from
+ * then on. See docs/browser-support.md, "JavaScriptCore garbage
  * collection and blocked workers".
  */
 
@@ -34,7 +34,7 @@ import { isJavaScriptCoreRuntime } from "../shared/user-agent";
 /** Bound between safepoints while a JavaScriptCore process is blocked. */
 export const HEAP_SAFEPOINT_INTERVAL_NS = 100_000_000n;
 
-/** Tells the glue to wait without a bound from now on. */
+/** Tells a waiter to wait without a bound from now on. */
 export const HEAP_SAFEPOINT_UNBOUNDED = -1n;
 
 /**
@@ -54,7 +54,7 @@ export function engineHoldsHeapAccessWhileWaiting(
 export const HEAP_SAFEPOINT_SLOT = "heap-safepoint";
 
 /**
- * Build the `kernel_heap_safepoint` import for one process or thread image.
+ * Build the safepoint function for one Worker.
  */
 export function createHeapSafepointImport(
   userAgent: string | undefined =

@@ -1301,11 +1301,6 @@ impl ProcessTable {
 
         // Clean up Unix socket registry entries for this process
 
-        // Drop this process's PTHREAD_PROCESS_SHARED condition and barrier
-        // waits. Mutexes its threads hold stay held, as POSIX's default
-        // PTHREAD_MUTEX_STALLED requires (crate::pshared).
-        let pshared = unsafe { crate::pshared::global_pshared_table() };
-        pshared.cleanup_process(pid);
 
         // POSIX locks are process-owned and disappear on every exit/removal.
         // OFD/flock locks disappear only when no other computer process still

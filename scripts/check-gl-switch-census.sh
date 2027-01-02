@@ -33,12 +33,9 @@ allowed=(
   "docs/plans/"
   ".superpowers/"
   "scripts/check-gl-switch-census.sh"
-  # K2: the frozen ABI-56 records keep emitting the same snapshot sections.
-  "abi/snapshot.json"
+  # K0: history entries of the ABI record and dated measurement records.
   "crates/shared/src/lib.rs"
   "crates/program-abi/src/lib.rs"
-  "tools/xtask/src/dump_abi.rs"
-  # K0: history entries of the ABI record and dated measurement records.
   "docs/abi-versioning.md"
   "docs/measurements/"
   # Retirement notes: request 604 answers ENOSYS and admission refuses

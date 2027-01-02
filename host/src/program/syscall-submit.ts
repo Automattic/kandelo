@@ -1,7 +1,6 @@
 /**
- * `kandelo.syscall-submit.v1` and `.v2`: how a program's filled-in channel
- * request reaches the kernel (docs/program-extensions.md). Both versions use
- * the same transport; version 2 changes only how a handler returns.
+ * `kandelo.syscall-submit.v2`: how a program's filled-in channel request
+ * reaches the kernel (docs/program-extensions.md).
  *
  * The kernel carries the submit module (crates/syscall-submit) for memory32
  * and memory64 programs. The kernel worker reads and compiles both once (the
@@ -32,8 +31,6 @@ import {
   SYSCALL_SUBMIT_IMPORT,
   SYSCALL_SUBMIT_INVALID_ARGUMENT,
   SYSCALL_SUBMIT_MODULE,
-  SYSCALL_SUBMIT2_IMPORT,
-  SYSCALL_SUBMIT2_MODULE,
 } from "../generated/program-extensions";
 import {
   createHeapSafepointImport,
@@ -129,24 +126,16 @@ export interface GroupedSubmitBinding {
 }
 
 /**
- * The program's `kandelo.syscall-submit.v1` or `.v2` import namespace, or
- * none when `program` imports neither (programs linked before the
- * extension). Both versions deliver requests the same way; what version 2
- * adds is kernel behavior the kernel applies from the image's imports.
+ * The program's `kandelo.syscall-submit.v2` import namespace, or none when
+ * `program` does not import it.
  */
 export function syscallSubmitImports(
   program: WebAssembly.Module,
   options: SyscallSubmitOptions,
 ): Record<string, Record<string, WebAssembly.ImportValue>> {
-  const modules = new Set(wasmModuleImports(program).map((entry) => entry.module));
-  const imports: Record<string, Record<string, WebAssembly.ImportValue>> = {};
-  for (const [module, name] of [
-    [SYSCALL_SUBMIT_MODULE, SYSCALL_SUBMIT_IMPORT],
-    [SYSCALL_SUBMIT2_MODULE, SYSCALL_SUBMIT2_IMPORT],
-  ] as const) {
-    if (modules.has(module)) imports[module] = { [name]: syscallSubmitFunction(options) };
-  }
-  return imports;
+  return wasmModuleImports(program).some((entry) => entry.module === SYSCALL_SUBMIT_MODULE)
+    ? { [SYSCALL_SUBMIT_MODULE]: { [SYSCALL_SUBMIT_IMPORT]: syscallSubmitFunction(options) } }
+    : {};
 }
 
 /** The function that delivers a request for this Worker's thread. */

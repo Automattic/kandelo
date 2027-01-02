@@ -270,12 +270,10 @@ fn terminate_process_by_signal_impl(
 ) {
     proc.mask_waits.clear();
     proc.caught_handler_depth = 0;
-    proc.returned_handler_depths.clear();
     proc.main_thread_signals.handler_frames.clear();
     for thread in proc.thread_states_mut() {
         thread.signals.mask_waits.clear();
         thread.signals.caught_handler_depth = 0;
-        thread.signals.returned_handler_depths.clear();
         thread.signals.handler_frames.clear();
     }
     crate::syscalls::sys_exit_by_signal_impl(proc, locks, host, signum, detail);
@@ -719,9 +717,6 @@ pub struct PerThreadSignalState {
     pub mask_waits: Vec<SignalMaskWaitContext>,
     /// Number of caught signal handlers whose control frames are active.
     pub caught_handler_depth: u32,
-    /// Handler depths retired by rt_sigreturn but not yet classified as a
-    /// normal mask restore or a nonlocal unwind.
-    pub returned_handler_depths: Vec<u32>,
     /// One entry per caught handler this task is running, innermost last:
     /// what its return must restore and whether SA_RESTART applies to the
     /// call it interrupted. Kept for the main thread too, though its depth
@@ -793,7 +788,6 @@ impl PerThreadSignalState {
             rt_queue: VecDeque::new(),
             mask_waits: Vec::new(),
             caught_handler_depth: 0,
-            returned_handler_depths: Vec::new(),
             handler_frames: Vec::new(),
         }
     }
@@ -2042,7 +2036,7 @@ mod tests {
         assert_eq!(alt.flags(), SS_ONSTACK);
 
         // siglongjmp retires the handler through rt_sigreturn.
-        assert!(proc.return_from_caught_handler_for(60));
+        proc.end_caught_handler_for(60, HandlerEnding::Abandoned);
         assert_eq!(proc.thread_signals(60).unwrap().alt_stack.flags(), 0);
         assert!(proc.signals.is_pending(SIGUSR2));
     }
@@ -2254,7 +2248,7 @@ mod tests {
         proc.signals.blocked = 0;
         assert!(caught_signal_dequeue_has_work(&proc, 69));
         assert_eq!(dequeue(&mut proc).unwrap().signum, SIGUSR1);
-        assert!(proc.return_from_caught_handler_for(69));
+        proc.end_caught_handler_for(69, HandlerEnding::Returned(None));
 
         // A signal whose default action is to ignore is never deliverable,
         // so neither the check nor the dequeue sees it.

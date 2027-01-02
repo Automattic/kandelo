@@ -121,7 +121,7 @@ against the device's restart limit.
 
 | Path | Contents |
 | --- | --- |
-| `/proc/kandelo/memgroups/machine` | The computer's total and reserved bytes and its group count and limit. |
+| `/proc/kandelo/memgroups/computer` | The computer's total and reserved bytes and its group count and limit. |
 | `/proc/kandelo/memgroups/<id>/status` | One group's name, owner, mode, state, budget, allocated bytes, and process and task counts and quotas. |
 | `/proc/kandelo/memgroups/<id>/procs` | The group's member PIDs, one per line. Needs the read right. |
 | `/proc/<pid>/memgroup` | The id of the group that process's image runs in, or `0`. |

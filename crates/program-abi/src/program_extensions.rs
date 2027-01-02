@@ -419,23 +419,14 @@ pub mod stat_cache_v1 {
 /// any record) and calls the import; on 0 the channel holds the result,
 /// exactly as when the program had published `PENDING` and waited itself.
 /// How the request reached the kernel (the Worker's in-thread kernel or the
-/// kernel Worker) is the host's decision, not the program's. Version 1
-/// defines no flags; nonzero `flags` or `reserved` answers
+/// kernel Worker) is the host's decision, not the program's. No
+/// flags are defined; nonzero `flags` or `reserved` answers
 /// `INVALID_ARGUMENT` without touching the channel. The import never returns
 /// when the host retires the calling thread. The host's implementation
 /// never calls back into the program, so the call is a leaf for fork
-/// instrumentation. See docs/program-extensions.md.
-pub mod syscall_submit_v1 {
-    pub const MODULE: &str = "kandelo.syscall-submit.v1";
-    pub const IMPORT: &str = "__kandelo_syscall_submit_v1";
-    pub const INVALID_ARGUMENT: i32 = -22;
-    pub const ERRORS: &[(&str, i32)] = &[("INVALID_ARGUMENT", INVALID_ARGUMENT)];
-}
-
-/// Version 1's interface, with the kernel owning SA_RESTART and the
-/// handler's signal mask.
+/// instrumentation.
 ///
-/// Same signature and flags as version 1. A program that imports version 2
+/// The kernel owns SA_RESTART and the handler's signal mask. The program
 /// ends each caught handler with `rt_sigreturn(ending, nr, a1, a2,
 /// a4_nonzero)`:
 ///
@@ -453,16 +444,12 @@ pub mod syscall_submit_v1 {
 ///   exception. The handler's mask stays in place, as when such an exit
 ///   skips sigreturn on other Unix systems.
 ///
-/// `SIGRETURN_V1` (zero) is version 1's rt_sigreturn, after which the
-/// program decides restart and restores the mask with `sigprocmask`. The
-/// kernel tells the two apart by this argument alone. See
-/// docs/program-extensions.md.
+/// See docs/program-extensions.md.
 pub mod syscall_submit_v2 {
     pub const MODULE: &str = "kandelo.syscall-submit.v2";
     pub const IMPORT: &str = "__kandelo_syscall_submit_v2";
-    pub const INVALID_ARGUMENT: i32 = super::syscall_submit_v1::INVALID_ARGUMENT;
+    pub const INVALID_ARGUMENT: i32 = -22;
     pub const ERRORS: &[(&str, i32)] = &[("INVALID_ARGUMENT", INVALID_ARGUMENT)];
-    pub const SIGRETURN_V1: u32 = 0;
     pub const SIGRETURN_RETURNED: u32 = 1;
     pub const SIGRETURN_ABANDONED: u32 = 2;
     pub const SIGRETURN_INTERRUPTED: u32 = 3;
@@ -980,7 +967,6 @@ pub const EXTENSIONS: &[(&str, &str)] = &[
     (stack_fault_v1::MODULE, stack_fault_v1::IMPORT),
     (clock_v1::MODULE, clock_v1::IMPORT),
     (memgroup_v1::MODULE, memgroup_v1::IMPORT),
-    (syscall_submit_v1::MODULE, syscall_submit_v1::IMPORT),
     (syscall_submit_v2::MODULE, syscall_submit_v2::IMPORT),
 ];
 

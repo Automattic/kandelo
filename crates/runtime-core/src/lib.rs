@@ -131,7 +131,6 @@ pub mod device_notice;
 pub mod program_preparation;
 pub mod procfs;
 pub mod procfs_computer;
-pub mod pshared;
 pub mod psync;
 pub mod readiness_request;
 pub mod pty;

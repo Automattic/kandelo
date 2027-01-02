@@ -23,7 +23,3 @@ reproduced = true
 date = 2026-10-22
 source = "manual"
 released = false
-
-[[sites_without_tags]]
-path = "abi/snapshot.json"
-note = "Generated ABI snapshot; records the kernel.kernel_heap_safepoint process import (ABI 52) that the workaround added."

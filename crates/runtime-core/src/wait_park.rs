@@ -247,11 +247,10 @@ impl Resume {
             // wait4/waitid restart under SA_RESTART (signal(7)); the libc
             // glue reissues them.
             Resume::Child(_) => 0,
-            Resume::Retry(op) if op.restartable() => 0,
+            Resume::Retry(_) => 0,
             // (A part of a transfer is an answer, which nothing restarts.)
             Resume::Call(call) if call.restartable && call.interrupted_value() < 0 => 0,
             Resume::Call(_) => wire::FLAG_SUPPRESS_RESTART,
-            Resume::Retry(_) => wire::FLAG_SUPPRESS_RESTART,
             // Neither is ever restarted (signal(7)).
             Resume::Suspend | Resume::SigTimed(_) | Resume::Epoll(_) => wire::FLAG_SUPPRESS_RESTART,
             // The kgpu import returns its result directly and has no libc
@@ -505,7 +504,7 @@ impl Parks {
             .iter()
             .find(|sleeper| sleeper.channel.0 == generation)
             .and_then(|sleeper| match self.resume.get(&sleeper.id) {
-                Some(Resume::Retry(op)) if op.pins_descriptor() => Some(op.token()),
+                Some(Resume::Retry(op)) => Some(op.token()),
                 _ => None,
             })
             .unwrap_or(0);
@@ -648,8 +647,8 @@ impl Parks {
             // A direct sleeper releases its own pin before its call returns
             // (`take_direct`); a channel waiter's is released when its
             // completion is drained.
-            Some(Resume::Retry(op)) if op.pins_descriptor() && direct => retry_token = op.token(),
-            Some(Resume::Retry(op)) if op.pins_descriptor() => {
+            Some(Resume::Retry(op)) if direct => retry_token = op.token(),
+            Some(Resume::Retry(op)) => {
                 self.released_retry_bindings.push((wakeup.pid, wakeup.tid, op.token()));
             }
             // (A call has no direct sleeper.) An open holds a place at its
@@ -1355,7 +1354,6 @@ impl Parks {
                 continue;
             }
             match self.resume.get(&sleeper.id) {
-                Some(Resume::Retry(op)) if !op.signal_interrupts() => continue,
                 Some(Resume::Launch(_) | Resume::GroupCall) => continue,
                 _ => {}
             }
@@ -1382,7 +1380,6 @@ impl Parks {
                 let flags = resume.map(Resume::interrupted_flags).unwrap_or(0);
                 let remainder = resume.and_then(Resume::interrupted_remainder);
                 let value = match resume {
-                    Some(Resume::Retry(op)) => op.interrupted_value(),
                     Some(Resume::Call(call)) => call.interrupted_value(),
                     _ => -(Errno::EINTR as i32),
                 };

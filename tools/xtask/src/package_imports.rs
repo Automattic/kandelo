@@ -176,12 +176,6 @@ fn sdk_kernel_contract(sysroot: &Path) -> Result<KernelContract, String> {
         fork.params.iter().map(value).collect(),
         fork.results.iter().map(value).collect(),
     ));
-    // The bounded syscall wait in the same file calls this import.
-    let safepoint = abi::HEAP_SAFEPOINT_PROCESS_IMPORT;
-    contract.entry(safepoint.name.into()).or_default().insert((
-        safepoint.params.iter().map(value).collect(),
-        safepoint.results.iter().map(value).collect(),
-    ));
     Ok(contract)
 }
 

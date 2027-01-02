@@ -47,7 +47,7 @@ it('lets a guest create, open, inspect and stop a memory group', async () => {
     'open-after-close -2',
   ]) expect(out).toContain(`${line}\n`);
 
-  const computer = out.split('--- /proc/kandelo/memgroups/machine\n');
+  const computer = out.split('--- /proc/kandelo/memgroups/computer\n');
   expect(computer).toHaveLength(3);
   expect(computer[1]).toContain(`TotalBytes:\t${64 * MiB}\nReservedBytes:\t${reserved}\nGroups:\t1\nMaxGroups:\t2\n`);
   // The reservation returned when the group ended.

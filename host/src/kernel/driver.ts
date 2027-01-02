@@ -3015,7 +3015,7 @@ export class KernelDriver {
   /**
    * The compiled syscall submit modules a process or thread Worker
    * instantiates on its program's memory, the one of the program's width, to
-   * supply the program's `kandelo.syscall-submit.v1` or `.v2` import
+   * supply the program's `kandelo.syscall-submit.v2` import
    * (host/src/program/syscall-submit.ts).
    */
   syscallSubmitModules(): SyscallSubmitModules {

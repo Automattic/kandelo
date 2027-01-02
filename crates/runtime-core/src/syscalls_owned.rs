@@ -293,11 +293,6 @@ pub(crate) fn owned_resource_dispatch(
     let Kind::File(target) = kind else {
         return Err(Errno::EINVAL);
     };
-    // The old GL stack's requests are refused before any custody or
-    // argument check (`dri::old_gl`).
-    if crate::dri::old_gl::is_old_gl_request(packet.request) {
-        return Err(crate::dri::old_gl::refuse_old_gl(host, proc.pid));
-    }
     owned_resource_validate(proc, target)?;
     let canonical = wasm_posix_shared::ioctl_contract::request_contract(packet.request)
         .and_then(|c| c.size_for_pointer_width(proc.pointer_width))
@@ -833,8 +828,7 @@ pub(crate) fn owned_resource_prepare_mmap(
         prime.bo_id
     } else {
         let dri = dri_state(proc, target.index)?;
-        // Offset 0 named the old GL stack's command memory, which the
-        // Rust GPU switch removed; no BO maps there.
+        // No BO maps at offset 0.
         if offset == 0 {
             return Err(Errno::EINVAL);
         }
