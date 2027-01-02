@@ -62,8 +62,8 @@ adds retirement checks to programs, the one that generates the code with which
 forks go on, the GPU Worker, the Linux engine's Worker and the OPFS proxy
 Worker. A turn is a no-op timer:
 it lets the engine's own timers run before one is a second overdue. The first
-comes 250 ms after the activity and each later delay is twice the last, up to
-256 s. After those eleven turns, about eight and a half minutes, the Worker
+comes 200 ms after the activity and each later delay is twice the last, up to
+205 s. After those eleven turns, about seven minutes, the Worker
 has no timer from this until its next activity. Loading, each message it
 receives, and each request the OPFS proxy serves count as activity. Only the
 launch path and the generator of fork code have been measured to stall; the
@@ -84,13 +84,16 @@ Costs and limits:
   process forked and then slept for 150 s took nine turns in each of the four
   Workers, the last 128 s after the fork, and no message restarted them. The
   tenth and eleventh were not reached.
-- A Worker that stays active takes at most four turns a second.
+- A Worker that stays active takes at most five turns a second.
 - The kernel Worker has other timers that run on an idle computer and wake it
   far more often than these turns.
 - Syscalls are not messages. While guests make requests, the timer for
   `WEBKIT-WORKER-WAITASYNC-LOST-WAKE` keeps the kernel Worker turning, and
   when that timer stops it counts as an activity here.
 - The energy cost has not been measured; these are counts of wakes.
+- A turn starts the stall itself if it finds a timer more than a second
+  overdue, so the first gaps between turns stay under a second (see Evidence,
+  "The first launch on a new computer").
 - An engine timer that falls due after the last turn, or more than a second
   before a late one, can still cause one stall. None was seen in idle times
   up to 90 s, the longest measured.
@@ -151,6 +154,27 @@ turns, the first of them took 1,007 or 1,008 ms in 8 of 8 computers, and the
 others 16 to 25 ms. With the turns, all took 17 to 22 ms in 8 of 8. The fork
 sends that Worker two messages: a head start while the child is made, and the
 request that the program waits on.
+
+**The first launch on a new computer** (2027-01-01, `webkit-2405`). Until then the
+turns came 250, 500 and 1,000 ms after each other. The first `fork` of a new
+computer sometimes took a second all the same. Timestamps of every message and
+turn showed the Worker supervisor deaf for 1,001 and 1,002 ms after its *third
+turn*, 1.75 s after it had loaded. So the turn itself had found an overdue timer
+and started the stall. A `fork` in that second waited for the rest of it:
+
+| The program forks after | 1.5 s | 1.7 s | 1.9 s | 2.0 s | 2.2 s | 2.8 to 8.2 s |
+|---|--:|--:|--:|--:|--:|--:|
+| 250, 500, 1,000 ms | 52 | 755 | 538 | 385, 469 | 218 | 38 to 75 |
+| 200, 400, 800 ms | 59, 52 | 50 | | 50, 48 | | 48 to 74 |
+
+(milliseconds; one new computer for each figure. The program starts about 0.4 s
+after the supervisor has loaded.) It is not every time: of 16 more new
+computers with the older delays, whose programs forked after 1.4 to 2.1 s, 10
+took 317 to 1,030 ms and 6 took 48 to 72. Later forks of the same computers took
+14 to 37 ms with either. The turns after longer gaps were not seen to start a stall,
+and none was seen with the shorter delays in 26 new computers. The comparison
+below did not show this, because none of its messages came in the second after a
+turn.
 
 **The standalone page.** `repro/repro.html` through `driver.mjs`:
 

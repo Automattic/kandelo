@@ -5036,8 +5036,8 @@ message and rarely met the defect (1 of 24 measured).
 event loop takes a few extra turns of it after each activity, from no-op
 timers (`host/src/program/worker-event-loop-turns.ts`). They let the engine's own
 timers run before one is a second overdue, which is what starts the stall.
-The first turn comes after 250 ms and each later delay doubles; after eleven
-turns, about eight and a half minutes, an idle Worker has no such timer until
+The first turn comes after 200 ms and each later delay doubles; after eleven
+turns, about seven minutes, an idle Worker has no such timer until
 its next activity. Without the turns, the four operations took about 1,020 ms
 on a computer idle for 1.5 to 15 s, and the first `fork` up to 3 s. With them,
 and up to 45 s idle, they took 10 to 50 ms, the first `fork` up to 174 ms.

@@ -24,11 +24,18 @@
  * the later). Half a second or two seconds of turns prevented the stall after
  * a 16 MB allocation and not after smaller ones.
  *
+ * WHY the first delays add up to gaps well under a second: a turn is a turn
+ * like any other, so it starts the stall itself if it finds a timer that fell
+ * due more than a second ago. With turns 250, 750 and 1,750 ms after a Worker
+ * had loaded, the third one did in most computers: the first launch on a new one
+ * took up to a second longer if it came within a second after it. The longer
+ * gaps that follow were not seen to.
+ *
  * Battery life is why the turns end. A repeating 250 ms timer is simpler and
  * also prevents the stall, but it would wake every Worker four times a second
  * for as long as the page is open, and a computer left at a shell prompt must
  * be able to go quiet. Accepted instead: up to eleven wakes per Worker after
- * an activity, never more than four a second however busy the Worker is, and
+ * an activity, never more than five a second however busy the Worker is, and
  * one slow launch if an engine timer falls due after the last turn. Keep that
  * trade if this changes: do not make the turns repeat without end. Energy use
  * itself has not been measured; the registry entry has the wake counts.
@@ -49,15 +56,15 @@
 import { isJavaScriptCoreUserAgent } from "../shared/user-agent.ts";
 
 /**
- * Delay from an activity to the first turn. It must stay well under the
- * second after which WebKit stalls, with room for a turn that runs late on a
- * busy host system.
+ * Delay from an activity to the first turn. Four times that, the delay of the
+ * third, must stay well under the second after which WebKit stalls, with room
+ * for a turn that runs late on a busy host system.
  */
-export const FIRST_TURN_DELAY_MS = 250;
+export const FIRST_TURN_DELAY_MS = 200;
 
 /**
- * The longest delay between two turns: eleven turns in the eight and a half
- * minutes after an activity, then none. An engine timer due later than that
+ * The longest delay between two turns: eleven turns in the seven minutes
+ * after an activity, then none. An engine timer due later than that
  * can still cause one stall; none was seen in idle times up to 90 s.
  */
 export const LAST_TURN_DELAY_MS = FIRST_TURN_DELAY_MS * 2 ** 10;

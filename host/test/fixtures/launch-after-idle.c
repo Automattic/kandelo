@@ -62,6 +62,17 @@ int main(int argc, char **argv)
     double started;
     pid_t child;
 
+    /* One fork, so many milliseconds after the program started. */
+    if (argc == 3 && strcmp(argv[1], "first") == 0) {
+        usleep(atoi(argv[2]) * 1000);
+        started = now_ms();
+        child = fork();
+        if (child < 0) return 12;
+        if (child == 0) _exit(0);
+        printf("%.0f", now_ms() - started);
+        return reap(child) ? 13 : 0;
+    }
+
     printf("fork");
     for (int i = 0; i < ROUNDS; i++) {
         usleep(IDLE_US);

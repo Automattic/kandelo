@@ -61,7 +61,8 @@ describe("worker event-loop turns", () => {
 
   it("leaves WebKit room before its one-second stall", () => {
     // A turn may run late on a busy host system and must still beat a second.
-    expect(FIRST_TURN_DELAY_MS).toBeLessThanOrEqual(500);
+    // The third turn, too: it would start the stall itself.
+    expect(4 * FIRST_TURN_DELAY_MS).toBeLessThanOrEqual(800);
   });
 
   it.each([
