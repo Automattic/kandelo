@@ -1,0 +1,1 @@
+**A program can fork from deeper calls in WebKit.** A 32-bit program that forked about 200 calls deep, with many values in each call, often died with `SIGSEGV`. Each call now takes about a third less of the browser's stack there, so such a program can always fork about 40% deeper. It must be built again for this. Bash also gets 1% smaller.

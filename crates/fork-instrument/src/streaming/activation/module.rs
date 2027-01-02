@@ -199,14 +199,10 @@ impl<'a> NativeActivations<'a> {
         plan.bind_reference_io(&self.kinds, self.limits.metadata_bytes)?;
         plan.catches.bind_frozen_types(&self.support)?;
         let save_scalars = if self.options.shared_codecs {
-            plan.continuation
-                .frame
-                .codec_shape(
-                    plan.catches.selector.is_some(),
-                    &plan.continuation.references,
-                )
-                .map(|shape| self.codecs.lookup(&shape))
-                .transpose()?
+            Some(self.codecs.lookup(&plan.continuation.frame.codec_shape(
+                plan.catches.selector.is_some(),
+                &plan.continuation.references,
+            ))?)
         } else {
             None
         };
@@ -226,7 +222,7 @@ impl<'a> NativeActivations<'a> {
                     None => CaptureExit::Unwind,
                 }
             },
-            save_scalars,
+            save_scalars: save_scalars.as_ref(),
         };
         let mut record = DispatchRecord::default();
         let output = emit_native_activation(

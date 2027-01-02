@@ -1527,11 +1527,12 @@ sections:
   call sites, it did not change the surviving recursion depth on V8 (Liftoff
   and optimized) or SpiderMonkey (baseline and optimized).
 - **Shared frame codecs.** The capture passes its ordinal, catch selector, and
-  local-resident scalars to a save helper, which writes the header and scalars
-  and, when nothing else writes the payload, commits it. Runs of references are
-  saved by helpers too. Helpers are keyed by type shape and shared across
-  functions. Frames whose scalar count exceeds engine parameter limits keep the
-  inline sequences.
+  the first local-resident scalars to a save helper, which writes them after
+  the header and, when nothing else writes the payload, commits it. Groups of
+  at most seven further scalars go to other helpers before that. Runs of
+  references are saved by helpers too. Helpers are keyed by type shape and
+  shared across functions. See [Engine stack depth](#engine-stack-depth) for
+  why a helper takes so few. Saving without helpers would make bash 10% larger.
 - **No code to re-enter a function.** Generated code continues saved frames, so
   a function keeps its own control flow and tests no state in normal execution,
   except where a `try` region is entered or a catch lands.
@@ -2523,6 +2524,31 @@ shared spills now fall under that threshold and stay in Wasm locals, as in
 vim, where the largest function grew from 100 to 140. On an earlier guest
 D compiler instrumented through nearly all of its code, the smallest Node
 worker stack that one compile passed with fell from 0.44 MB to 0.36 MB.
+
+The operand stack counts as well: baseline tiers make room in every frame for
+the most operands the function ever has, also on a path that never runs. The
+capture used to pass a function's saved scalars to one helper, so a function
+with 35 of them had 35 operands there. In groups of seven, one frame of that
+function takes (Playwright's WebKit, build 2405, arm64, and Node 24,
+2026-12-30; a resumed frame takes the same, or 16 more):
+
+| Engine tier | Not instrumented | One helper call | Groups of seven |
+|---|--:|--:|--:|
+| WebKit, interpreter | 704 | 704 | 704 |
+| WebKit, baseline compiler (BBQ) | 1,328 | 2,083 | 1,424 |
+| WebKit, optimizing compiler (OMG) | 352 | 576 | 352 |
+| V8, baseline compiler (Liftoff) | 336 | 432 | 336 |
+
+**How deep a fork may be in WebKit.** A Worker has about 390 KB of stack for
+the program, and a 32-bit program needs 32 KiB of it for the system calls that
+`fork` makes at the bottom ([the kernel's
+room](in-thread-kernel.md#the-engines-stack)); a 64-bit program makes them in
+the kernel's Worker. With the function above, that is **244 calls**, and it was
+176 with one helper call. This is the depth that always works. A deeper fork
+may work too, because the first calls of a function run in the interpreter:
+when the baseline compiler takes over depends on a second thread. Of 20 runs
+each, 20 passed at a depth of 256 and 18 at 280, but 4 at 320. Beyond its
+limit the program dies with `SIGSEGV`, as for any stack overflow.
 
 ### Possible future work: spilling activations off the engine stack
 

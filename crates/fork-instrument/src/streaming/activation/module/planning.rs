@@ -169,12 +169,10 @@ pub(super) fn plan<'a>(
                 &reaching.control_reachable,
                 limits.continuation,
             )?;
-            if let Some(shape) = plan.continuation.frame.codec_shape(
+            codecs.request(&plan.continuation.frame.codec_shape(
                 plan.catches.selector.is_some(),
                 &plan.continuation.references,
-            ) {
-                codecs.request(&shape)?;
-            }
+            ))?;
         }
     }
     let codecs = codecs.freeze()?;

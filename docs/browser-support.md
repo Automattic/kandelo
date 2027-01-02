@@ -318,7 +318,7 @@ Native Safari has not been checked for this reproduction.
   52 positive guest scenarios, three Memory64 probes and two explicit WebKit
   stack-boundary checks, with no skips. WebKit exhausts its native stack on
   this fixture's 4,096-call shape. The test requires the exact stack diagnostic
-  and checks root allocation recovery first. A separate 256-call shape retains sixteen live
+  and checks root allocation recovery first. A separate 224-call shape retains sixteen live
   128-bit values per activation, forcing another 64 KiB continuation allocation
   while fitting the engine stack. It checks later ENOMEM, parent usability,
   absence of phantom children, page reuse, recovery fork and carry-value

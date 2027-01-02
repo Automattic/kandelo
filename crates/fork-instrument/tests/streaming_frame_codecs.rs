@@ -50,7 +50,31 @@ impl FunctionTransform for Transform {
     }
 }
 
-fn artifact(wide: bool, selector: bool, commits: bool) -> Vec<u8> {
+/// The scalars of a frame, widest first, as `FrameLayout` orders them: more
+/// than one helper takes.
+const SCALARS: [ValType; 19] = [
+    ValType::I64,
+    ValType::I64,
+    ValType::I64,
+    ValType::I64,
+    ValType::I64,
+    ValType::I64,
+    ValType::I64,
+    ValType::F64,
+    ValType::F64,
+    ValType::I32,
+    ValType::I32,
+    ValType::I32,
+    ValType::I32,
+    ValType::I32,
+    ValType::I32,
+    ValType::I32,
+    ValType::I32,
+    ValType::F32,
+    ValType::F32,
+];
+
+fn artifact(wide: bool, scalars: usize, selector: bool, commits: bool) -> (Vec<u8>, FrameSave) {
     let input = wat::parse_str(if wide {
         r#"(module (memory (export "memory") i64 1))"#
     } else {
@@ -71,7 +95,7 @@ fn artifact(wide: bool, selector: bool, commits: bool) -> Vec<u8> {
     )
     .unwrap();
     let shape = FrameCodecShape {
-        scalars: vec![ValType::I64, ValType::I32, ValType::F32, ValType::F64],
+        scalars: SCALARS[SCALARS.len() - scalars..].to_vec(),
         catch_selector: selector,
         commits,
     };
@@ -79,11 +103,14 @@ fn artifact(wide: bool, selector: bool, commits: bool) -> Vec<u8> {
     assert_eq!(catalog.request(&shape).unwrap(), save);
     let mut different = shape.clone();
     different.commits = !commits;
-    assert_ne!(catalog.request(&different).unwrap(), save);
+    // Only the call with the header differs; the groups are shared.
+    let different = catalog.request(&different).unwrap();
+    assert_ne!(different.header, save.header);
+    assert_eq!(different.groups, save.groups);
     let codecs = catalog.freeze().unwrap();
     assert_eq!(codecs.lookup(&shape).unwrap(), save);
     let mut unknown = shape.clone();
-    unknown.scalars = vec![ValType::I32];
+    unknown.scalars = vec![ValType::V128];
     assert!(codecs.lookup(&unknown).is_err());
     assert!(codecs.emit_helper(999, 1 << 20).is_err());
     assert!(codecs.emit_helper(0, 1).is_err());
@@ -99,7 +126,14 @@ fn artifact(wide: bool, selector: bool, commits: bool) -> Vec<u8> {
         1 << 20,
     )
     .unwrap();
-    module.export("save", ExportKind::Func, save).unwrap();
+    module
+        .export("header", ExportKind::Func, save.header)
+        .unwrap();
+    for (index, group) in save.groups.iter().enumerate() {
+        module
+            .export(&format!("group{index}"), ExportKind::Func, group.function)
+            .unwrap();
+    }
     let mut output = Vec::new();
     emit_remapped(
         &scan,
@@ -116,42 +150,73 @@ fn artifact(wide: bool, selector: bool, commits: bool) -> Vec<u8> {
     wasmparser::Validator::new_with_features(features())
         .validate_all(&output)
         .unwrap();
-    output
+    (output, save)
 }
 
 #[test]
-fn shared_scalar_helpers_save_headers_and_commit_last() {
+fn shared_scalar_helpers_save_groups_then_the_header_and_commit_last() {
     for wide in [false, true] {
         for selector in [false, true] {
             for commits in [false, true] {
-                let bytes = artifact(wide, selector, commits);
-                assert_eq!(bytes, artifact(wide, selector, commits));
-                let file = tempfile::NamedTempFile::new().unwrap();
-                std::fs::write(file.path(), bytes).unwrap();
-                let result=std::process::Command::new("node").arg("-e").arg(r#"
-          const fs=require('fs'),assert=require('node:assert/strict'),wide=process.argv[2]==='1',selector=process.argv[3]==='1',commits=process.argv[4]==='1';
-          const m=new WebAssembly.Module(fs.readFileSync(process.argv[1])),imports={},events=[];
-          let instance;const ptr=n=>wide?BigInt(n):n;
-          for(const x of WebAssembly.Module.imports(m)){
-            const s=imports[x.module]??={};
-            s[x.name]=x.kind==='function'?()=>0:x.kind==='table'?new WebAssembly.Table({element:'anyfunc',initial:1}):x.kind==='tag'?new WebAssembly.Tag({parameters:[]}):null;
-            if(x.name==='__kandelo_fork_frame_commit_v1')s[x.name]=p=>{assert.equal(p,ptr(8192));const d=new DataView(instance.exports.memory.buffer);assert.equal(d.getFloat64(8192+32,true),7.125);events.push('commit');};
-          }
-          instance=new WebAssembly.Instance(m,imports);const e=instance.exports,d=new DataView(e.memory.buffer);
-          e.kandelo_fork_unwind_begin(ptr(512));if(wide)d.setBigUint64(512,8192n,true);else d.setUint32(512,8192,true);
-          d.setUint32(8192+4,777,true);const args=[55];if(selector)args.push(3);args.push(42n,17,-1.25,7.125);e.save(...args);
-          assert.deepEqual(events,commits?['commit']:[]);assert.equal(d.getUint32(8192,true),55);assert.equal(d.getUint32(8192+4,true),777);assert.equal(d.getUint32(8192+8,true),selector?3:0);assert.equal(d.getUint32(8192+12,true),0);
-          assert.equal(d.getBigInt64(8192+16,true),42n);assert.equal(d.getInt32(8192+24,true),17);assert.equal(d.getFloat32(8192+28,true),-1.25);
-        "#).arg(file.path()).arg(if wide{"1"}else{"0"}).arg(if selector{"1"}else{"0"}).arg(if commits{"1"}else{"0"}).output().unwrap();
-                assert!(
-                    result.status.success(),
-                    "{}",
-                    String::from_utf8_lossy(&result.stderr)
-                );
+                for scalars in [0, 1, 6, 7, 8, SCALARS.len()] {
+                    let (bytes, save) = artifact(wide, scalars, selector, commits);
+                    assert_eq!(bytes, artifact(wide, scalars, selector, commits).0);
+                    let file = tempfile::NamedTempFile::new().unwrap();
+                    std::fs::write(file.path(), bytes).unwrap();
+                    let plan = serde_json::json!({
+                        "wide": wide, "selector": selector, "commits": commits,
+                        "types": SCALARS[SCALARS.len() - scalars..].iter().map(|ty| format!("{ty:?}")).collect::<Vec<_>>(),
+                        "withHeader": save.with_header,
+                        "groups": save.groups.iter().map(|group| [group.offset as usize, group.scalars]).collect::<Vec<_>>(),
+                    });
+                    let result = std::process::Command::new("node")
+                        .arg("-e")
+                        .arg(SAVE_AND_CHECK)
+                        .arg(file.path())
+                        .arg(plan.to_string())
+                        .output()
+                        .unwrap();
+                    assert!(
+                        result.status.success(),
+                        "{plan}\n{}",
+                        String::from_utf8_lossy(&result.stderr)
+                    );
+                }
             }
         }
     }
 }
+
+const SAVE_AND_CHECK: &str = r#"
+const fs = require('fs'), assert = require('node:assert/strict');
+const plan = JSON.parse(process.argv[2]), { wide, selector, commits, types } = plan;
+const m = new WebAssembly.Module(fs.readFileSync(process.argv[1])), imports = {}, commit = [];
+const FRAME = 8192, ptr = (n) => wide ? BigInt(n) : n;
+let d;
+const type = { I64: [8, 'BigInt64'], F64: [8, 'Float64'], I32: [4, 'Int32'], F32: [4, 'Float32'] };
+const values = types.map((ty, i) => ty === 'I64' ? BigInt(i) - 3n : ty[0] === 'F' ? i + 0.125 : i - 12);
+const saved = () => { let at = FRAME + 16; return types.map((ty) => { const [size, name] = type[ty]; at += size; return d[`get${name}`](at - size, true); }); };
+for (const x of WebAssembly.Module.imports(m)) {
+  const s = imports[x.module] ??= {};
+  s[x.name] = x.kind === 'function' ? () => 0 : x.kind === 'table' ? new WebAssembly.Table({ element: 'anyfunc', initial: 1 })
+    : x.kind === 'tag' ? new WebAssembly.Tag({ parameters: [] }) : null;
+  if (x.name === '__kandelo_fork_frame_commit_v1') s[x.name] = (p) => { commit.push(p, saved()); };
+}
+const e = new WebAssembly.Instance(m, imports).exports;
+for (const [name, f] of Object.entries(e)) if (/^(header|group)/.test(name)) assert.ok(f.length <= 8, `${name} has ${f.length} parameters`);
+d = new DataView(e.memory.buffer);
+e.kandelo_fork_unwind_begin(ptr(512));
+if (wide) d.setBigUint64(512, BigInt(FRAME), true); else d.setUint32(512, FRAME, true);
+d.setUint32(FRAME + 4, 777, true);
+let next = plan.withHeader;
+plan.groups.forEach(([offset, count], i) => { e[`group${i}`](offset, ...values.slice(next, next += count)); });
+assert.equal(next, values.length);
+assert.deepEqual(commit, []);
+e.header(55, ...(selector ? [3] : []), ...values.slice(0, plan.withHeader));
+assert.deepEqual(commit, commits ? [ptr(FRAME), values] : []);
+assert.deepEqual([0, 4, 8, 12].map((at) => d.getUint32(FRAME + at, true)), [55, 777, selector ? 3 : 0, 0]);
+assert.deepEqual(saved(), values);
+"#;
 
 #[test]
 fn codec_catalog_rejects_metadata_errors_before_freezing() {
