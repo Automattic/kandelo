@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 describe("musl startup metadata materialization", () => {
-  it("keeps allocation failure and query/copy mismatch atomic", () => {
+  it("starts with all that the kernel gives, or not at all", () => {
     const repoRoot = resolve(import.meta.dirname, "../..");
     const temp = mkdtempSync(join(tmpdir(), "kandelo-startup-crt-"));
     try {

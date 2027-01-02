@@ -18,6 +18,7 @@
  * would need an event-forwarding bridge — out of scope for this PR; the
  * canvas renderer in PR #3 is what consumes the registry in production.)
  */
+import { orderTestProcess } from "./support/test-process";
 import { describe, it, expect } from "vitest";
 import { existsSync, readFileSync } from "node:fs";
 import { KernelDriver } from "../src/kernel/driver";
@@ -131,7 +132,8 @@ describe.skipIf(!existsSync(fbtestBinary))("framebuffer integration", () => {
     });
 
     await kernel.init(kernelWasmBytes);
-    pid = kernel.createProcess();
+    // The program asks the kernel for its arguments.
+    pid = orderTestProcess(kernel, { argv });
 
     const memory = createProcessMemory(17);
     const channelOffset = (MAX_PAGES - 2) * 65536;
@@ -151,9 +153,6 @@ describe.skipIf(!existsSync(fbtestBinary))("framebuffer integration", () => {
       programFacts: sharedProgramFacts(await kernel.wasmModules.programModule(programBytes)),
       memory,
       channelOffset,
-      secureExec: start.secureExec,
-      argv,
-      env: [],
       ptrWidth,
     };
 

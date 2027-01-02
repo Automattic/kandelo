@@ -3,7 +3,6 @@
 import { ComputerWorker, type ComputerParts } from "../computer-worker";
 import type { ExportRootfsImageToFileMessage } from "../../owner/messages";
 import { PcmTransportMode } from "../../audio/pcm-transport";
-import { processMetadataText } from "../../shared/process-metadata-entry";
 import type { StagedRootfsImageStorage } from "../../vfs/staged-rootfs-image";
 import { BrowserPcmMirror } from "../../audio/browser-pcm-mirror";
 import { BrowserFramebufferMirrors } from "../../framebuffer/browser-mirror";
@@ -95,12 +94,8 @@ let pcmMirror: BrowserPcmMirror | null = null;
 let pcmConnection: MessagePort | null = null;
 
 function formatProcessFailureContext(pid: number): string {
-  const info = computer.runtime.images.get(pid);
-  const syscalls = computer.kernel.dumpLastSyscalls(pid) || "<none>";
-  return [
-    `argv=${JSON.stringify(info?.argv.map(processMetadataText) ?? [])}`,
-    `last syscalls:\n${syscalls}`,
-  ].join("\n");
+  const [program, ...calls] = computer.kernel.describeProgram(pid).split("\n");
+  return `${program}\nlast syscalls:\n${calls.join("\n") || "<none>"}`;
 }
 
 function allocateProcessGeneration(): number {

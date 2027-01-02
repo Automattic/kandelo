@@ -100,7 +100,6 @@ import {
   prepareSdkGroupImage,
   PreparedExecTargetError,
   type PreparedExecKernel,
-  type ExecRequestArguments,
 } from "./exec-target";
 import { decodeProgramRecords, type ProgramRecord } from "./program-records";
 import { ExchangeSourceCache } from "../shared/exchange-host";
@@ -138,8 +137,6 @@ import {
   WORKER_LEFT,
   POSIX_PATH_MAX_BYTES,
   MAX_REPORTABLE_TRANSFER_BYTES,
-  PROCESS_METADATA_KIND_ARGV,
-  PROCESS_METADATA_KIND_ENVIRONMENT,
   PROCESS_METADATA_KIND_EXEC_NAME,
   PROCESS_METADATA_KIND_EXEC_REFUSAL,
   PROCESS_LAYOUT_RECORD_BYTES,
@@ -288,7 +285,7 @@ interface RegisterProcessOptions {
 
 /** What the kernel says of a process that got the memory of its next program. */
 export type ProgramStart =
-  | { readonly secureExec: boolean }
+  | { readonly runs: true }
   /** The process ended first, with this status, unless it was reaped and
    * nobody here heard of its end. */
   | { readonly ended: number | undefined };
@@ -1587,20 +1584,20 @@ export class KernelDriver {
         const record = new DataView(lease.copyOut(0, bytes).buffer);
         return answer === ended
           ? { ended: record.getInt32(fields.status, true) }
-          : { generation: record.getBigUint64(fields.generation, true), secureExec: record.getUint32(fields.secure, true) === 1 };
+          : record.getBigUint64(fields.generation, true);
       });
       if (typeof taken === "number") {
         refused = new KernelTaskBindingError(pid, pid, -taken, `The kernel did not take the memory of a program: errno ${-taken}`);
         return undefined;
       }
-      if ("ended" in taken) {
+      if (typeof taken === "object") {
         start = taken;
         return undefined;
       }
-      const { generation: execGeneration, secureExec } = taken;
+      const execGeneration = taken;
       // One whose Worker had to be ended.
       this.retireAsyncChannelsForProcess(pid, entry);
-      start = { secureExec };
+      start = { runs: true };
       const registration: ProcessRegistration = {
         pid, memory, source, channels: [channel], execGeneration, borrowedAddressSpace, ptrWidth,
         grouped: grouped && Object.freeze({ store: grouped.store, handle: grouped.handle, receipt: grouped.receipt }),
@@ -1725,7 +1722,8 @@ export class KernelDriver {
     }
   }
 
-  /** `pid`'s recent syscalls as the kernel recorded them, or "". */
+  /** The arguments of `pid`'s program, and its recent syscalls after them, as
+   * the kernel has them; or "". */
   #syscallHistoryWithinKernelEntry(pid: number, entry: KernelWorkerEntryContext): string {
     try {
       return this.#requireMainScratchRegion().withLease((lease) => {
@@ -1839,29 +1837,23 @@ export class KernelDriver {
       }));
   }
 
-  execRequestArguments(pid: number, request: number): ExecRequestArguments {
-    let read: ExecRequestArguments | undefined;
-    this.#execRequestEntry("arguments", pid, (entry) => {
-      const name = this.#readMetadataEntriesWithinKernelEntry(
-        "kernel_exec_request_read", [pid, request, PROCESS_METADATA_KIND_EXEC_NAME], entry);
-      const argv = this.#readMetadataEntriesWithinKernelEntry(
-        "kernel_exec_request_read", [pid, request, PROCESS_METADATA_KIND_ARGV], entry);
-      const envp = this.#readMetadataEntriesWithinKernelEntry(
-        "kernel_exec_request_read", [pid, request, PROCESS_METADATA_KIND_ENVIRONMENT], entry);
-      read = { name: decodePieces(name), argv, envp };
-      return 0;
-    });
-    return read!;
+  /** The name of the program that a request asks for, for a person. */
+  execRequestName(pid: number, request: number): string {
+    return this.#execRequestText("name", PROCESS_METADATA_KIND_EXEC_NAME, pid, request);
   }
 
   execRequestRefusal(pid: number, request: number): string {
-    let refusal = "";
-    this.#execRequestEntry("refusal", pid, (entry) => {
-      refusal = decodePieces(this.#readMetadataEntriesWithinKernelEntry(
-        "kernel_exec_request_read", [pid, request, PROCESS_METADATA_KIND_EXEC_REFUSAL], entry));
+    return this.#execRequestText("refusal", PROCESS_METADATA_KIND_EXEC_REFUSAL, pid, request);
+  }
+
+  #execRequestText(label: string, kind: number, pid: number, request: number): string {
+    let text = "";
+    this.#execRequestEntry(label, pid, (entry) => {
+      text = decodePieces(this.#readMetadataEntriesWithinKernelEntry(
+        "kernel_exec_request_read", [pid, request, kind], entry));
       return 0;
     });
-    return refusal;
+    return text;
   }
 
   /** The libraries that the program found for a request was linked against,
@@ -2201,8 +2193,9 @@ export class KernelDriver {
     return this.#kernelPointerWidth === 8 ? BigInt(exact) : exact;
   }
 
-  /** `pid`'s recent syscalls; "" when the kernel is busy or has none. */
-  dumpLastSyscalls(pid: number): string {
+  /** What a person who reads of a failed program needs to know of it: a line with
+   * its arguments, and one for each recent syscall; "" if the kernel is busy. */
+  describeProgram(pid: number): string {
     if (!this.#initialized) return "";
     let history = "";
     this.#runKernelEntryNowOrReject("syscall history", (entry) => {

@@ -21,6 +21,7 @@ describe("posix_spawn child whose Worker cannot start", () => {
       const result = await runCentralizedProgram({
         programPath: refusalBinary!,
         argv: ["spawn-worker-start-refusal"],
+        env: ["KANDELO_TEST_SPAWN_WORKER_START_FAILURE=once"],
         execPrograms: new Map([
           ["/bin/spawn-worker-start-refusal", refusalBinary!],
         ]),

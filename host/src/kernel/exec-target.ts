@@ -1,4 +1,3 @@
-import type { ProcessMetadataEntry } from "../shared/process-metadata-entry";
 import type { ProcessLayout, ProcessMemoryLimits } from "./process-layout";
 import {
   CH_DATA_SIZE,
@@ -29,16 +28,9 @@ const EXEC_EAGAIN_RETRY_DELAY_MS = 10;
 // healthy fetch, such as one still preparing, as stuck.
 const EXEC_EAGAIN_MAX_WAIT_MS = 30_000;
 
-/** What an exec request's program gets, once the kernel found it. */
-export interface ExecRequestArguments {
-  /** For messages only. */
-  readonly name: string;
-  readonly argv: ProcessMetadataEntry[];
-  readonly envp: ProcessMetadataEntry[];
-}
-
 export interface PreparedExecKernel {
-  execRequestArguments(pid: number, request: number): ExecRequestArguments;
+  /** The name of the program, for messages only. */
+  execRequestName(pid: number, request: number): string;
   /** Why the program cannot run, or "" when the errno says it all. */
   execRequestRefusal(pid: number, request: number): string;
   execTargetSize(ownerPid: number, target: number): bigint;
@@ -220,8 +212,6 @@ export async function prepareSdkGroupImage(
 /** A program that the kernel found, ready to run. */
 export interface PreparedProgram {
   readonly diagnosticPath: string;
-  readonly argv: ProcessMetadataEntry[];
-  readonly envp: ProcessMetadataEntry[];
   /** The kernel-admitted image, shared by every Worker that runs it. */
   readonly targetBytes: SharedArrayBuffer;
   readonly targetModule: WebAssembly.Module;
@@ -267,7 +257,7 @@ export async function prepareProgram(
   options: ProgramPreparation, target: number, grouped: boolean,
 ): Promise<PreparedProgram> {
   const { kernel, pid } = options;
-  const { name, argv, envp } = await retryKernelEntryResult(() => kernel.execRequestArguments(pid, options.request));
+  const diagnosticPath = await retryKernelEntryResult(() => kernel.execRequestName(pid, options.request));
   let layout: ProcessLayout | undefined;
   if (!grouped) {
     const answer = await retryKernelEntryResult(() => kernel.execTargetLayout(pid, target, options.limits));
@@ -278,7 +268,7 @@ export async function prepareProgram(
   }
   if (options.supplied && !grouped) {
     await options.prepareLibraries(options.supplied.targetModule, grouped);
-    return { diagnosticPath: name, argv, envp, ...options.supplied, layout };
+    return { diagnosticPath, ...options.supplied, layout };
   }
   // The kernel can attest their verified archive extent or identify a file
   // version it has seen before.
@@ -301,7 +291,7 @@ export async function prepareProgram(
   // Every reader uses the shared image from here on.
   if (!isSharedProgramBytes(programBytes)) releaseBytes(programBytes);
   return {
-    diagnosticPath: name, argv, envp, targetBytes, targetModule,
+    diagnosticPath, targetBytes, targetModule,
     ...(layout ? { layout } : {}),
   };
 }

@@ -29,7 +29,6 @@ import { isProcessMemoryCreatorAdmissionClosed } from "./process-memory-creator-
 import { prepareChannel } from "../program/process-memory-views";
 import type { ProcessLayout } from "./process-layout";
 import { addressSpaceOf, type createProcessLifecycle, type ProcessGenerationOwnership } from "./process-lifecycle";
-import { processMetadataText, type ProcessMetadataEntry } from "../shared/process-metadata-entry";
 import type { ProgramDriver } from "./program-driver";
 import { sharedProgramFacts } from "../program/program-facts";
 import type { ProgramRecord } from "./program-records";
@@ -57,11 +56,10 @@ export interface LaunchedImage extends ProcessGenerationOwnership {
    * compiled since (kernel/shared-libraries.ts). */
   libraries: readonly LibraryImage[];
   worker: WorkerHandle;
-  argv: ProcessMetadataEntry[];
+  /** The program, for a person. */
+  name: string;
   channelOffset: number;
   ptrWidth: 4 | 8;
-  /** Kernel-owned sticky secure-execution state for this exact image. */
-  secureExec: boolean;
   layout: ProcessLayout;
   /** The launch by which this `vfork` child runs on its parent's memory, until
    * it execs or ends. */
@@ -147,7 +145,7 @@ interface Start {
   readonly libraries: readonly LibraryImage[];
   readonly memoryLease: ProcessGenerationOwnership["memoryLease"];
   readonly layout: ProcessLayout;
-  readonly argv: ProcessMetadataEntry[];
+  readonly name: string;
   /** What only this kind of start tells its Worker. */
   readonly init: Partial<CentralizedWorkerInitMessage>;
   /** What only this kind of start keeps. */
@@ -228,6 +226,8 @@ export class ProgramLauncher<Image extends LaunchedImage> {
   /** By process. */
   readonly #firsts = new Map<number, FirstWaiter>();
   readonly #failedStarts = new Set<string>();
+  /** What tests asked for in the environment of a first program. */
+  readonly #wantedFaults = new Set<string>();
 
   constructor(host: ProgramLauncherHost<Image>) {
     this.#host = host;
@@ -248,7 +248,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
   /** Make the memory of a new image, and tell the console what else there was
    * when that fails. */
   async #makeMemory(
-    pid: number, operation: string, layout: ProcessLayout | undefined, argv: ProcessMetadataEntry[],
+    pid: number, operation: string, layout: ProcessLayout | undefined, name: string,
   ): Promise<FreshProcessMemory> {
     const { images, programs } = this.#host;
     try {
@@ -257,10 +257,10 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       // Only a shutdown's own cancellation is expected.
       if (!isProcessMemoryCreatorAdmissionClosed(error)) {
         console.error("[kernel-worker] process memory allocation failed", JSON.stringify({
-          operation, pid, argv, requestedLayout: layout, error: formatHostErrorDiagnostic(error),
+          operation, pid, name, requestedLayout: layout, error: formatHostErrorDiagnostic(error),
           endingPrograms: programs.endingCount,
-          programs: [...images].map(([pid, { memory, argv, ptrWidth, layout: { maximumPages } }]) => ({
-            pid, argv: argv.slice(0, 8), ptrWidth, maximumPages,
+          programs: [...images].map(([pid, { memory, name, ptrWidth, layout: { maximumPages } }]) => ({
+            pid, name, ptrWidth, maximumPages,
             currentPages: Math.ceil(memory.buffer.byteLength / WASM_PAGE_SIZE),
           })),
         }));
@@ -298,7 +298,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       const taken = opened ? kernel.registerGroupProgram(place!, options)
         : kernel.registerProcess(pid, memory, [channelOffset], { ptrWidth, ...options });
       if ("ended" in taken) return taken;
-      const started = this.#describe(start, channelOffset, taken.secureExec, opened);
+      const started = this.#describe(start, channelOffset, opened);
       const { image, worker } = started;
       host.publish(pid, image);
       starting?.(started);
@@ -314,7 +314,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
   }
 
   /** Describe the image and its Worker, and make neither run yet. */
-  #describe(start: Start, channelOffset: number, secureExec: boolean, place?: OpenGroupPlace): Started<Image> {
+  #describe(start: Start, channelOffset: number, place?: OpenGroupPlace): Started<Image> {
     const host = this.#host, kernel = this.#kernel;
     const { kind, pid, programBytes, programModule, memoryLease, layout } = start;
     const { memory } = memoryLease;
@@ -337,7 +337,6 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       // The Worker finds the memory with what it hears of its place.
       ...(place ? { grouped: place.launch } : { memory }),
       channelOffset,
-      secureExec,
       ptrWidth,
       programFacts: sharedProgramFacts(programModule),
       ...(start.init.isForkChild || place ? {} : { statLeaseBinding: kernel.createStatLeaseBinding(pid, memory, ptrWidth, programModule) }),
@@ -353,10 +352,9 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       programModule,
       libraries: start.libraries,
       worker,
-      argv: start.argv,
+      name: start.name,
       channelOffset,
       ptrWidth,
-      secureExec,
       layout,
       ...start.keep,
     });
@@ -371,13 +369,20 @@ export class ProgramLauncher<Image extends LaunchedImage> {
   #withStartFault(kind: StartKind, init: CentralizedWorkerInitMessage): CentralizedWorkerInitMessage {
     const [variable, message] = START_FAULTS[kind] ?? [];
     if (variable === undefined || this.#failedStarts.has(variable)) return init;
-    if (!this.#host.wantsTestFault(variable)
-      && !init.env?.some((entry) => processMetadataText(entry) === `${variable}=once`)) return init;
+    if (!this.#host.wantsTestFault(variable) && !this.#wantedFaults.has(variable)) return init;
     this.#failedStarts.add(variable);
     return Object.defineProperty({ ...init }, "__kandeloTestStartFault", {
       enumerable: true,
       get() { throw new Error(message); },
     });
+  }
+
+  /** Test-only: the environment of a first program can ask for a failed start. */
+  #noteWantedFaults(order: Uint8Array): void {
+    const text = new TextDecoder().decode(order);
+    for (const [variable] of Object.values(START_FAULTS)) {
+      if (text.includes(`${variable}=once`)) this.#wantedFaults.add(variable);
+    }
   }
 
   // ── The first program ─────────────────────────────────────────────────────
@@ -387,6 +392,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
   async first({ program, order, created }: FirstProgram): Promise<number> {
     const host = this.#host, kernel = this.#kernel;
     const [path, supplied] = typeof program === "string" ? [program] : ["", await this.#compile(program)];
+    this.#noteWantedFaults(order);
     const launch = Promise.withResolvers<FirstLaunch>();
     const waiter: FirstWaiter = { supplied, resolve: launch.resolve };
     let pid: number | undefined;
@@ -403,13 +409,13 @@ export class ProgramLauncher<Image extends LaunchedImage> {
         throw waiter.error ?? error;
       });
       ready = await launch.promise;
-      const { program: { targetBytes, targetModule, argv, envp: env }, fresh } = ready;
+      const { program: { targetBytes, targetModule, diagnosticPath: name }, fresh } = ready;
       const { memoryLease, layout } = fresh;
       let refusal: { error: unknown } | undefined;
       const result = await this.#start({
-        kind: "first", pid: pid!, programBytes: targetBytes, programModule: targetModule, memoryLease, layout, argv,
+        kind: "first", pid: pid!, programBytes: targetBytes, programModule: targetModule, memoryLease, layout, name,
         libraries: kernel.sharedLibraries.forProgram(targetModule, fresh.place !== undefined),
-        init: { argv, env },
+        init: {},
       }, fresh, {}, { refused: (error) => { refusal = { error }; } });
       if ("ended" in result) throw new Error(`Pid ${pid} ended before its program started`);
       started = result;
@@ -548,7 +554,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     const program = launch.program = await kernel.prepareProgram(pid, request, target, group !== 0, first?.supplied);
     const operation = first ? "spawn" : parentPid !== undefined ? "posix_spawn" : "exec";
     launch.fresh = group === 0
-      ? await this.#makeMemory(pid, operation, program.layout, program.argv)
+      ? await this.#makeMemory(pid, operation, program.layout, program.diagnosticPath)
       : await this.#makePlace(pid, target, group);
   }
 
@@ -556,14 +562,14 @@ export class ProgramLauncher<Image extends LaunchedImage> {
    * wrong from here on ends the process. */
   async #startLaunch({ pid, parentPid, program, fresh, release }: KernelLaunch<Image>): Promise<void> {
     const host = this.#host, kernel = this.#kernel;
-    const { targetBytes: programBytes, targetModule: programModule, argv, envp: env } = program!;
+    const { targetBytes: programBytes, targetModule: programModule, diagnosticPath: name } = program!;
     const { memoryLease, layout, place } = fresh!;
     try {
       host.childStarts(parentPid!, pid);
       const started = await this.#start({
-        kind: "spawn", pid, programBytes, programModule, memoryLease, layout, argv,
+        kind: "spawn", pid, programBytes, programModule, memoryLease, layout, name,
         libraries: kernel.sharedLibraries.forProgram(programModule, place !== undefined),
-        init: { argv, env },
+        init: {},
       }, fresh!, {}, {
         refused: (error, { worker }) => host.failStart(pid, worker, "posix_spawn Worker start", error),
       });
@@ -667,7 +673,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
   async #startReplacement({ pid, old: oldImage, program, fresh, release }: KernelLaunch<Image>): Promise<void> {
     const host = this.#host, kernel = this.#kernel;
     const old = oldImage!;
-    const { targetBytes: programBytes, targetModule: programModule, argv, envp } = program!;
+    const { targetBytes: programBytes, targetModule: programModule, diagnosticPath: name } = program!;
     const { memoryLease, layout, place } = fresh!;
     let started: Started<Image> | EndedFirst | undefined;
     try {
@@ -678,9 +684,9 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       }
       const startupPermit = createProcessWorkerStartupPermit();
       started = await this.#start({
-        kind: "exec", pid, programBytes, programModule, memoryLease, layout, argv,
+        kind: "exec", pid, programBytes, programModule, memoryLease, layout, name,
         libraries: kernel.sharedLibraries.forProgram(programModule, place !== undefined),
-        init: { argv, env: envp, startupPermit },
+        init: { startupPermit },
         keep: { startupPermit },
       }, fresh!, { preserveProcessState: true }, {
         refused: (error, { worker }) => host.failStart(pid, worker, "exec post-commit transition", error),
@@ -719,10 +725,10 @@ export class ProgramLauncher<Image extends LaunchedImage> {
   ): Promise<boolean> {
     const host = this.#host;
     const { parent, replay } = forked!;
-    const { programBytes, programModule, argv } = parent;
+    const { programBytes, programModule, name } = parent;
     const { memoryLease, layout, place } = fresh;
     const started = await this.#start({
-      kind, pid, programBytes, programModule, layout, argv, memoryLease,
+      kind, pid, programBytes, programModule, layout, name, memoryLease,
       libraries: kind === "vfork"
         // It runs on the parent's memory and loader state.
         ? parent.libraries

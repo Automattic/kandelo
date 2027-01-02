@@ -3535,7 +3535,7 @@ index 9da83931759928580d4d1fd3972258ef68360915..fa75f3723c3fda67f9204ea5e304e154
  	}
  
  	// collect host imports (functions that get imported from the WebAssembly host, usually JavaScript)
-@@ -296,6 +363,110 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
+@@ -296,6 +363,71 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
  			}
  		}
  	}
@@ -3575,45 +3575,6 @@ index 9da83931759928580d4d1fd3972258ef68360915..fa75f3723c3fda67f9204ea5e304e154
 +			hostImports = append(hostImports, &wasmFunc{Module: "kernel", Name: name, Type: lookupType(&signature, &types)})
 +		}
 +	}
-+	envFunctionNames := map[string]bool{
-+		"__wasm_posix_vm_interrupt_after": true,
-+	}
-+	envImports := make(map[string]wasmFuncType)
-+	for _, host := range ctxt.WasmHostFunctions {
-+		for _, importedFunction := range host.Object.FunctionImports {
-+			if importedFunction.Module != "env" || !envFunctionNames[importedFunction.Name] {
-+				continue
-+			}
-+			signature := host.Object.Types[importedFunction.TypeIndex]
-+			candidate := wasmFuncType{Params: signature.Params, Results: signature.Results}
-+			if previous, ok := envImports[importedFunction.Name]; ok && (!bytes.Equal(previous.Params, candidate.Params) || !bytes.Equal(previous.Results, candidate.Results)) {
-+				ld.Exitf("conflicting Kandelo env import signature for %s", importedFunction.Name)
-+			}
-+			envImports[importedFunction.Name] = candidate
-+		}
-+	}
-+	var envImportNames []string
-+	for name := range envImports {
-+		envImportNames = append(envImportNames, name)
-+	}
-+	sort.Strings(envImportNames)
-+	for _, name := range envImportNames {
-+		signature := envImports[name]
-+		found := false
-+		for _, existing := range hostImports {
-+			if existing.Module == "env" && existing.Name == name {
-+				previous := types[existing.Type]
-+				if !bytes.Equal(previous.Params, signature.Params) || !bytes.Equal(previous.Results, signature.Results) {
-+					ld.Exitf("conflicting Go and C env import signature for %s", name)
-+				}
-+				found = true
-+				break
-+			}
-+		}
-+		if !found {
-+			hostImports = append(hostImports, &wasmFunc{Module: "env", Name: name, Type: lookupType(&signature, &types)})
-+		}
-+	}
 +	tagImports := make(map[string]uint32)
 +	for _, host := range ctxt.WasmHostFunctions {
 +		for _, relocation := range host.Object.CodeRelocations {
@@ -3646,7 +3607,7 @@ index 9da83931759928580d4d1fd3972258ef68360915..fa75f3723c3fda67f9204ea5e304e154
  
  	// collect functions with WebAssembly body
  	var buildid []byte
-@@ -315,7 +486,207 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
+@@ -315,7 +447,207 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
  		}
  		return 0, false
  	}
@@ -3854,7 +3815,7 @@ index 9da83931759928580d4d1fd3972258ef68360915..fa75f3723c3fda67f9204ea5e304e154
  		wfn := new(bytes.Buffer)
  		if ldr.SymName(fn) == "go:buildid" {
  			writeUleb128(wfn, 0) // number of sets of locals
-@@ -386,11 +757,133 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
+@@ -386,11 +718,133 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
  			}
  			typ = lookupType(t, &types)
  		}
@@ -3988,7 +3949,7 @@ index 9da83931759928580d4d1fd3972258ef68360915..fa75f3723c3fda67f9204ea5e304e154
  	ctxt.Out.Write([]byte{0x00, 0x61, 0x73, 0x6d}) // magic
  	ctxt.Out.Write([]byte{0x01, 0x00, 0x00, 0x00}) // version
  
-@@ -400,16 +893,17 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
+@@ -400,16 +854,17 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
  	}
  
  	writeTypeSec(ctxt, types)
@@ -4014,7 +3975,7 @@ index 9da83931759928580d4d1fd3972258ef68360915..fa75f3723c3fda67f9204ea5e304e154
  	writeElementSec(ctxt, uint64(len(hostImports)), tableOffset, uint64(len(fns)))
  	writeCodeSec(ctxt, fns)
  	writeDataSec(ctxt)
-@@ -474,10 +968,20 @@ func writeTypeSec(ctxt *ld.Link, types []*wasmFuncType) {
+@@ -474,10 +929,20 @@ func writeTypeSec(ctxt *ld.Link, types []*wasmFuncType) {
  
  // writeImportSec writes the section that lists the functions that get
  // imported from the WebAssembly host, usually JavaScript.
@@ -4037,7 +3998,7 @@ index 9da83931759928580d4d1fd3972258ef68360915..fa75f3723c3fda67f9204ea5e304e154
  	for _, fn := range hostImports {
  		if fn.Module != "" {
  			writeName(ctxt.Out, fn.Module)
-@@ -489,6 +993,40 @@ func writeImportSec(ctxt *ld.Link, hostImports []*wasmFunc) {
+@@ -489,6 +954,40 @@ func writeImportSec(ctxt *ld.Link, hostImports []*wasmFunc) {
  		writeUleb128(ctxt.Out, uint64(fn.Type))
  	}
  
@@ -4078,7 +4039,7 @@ index 9da83931759928580d4d1fd3972258ef68360915..fa75f3723c3fda67f9204ea5e304e154
  	writeSecSize(ctxt, sizeOffset)
  }
  
-@@ -538,7 +1076,7 @@ func writeMemorySec(ctxt *ld.Link, ldr *loader.Loader) {
+@@ -538,7 +1037,7 @@ func writeMemorySec(ctxt *ld.Link, ldr *loader.Loader) {
  }
  
  // writeGlobalSec writes the section that declares global variables.
@@ -4087,7 +4048,7 @@ index 9da83931759928580d4d1fd3972258ef68360915..fa75f3723c3fda67f9204ea5e304e154
  	sizeOffset := writeSecHeader(ctxt, sectionGlobal)
  
  	globalRegs := []byte{
-@@ -552,7 +1090,41 @@ func writeGlobalSec(ctxt *ld.Link) {
+@@ -552,7 +1051,41 @@ func writeGlobalSec(ctxt *ld.Link) {
  		I32, // 7: PAUSE
  	}
  
@@ -4130,7 +4091,7 @@ index 9da83931759928580d4d1fd3972258ef68360915..fa75f3723c3fda67f9204ea5e304e154
  
  	for _, typ := range globalRegs {
  		ctxt.Out.WriteByte(typ)
-@@ -566,13 +1138,86 @@ func writeGlobalSec(ctxt *ld.Link) {
+@@ -566,13 +1099,86 @@ func writeGlobalSec(ctxt *ld.Link) {
  		ctxt.Out.WriteByte(0x0b) // end
  	}
  
@@ -4218,7 +4179,7 @@ index 9da83931759928580d4d1fd3972258ef68360915..fa75f3723c3fda67f9204ea5e304e154
  	sizeOffset := writeSecHeader(ctxt, sectionExport)
  	funcIndex := func(s loader.Sym) uint32 {
  		idx, ok := funcIndexes[ldr.SymValue(s)]
-@@ -584,6 +1229,7 @@ func writeExportSec(ctxt *ld.Link, ldr *loader.Loader, lenHostImports int, funcI
+@@ -584,6 +1190,7 @@ func writeExportSec(ctxt *ld.Link, ldr *loader.Loader, lenHostImports int, funcI
  
  	switch buildcfg.GOOS {
  	case "wasip1":
@@ -4226,7 +4187,7 @@ index 9da83931759928580d4d1fd3972258ef68360915..fa75f3723c3fda67f9204ea5e304e154
  		writeUleb128(ctxt.Out, uint64(2+len(ldr.WasmExports))) // number of exports
  		var entry, entryExpName string
  		switch ctxt.BuildMode {
-@@ -611,6 +1257,145 @@ func writeExportSec(ctxt *ld.Link, ldr *loader.Loader, lenHostImports int, funcI
+@@ -611,6 +1218,145 @@ func writeExportSec(ctxt *ld.Link, ldr *loader.Loader, lenHostImports int, funcI
  		writeName(ctxt.Out, "memory") // memory in wasi
  		ctxt.Out.WriteByte(0x02)      // mem export
  		writeUleb128(ctxt.Out, 0)     // memidx
@@ -8046,7 +8007,7 @@ new file mode 100644
 index 0000000000000000000000000000000000000000..3b0c249e260f051d3c1117f125d9feac89b7e67b
 --- /dev/null
 +++ b/src/runtime/cgo_stack_kandelo.go
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,48 @@
 +//go:build kandelo && cgo
 +
 +package runtime
@@ -8089,32 +8050,9 @@ index 0000000000000000000000000000000000000000..3b0c249e260f051d3c1117f125d9feac
 +		throw("invalid cgo bootstrap stack count")
 +	}
 +	kandeloCgoBootstrapStackBase = uintptr(persistentalloc(uintptr(kandeloCgoBootstrapSlotCount)*kandeloCgoBootstrapStackSize, 16, &memstats.other_sys))
-+	if len(envs) > 4096 {
-+		throw("too many C environment entries")
-+	}
-+	programName := "a.out"
-+	if len(argslice) > 0 {
-+		programName = argslice[0]
-+	}
-+	total := uintptr((len(envs)+1)*4 + len(programName) + 1)
-+	for _, entry := range envs {
-+		total += uintptr(len(entry) + 1)
-+	}
-+	if total > 4<<20 {
-+		throw("C startup environment exceeds ARG_MAX")
-+	}
-+	allocation := uintptr(persistentalloc(total, 16, &memstats.other_sys))
-+	environment := allocation
-+	cursor := environment + uintptr((len(envs)+1)*4)
-+	kandeloCgoStartupArgs[0] = uint32(environment)
-+	kandeloCgoStartupArgs[1] = uint32(cursor)
-+	copy(unsafe.Slice((*byte)(unsafe.Pointer(cursor)), len(programName)), programName)
-+	cursor += uintptr(len(programName) + 1)
-+	for index, entry := range envs {
-+		*(*uint32)(unsafe.Pointer(environment + uintptr(index)*4)) = uint32(cursor)
-+		copy(unsafe.Slice((*byte)(unsafe.Pointer(cursor)), len(entry)), entry)
-+		cursor += uintptr(len(entry) + 1)
-+	}
++	// C code gets what the kernel wrote, with the auxiliary vector behind it.
++	kandeloCgoStartupArgs[0] = kandeloStartup.environment
++	kandeloCgoStartupArgs[1] = kandeloStartup.name
 +}
 +
 +func cgoKandeloThreadInit(threadPointer unsafe.Pointer)
@@ -8183,7 +8121,7 @@ new file mode 100644
 index 0000000000000000000000000000000000000000..991e13eca37e99b3551fe0acf4d99519a3e13b83
 --- /dev/null
 +++ b/src/runtime/channel_kandelo.go
-@@ -0,0 +1,399 @@
+@@ -0,0 +1,400 @@
 +// Copyright 2025 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
 +// license that can be found in the LICENSE file.
@@ -8253,6 +8191,7 @@ index 0000000000000000000000000000000000000000..991e13eca37e99b3551fe0acf4d99519
 +	sysRaise        int32 = 38
 +	sysGetrandom    int32 = 120
 +	sysExitGroup    int32 = 387
++	sysStartup      int32 = 417
 +)
 +
 +// Linux-compatible clock ids used by clock_gettime.
@@ -9304,7 +9243,7 @@ new file mode 100644
 index 0000000000000000000000000000000000000000..deb60eebdbae3be391e4ceb04a9c95081c1bd963
 --- /dev/null
 +++ b/src/runtime/os_kandelo.go
-@@ -0,0 +1,178 @@
+@@ -0,0 +1,146 @@
 +// Copyright 2025 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
 +// license that can be found in the LICENSE file.
@@ -9382,72 +9321,40 @@ index 0000000000000000000000000000000000000000..deb60eebdbae3be391e4ceb04a9c9508
 +	return int(ret)
 +}
 +
-+// The host exposes process startup metadata (argv and environ) through plain
-+// kernel.* function imports, not the syscall channel. This mirrors the musl CRT
-+// contract in host/src/program/main.ts (buildKernelImports): the guest asks for
-+// the count, then reads each entry into a guest-owned buffer. Each read is a
-+// two-step protocol:
-+//
-+//   n := kernel_argv_read(i, nil, 0)   // side-effect-free length query
-+//   kernel_argv_read(i, &buf[0], n)    // exact-capacity copy
-+//
-+// The copied bytes are the raw UTF-8 of the entry with NO trailing NUL; the
-+// returned length is the exact byte count (negative on error). Environ entries
-+// use the same protocol via kernel_environ_count/kernel_environ_get.
++// kandeloStartup is where the program's name and environment are in what the
++// kernel gave it. They stay there, for C code too.
++var kandeloStartup struct{ name, environment uint32 }
 +
-+//go:wasmimport kernel kernel_get_argc
-+func kernel_get_argc() int32
-+
-+//go:wasmimport kernel kernel_argv_read
-+func kernel_argv_read(index int32, buf unsafe.Pointer, bufMax int32) int32
-+
-+//go:wasmimport kernel kernel_environ_count
-+func kernel_environ_count() int32
-+
-+//go:wasmimport kernel kernel_environ_get
-+func kernel_environ_get(index int32, buf unsafe.Pointer, bufMax int32) int32
-+
-+// readStartupEntry reads argv[index] (arg==true) or environ[index] (arg==false)
-+// from the host into a freshly allocated string. It returns "" if the host
-+// reports an error or a non-positive length, which keeps a malformed entry from
-+// aborting startup.
-+func readStartupEntry(index int32, arg bool) string {
-+	read := kernel_environ_get
-+	if arg {
-+		read = kernel_argv_read
++// goenvs initializes os.Args and the environment. The kernel writes them as
++// Unix systems put them on a new stack (crates/runtime-core/src/startup.rs in
++// the Kandelo repository): the number of arguments, a pointer to each and 0, a
++// pointer to each variable and 0, the auxiliary vector, and the strings.
++func goenvs() {
++	size, errno := doSyscall(sysStartup, 0, 0, 0)
++	if errno != 0 {
++		throw("the kernel gave no arguments")
 +	}
-+	n := read(index, nil, 0)
-+	if n <= 0 {
-+		return ""
++	block := uintptr(persistentalloc(uintptr(size), 8, &memstats.other_sys))
++	if _, errno = doSyscall(sysStartup, int64(block), size, 0); errno != 0 {
++		throw("the kernel gave no arguments")
 +	}
-+	buf := make([]byte, n)
-+	got := read(index, unsafe.Pointer(&buf[0]), n)
-+	if got <= 0 {
-+		return ""
-+	}
-+	return string(buf[:got])
++	arguments := block + 4
++	argslice, kandeloStartup.name = kandeloStrings(arguments)
++	environment := arguments + uintptr(len(argslice)+1)*4
++	envs, _ = kandeloStrings(environment)
++	kandeloStartup.environment = uint32(environment)
 +}
 +
-+// goenvs initializes os.Args and the environment from the host kernel.* startup
-+// imports, mirroring how os_wasip1.go's goenvs fills argslice and envs from the
-+// WASI args_get/environ_get calls.
-+func goenvs() {
-+	argc := kernel_get_argc()
-+	if argc < 0 {
-+		argc = 0
-+	}
-+	argslice = make([]string, argc)
-+	for i := int32(0); i < argc; i++ {
-+		argslice[i] = readStartupEntry(i, true)
-+	}
-+
-+	envc := kernel_environ_count()
-+	if envc < 0 {
-+		envc = 0
-+	}
-+	envs = make([]string, envc)
-+	for i := int32(0); i < envc; i++ {
-+		envs[i] = readStartupEntry(i, false)
++// kandeloStrings copies the strings that a list of pointers names, up to a 0,
++// and returns the first pointer too.
++func kandeloStrings(list uintptr) (copies []string, first uint32) {
++	first = *(*uint32)(unsafe.Pointer(list))
++	for at := list; ; at += 4 {
++		text := uintptr(*(*uint32)(unsafe.Pointer(at)))
++		if text == 0 {
++			return copies, first
++		}
++		copies = append(copies, gostring((*byte)(unsafe.Pointer(text))))
 +	}
 +}
 +

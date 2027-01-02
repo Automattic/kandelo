@@ -434,6 +434,7 @@ host/test/process-generation-observation.test.ts	source-only
 host/test/process-generation-proxy-observation.test.ts	prepared-product
 host/test/process-group-leader-timer.test.ts	prepared-product
 host/test/process-import-failure.test.ts	source-only
+host/test/process-kernel-imports.test.ts	source-only
 host/test/process-libraries.test.ts	source-only
 host/test/process-memories.test.ts	prepared-product
 host/test/process-memory-creator-gate.test.ts	source-only
@@ -579,7 +580,6 @@ host/test/stack-exhaustion-in-syscall.test.ts	prepared-product
 host/test/stack-overflow-guard-guest.test.ts	prepared-product
 host/test/staged-rootfs-image.test.ts	source-only
 host/test/startup-crt-contract.test.ts	source-only
-host/test/startup-metadata-capacity.test.ts	source-only
 host/test/stat-lease.test.ts	source-only
 host/test/stdio-read-buffer.test.ts	prepared-product
 host/test/storage-close-ledger.test.ts	source-only

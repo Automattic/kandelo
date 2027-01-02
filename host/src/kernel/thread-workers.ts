@@ -68,7 +68,6 @@ export type ThreadedImage = ProgramImage & {
   libraries: readonly LibraryImage[];
   readonly channelOffset: number;
   readonly ptrWidth: 4 | 8;
-  readonly secureExec: boolean;
 };
 
 export interface ThreadWorkersHost<Image extends ThreadedImage> {
@@ -186,7 +185,6 @@ export class ThreadWorkers<Image extends ThreadedImage> {
       ...(place ? { grouped: place } : { memory }),
       processChannelOffset: image.channelOffset,
       channelOffset: slot.channelOffset,
-      secureExec: image.secureExec,
       fnPtr,
       argPtr,
       stackPtr,

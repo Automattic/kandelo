@@ -202,11 +202,10 @@ pub mod effect {
     pub const PREPARE: u32 = 21;
     /// Process `task` runs the program of `PREPARE` now: start its Worker. After
     /// `FORK` its Worker exists: let it leave the call it stopped in. `a`
-    /// is the memory group, or 0. `b` is 1 if the program runs with more
-    /// rights than its caller has (`AT_SECURE`). `c` is 1 after `REPLACE`: every
-    /// Worker of the old program is gone. Answer with `SUCCEEDED` for that one,
-    /// or with `ENDED` if the process dies instead. What goes wrong from here on
-    /// ends the process.
+    /// is the memory group, or 0. `c` is 1 after `REPLACE`: every Worker of the
+    /// old program is gone. Answer with `SUCCEEDED` for that one, or with
+    /// `ENDED` if the process dies instead. What goes wrong from here on ends
+    /// the process.
     pub const START: u32 = 22;
     /// The program will not start. Give up what `PREPARE` made. `a` is one of
     /// [`super::drop`], for process `task`. `b` is the errno, if the launch

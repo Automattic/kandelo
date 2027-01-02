@@ -254,6 +254,13 @@ pub fn last_call(host: &mut dyn HostIO, pid: u32, tid: u32) -> String {
         .map_or_else(String::new, |call| describe(host, pid, tid, call.nr, &call.args))
 }
 
+/// The arguments that the program of `proc` started with, as `argv=["ls","-l"]`.
+pub fn arguments(proc: &crate::process::Process) -> String {
+    let arguments: alloc::vec::Vec<String> =
+        proc.argv.iter().map(|argument| format!("{:?}", String::from_utf8_lossy(argument))).collect();
+    format!("argv=[{}]", arguments.join(","))
+}
+
 pub fn forget_process(pid: u32) {
     with(|trace| trace.forget_process(pid));
 }
@@ -575,6 +582,13 @@ mod tests {
         forget_process(4);
         assert_eq!(super::history(&mut host, 4), "");
         assert_eq!(super::history(&mut host, 5), "  [5:t6] close(9)");
+    }
+
+    #[test]
+    fn arguments_are_told_apart() {
+        let mut proc = crate::process::Process::new(3);
+        proc.argv = crate::process::ProcessStrings::copy_from(&[&b"a b"[..], b"", b"\"\xff"]).unwrap();
+        assert_eq!(arguments(&proc), "argv=[\"a b\",\"\",\"\\\"\u{fffd}\"]");
     }
 
     #[test]

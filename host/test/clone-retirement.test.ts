@@ -57,7 +57,7 @@ async function actualCloneRetirementControl(
   const programBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0]).buffer;
   const programModule = bindPlainProgramFacts(new WebAssembly.Module(programBytes));
   const info = { memory, memoryLease, programBytes, programModule, ptrWidth, channelOffset: 0,
-    libraries: [], secureExec: false,
+    libraries: [],
   };
   const processes = new Map<number, any>([[pid, info]]);
   const observations = new ProcessGenerationObservations(event => events.push(event));

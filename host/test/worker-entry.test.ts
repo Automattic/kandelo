@@ -22,7 +22,6 @@ describe("centralizedWorkerMain", () => {
         programFacts: plainProgramFacts(new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]))),
         memory: new WebAssembly.Memory({ initial: 4, maximum: 4, shared: true }),
         channelOffset,
-        secureExec: false,
       },
     );
     // Its entry tells the host, once nothing of the program is left.

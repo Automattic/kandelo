@@ -940,6 +940,12 @@ pub const SYSCALLS: &[ChannelScalarSyscall] = &[
         arguments: PROCESS_ADDRESS_ARGUMENTS_0_1,
         result: ChannelResultKind::I32,
     },
+    ChannelScalarSyscall {
+        syscall_number: extended_syscalls::SYS_STARTUP,
+        musl_name: "startup",
+        arguments: PROCESS_ADDRESS_AND_SIZE_ARGUMENTS_0_1,
+        result: ChannelResultKind::I32,
+    },
 ];
 
 /// Calls that a program makes the same way whatever is said here: only the

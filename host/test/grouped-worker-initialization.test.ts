@@ -11,7 +11,7 @@ const P = 65536;
 function fixture() {
   const receipt = { group: 7, pid: 100, tid: 100, serial: (1n << 55n) + 1n, generation: (1n << 54n) + 3n };
   const { handle, launch, owner, memory, close } = groupMemoryLayout({ receipt });
-  const init = { type: 'centralized_init' as const, pid: 100, programBytes: new SharedArrayBuffer(0), channelOffset: 4096, secureExec: false };
+  const init = { type: 'centralized_init' as const, pid: 100, programBytes: new SharedArrayBuffer(0), channelOffset: 4096 };
   return { handle, launch, owner, expected: launch.expectation, init, memory, close };
 }
 /** One of a thread. `message` is what its Worker gets first. */
@@ -19,7 +19,7 @@ function threadFixture() {
   const receipt = { group: 7, pid: 100, tid: 101, serial: (1n << 55n) + 1n, generation: (1n << 54n) + 3n };
   const { handle, launch, owner, memory, close } = groupMemoryLayout({ receipt });
   const message = { type: 'centralized_thread_init', pid: 100, tid: 101, programBytes: new SharedArrayBuffer(0),
-    processChannelOffset: 4096, channelOffset: 8192, secureExec: false, fnPtr: 0, argPtr: 0,
+    processChannelOffset: 4096, channelOffset: 8192, fnPtr: 0, argPtr: 0,
     stackPtr: 32768, tlsPtr: 0, ctidPtr: 0, tls: { offset: 16384, byteLength: 16384 },
     grouped: launch } as unknown as CentralizedThreadInitMessage;
   return { handle, launch, owner, expected: launch.expectation, message, memory, close };

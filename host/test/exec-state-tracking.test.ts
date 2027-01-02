@@ -56,9 +56,9 @@ function programKernel(
   overrides: Partial<PreparedExecKernel> = {},
 ): PreparedExecKernel {
   return {
-    execRequestArguments: (pid, request) => {
+    execRequestName: (pid, request) => {
       expect([pid, request]).toEqual([7, 5]);
-      return { name: "/bin/program", argv: ["program"], envp: ["A=B"] };
+      return "/bin/program";
     },
     execRequestRefusal: () => "",
     execTargetSize: () => BigInt(bytes.byteLength),
@@ -90,7 +90,7 @@ function preparation(kernel: PreparedExecKernel, overrides: Partial<ProgramPrepa
 }
 
 describe("a program that the kernel found", () => {
-  it.each(["execRequestArguments", "execTargetLayout", "execTargetContentIdentity", "execTargetSize", "execTargetRead"] as const)(
+  it.each(["execRequestName", "execTargetLayout", "execTargetContentIdentity", "execTargetSize", "execTargetRead"] as const)(
     "is prepared once a busy kernel has time for %s", async (phase) => {
       const kernel = programKernel(preparedExecFixture, { execTargetContentIdentity: () => undefined });
       const run = kernel[phase] as (...args: unknown[]) => unknown;
@@ -104,7 +104,7 @@ describe("a program that the kernel found", () => {
       } });
       const program = await prepareProgram(preparation(kernel), 31, false);
       expect(refused).toBe(true);
-      expect(program).toMatchObject({ argv: ["program"], envp: ["A=B"], layout: { maximumPages: 1024 } });
+      expect(program).toMatchObject({ diagnosticPath: "/bin/program", layout: { maximumPages: 1024 } });
       expect(new Uint8Array(program.targetBytes)).toEqual(preparedExecFixture);
     },
   );
@@ -245,7 +245,7 @@ describe("exec host-state transition", () => {
           kernel_settle: () => {
             if (contended.length > 0) return 0;
             contended = [
-              () => worker.execRequestArguments(100, 5),
+              () => worker.execRequestName(100, 5),
               () => worker.execRequestRefusal(100, 5),
               () => worker.execTargetCancel(100, 41),
               () => worker.execTargetSize(100, 41),

@@ -6472,6 +6472,15 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
             }
         }
 
+        syscall_numbers::SYS_STARTUP => {
+            // (address, capacity)
+            let (address, capacity) = (guest_address!(0), process_size!(1));
+            let (_gkl, proc) = unsafe { get_process() };
+            match crate::startup::sys_startup(proc, &mut WasmHostIO, address, capacity) {
+                Ok(size) => size as i32,
+                Err(error) => -(error as i32),
+            }
+        }
         syscall_numbers::SYS_INTERRUPT_AFTER => {
             // (timed_out, vm_interrupt, seconds)
             let (_gkl, proc) = unsafe { get_process() };
@@ -9303,53 +9312,6 @@ pub fn kernel_unsetenv(name_ptr: *const u8, name_len: u32) -> i32 {
     let mut host = WasmHostIO;
     deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
     result
-}
-
-/// Return the number of environment variables in proc.environ.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_environ_count() -> u32 {
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    proc.environ.len() as u32
-}
-
-/// Read the environment variable at `index` as "KEY=VALUE" into buf.
-/// The zero-capacity query and complete-or-`ERANGE` copy contract matches
-/// `kernel_argv_read`.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_environ_get(index: u32, buf_ptr: *mut u8, buf_len: u32) -> i32 {
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    let idx = index as usize;
-    if idx >= proc.environ.len() {
-        return -(Errno::EINVAL as i32);
-    }
-    let entry = &proc.environ[idx];
-    unsafe { crate::complete_copy::copy_complete_bytes(entry, buf_ptr, buf_len) }
-}
-
-// ---------------------------------------------------------------------------
-// Argv support — the program reads its arguments at startup
-// ---------------------------------------------------------------------------
-
-/// Return the number of arguments.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_get_argc() -> u32 {
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    proc.argv.len() as u32
-}
-
-/// Copy argument at `index` into `buf_ptr`.
-///
-/// A zero capacity queries the complete length. A positive short capacity
-/// returns `-ERANGE` without writing; otherwise the complete entry is copied.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_argv_read(index: u32, buf_ptr: *mut u8, buf_max: u32) -> i32 {
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    match proc.argv.get(index as usize) {
-        Some(arg) => unsafe {
-            crate::complete_copy::copy_complete_bytes(arg, buf_ptr, buf_max)
-        },
-        None => -(Errno::EINVAL as i32),
-    }
 }
 
 /// getrandom — fill buffer with random bytes from the host.
@@ -13225,11 +13187,18 @@ pub extern "C" fn kernel_trace_syscall(
     crate::syscall_trace::note(&mut WasmHostIO, pid, tid, nr, args);
 }
 
-/// Copy `pid`'s recent syscalls, one indented line each, into `out` (as
-/// much as fits); returns the full length in bytes.
+/// Copy into `out`, as much as fits, a line with the arguments of `pid`'s
+/// program and an indented one for each of its recent syscalls. Returns the
+/// full length in bytes.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_syscall_history(pid: u32, out_ptr: *mut u8, out_len: u32) -> u32 {
-    let text = crate::syscall_trace::history(&mut WasmHostIO, pid);
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    let calls = crate::syscall_trace::history(&mut WasmHostIO, pid);
+    let mut text = table.get(pid).map(crate::syscall_trace::arguments).unwrap_or_default();
+    if !calls.is_empty() {
+        text.push('\n');
+        text.push_str(&calls);
+    }
     let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
     let copied = text.len().min(out.len());
     out[..copied].copy_from_slice(&text.as_bytes()[..copied]);

@@ -6133,6 +6133,13 @@ way to do each of these:
   `kernel_push_argv` and `kernel_execve`). The answer was always no: a forked
   child goes on from its saved stack, and `posix_spawn` starts its program
   itself. `kernel_exit`, `kernel_clone` and `kernel_fork` stay.
+- **How a program starts:** with one system call, 417. The kernel writes the
+  arguments, the environment and the auxiliary vector to memory that the
+  program gives it, laid out as other Unix systems put them on a new stack. The
+  imports `kernel_get_argc`, `kernel_argv_read`, `kernel_environ_count`,
+  `kernel_environ_get` and `kernel_get_secure_exec`, with which startup code
+  copied string by string, are gone. Startup code sets no limits of its own any
+  more; `ARG_MAX` is the kernel's.
 - **A language runtime's time limit:** `__wasm_posix_vm_interrupt_after`, which
   PHP calls, is a function of libc and makes system call 416. It was an import
   that a host had to serve with a timer of its own, so it worked only in

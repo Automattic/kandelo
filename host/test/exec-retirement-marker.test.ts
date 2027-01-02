@@ -29,7 +29,7 @@ describe("exec worker retirement marker", () => {
     const view = new DataView(memory.buffer);
     view.setUint32(channelOffset + CH_SIG_SIGNUM, 9, true);
     view.setUint32(channelOffset + CH_SIG_SI_CODE, EXEC_RETIRE_SIGNAL_CODE, true);
-    const imports = buildKernelImportsForTest(memory, channelOffset, 4);
+    const imports = buildKernelImportsForTest(memory, channelOffset);
 
     // An ordinary Error reaches libc++'s noexcept handler instead of unwinding
     // the discarded image.
@@ -61,7 +61,7 @@ describe("exec worker retirement marker", () => {
       view.setUint32(channelOffset + CH_SIG_SI_CODE,
         mode === "exec" ? EXEC_RETIRE_SIGNAL_CODE : EXIT_RETIRE_SIGNAL_CODE, true);
     }
-    const imports = buildKernelImportsForTest(memory, channelOffset, 4);
+    const imports = buildKernelImportsForTest(memory, channelOffset);
     // Model the kernel's completed exit handshake without another Worker.
     const wait = vi.spyOn(Atomics, "wait").mockReturnValue("not-equal");
     try {
@@ -78,7 +78,7 @@ describe("exec worker retirement marker", () => {
     view.setUint32(channelOffset + CH_SIG_SIGNUM, 9, true);
     view.setUint32(channelOffset + CH_SIG_SI_CODE, EXIT_RETIRE_SIGNAL_CODE, true);
     view.setUint32(channelOffset + CH_SYSCALL, ABI_SYSCALLS.Getpid, true);
-    const imports = buildKernelImportsForTest(memory, channelOffset, 4);
+    const imports = buildKernelImportsForTest(memory, channelOffset);
     expect(() => (imports.kernel_exit as CallableFunction)(137)).toThrow(WebAssembly.RuntimeError);
     expect(view.getUint32(channelOffset + CH_SYSCALL, true)).toBe(ABI_SYSCALLS.Getpid);
     expect(view.getUint32(channelOffset + CH_SIG_SI_CODE, true)).toBe(EXIT_RETIRE_SIGNAL_CODE);
@@ -91,7 +91,7 @@ describe("exec worker retirement marker", () => {
     // Computer teardown may complete a PENDING request before dispatch has
     // consumed its flags. The exit import must not inherit that record path.
     view.setUint32(channelOffset + CH_REQUEST_FLAGS, CHANNEL_REQUEST_FLAG_OPAQUE_RECORD, true);
-    const imports = buildKernelImportsForTest(memory, channelOffset, 4);
+    const imports = buildKernelImportsForTest(memory, channelOffset);
     const flags: number[] = [];
     const wait = vi.spyOn(Atomics, "wait").mockImplementation(() => {
       flags.push(view.getUint32(channelOffset + CH_REQUEST_FLAGS, true));

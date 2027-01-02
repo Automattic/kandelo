@@ -167,10 +167,10 @@ describe("kernel process registration entry authority", () => {
     const seen: unknown[] = [];
     const { worker, take, processes } = takingMemory((pid) => {
       seen.push(worker.getProcessMemory(pid));
-      return { generation, secure: 1 };
+      return { generation };
     }, pointerWidth);
     const memory = processMemory();
-    expect(worker.registerProcess(71, memory, [65_536])).toEqual({ secureExec: true });
+    expect(worker.registerProcess(71, memory, [65_536])).toEqual({ runs: true });
     expect(seen).toEqual([undefined]);
     expect(worker.getProcessMemory(71)).toBe(memory);
     expect(take).toHaveBeenCalledExactlyOnceWith(71, 65_536n, 0n, 0, expect.anything(), PROGRAM_START.record_bytes);
