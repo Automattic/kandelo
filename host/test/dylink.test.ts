@@ -882,7 +882,7 @@ describe("a program that can fork", () => {
   it("refuses a library without instrumentation", () => {
     const owner = createTestForkActivationOwner();
     const { load } = loaderProcess().thread(withOwner(owner.owner));
-    expect(() => load("raw.so", raw("raw-in-forking"))).toThrow("requires complete ABI 43 side-boundary instrumentation");
+    expect(() => load("raw.so", raw("raw-in-forking"))).toThrow("requires complete side-boundary instrumentation");
     expect(owner.prepares).toEqual([]);
   });
 

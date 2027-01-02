@@ -1003,17 +1003,14 @@ void __kandelo_deliver_stack_fault(uintptr_t limit, uintptr_t base)
 }
 
 /* ================================================================== */
-/* Phase 2 opaque transport: guest self-marshalled channel record.     */
+/* A system call as a record.                                          */
 /*                                                                     */
-/* ADDITIVE / DORMANT. __marshal_channel_record encodes a syscall's    */
-/* pointer arguments into a `channel_record` (record ABI v1) laid at    */
-/* the channel DATA region, byte-for-byte matching the layout the       */
-/* runtime-core decoder                                                */
-/* (crates/runtime-core/src/channel_record_decode.rs) and the kernel   */
-/* reconstruction (channel_scratch.rs::prepare_channel_record) consume. */
-/* It is intentionally NOT wired into __do_syscall_impl; the atomic     */
-/* flip to the record path is Task 6. Per-syscall pointer knowledge     */
-/* comes entirely from the generated bits/kandelo_syscall_marshal.h     */
+/* __marshal_channel_record writes a system call with what its pointers */
+/* name into a `channel_record` (version 1) at the channel's DATA       */
+/* region. The kernel decodes it                                        */
+/* (crates/runtime-core/src/channel_record_decode.rs and                */
+/* channel_scratch.rs::prepare_channel_record). What a call's pointers  */
+/* name comes entirely from the generated bits/kandelo_syscall_marshal.h */
 /* table, whose single source of truth is                              */
 /* kandelo_shared::host_abi::SYSCALL_ARG_DESCRIPTORS.               */
 /*                                                                     */
@@ -1047,8 +1044,7 @@ static inline uint64_t kandelo_guest_memory_bytes(void) {
 }
 
 /* True when [ptr, ptr+len) lies fully within guest memory. A pointer argument
- * that fails this must NOT be read by the encoder: the legacy host path
- * bounds-checked every pointer and surfaced EFAULT, so an out-of-range span is
+ * that fails this must NOT be read by the encoder: an out-of-range span is
  * a fallback to the raw path (where the kernel returns the same EFAULT) rather
  * than an out-of-bounds trap in the guest. */
 static inline int kandelo_range_in_bounds(uintptr_t ptr, uint64_t len) {
@@ -1073,7 +1069,7 @@ static inline void kandelo_store_i64(uint8_t *p, int64_t v) {
 static const struct kandelo_marshal_syscall *
 kandelo_marshal_lookup(uint32_t syscall_number) {
     /* The generated table is sorted by syscall number; the table is small,
-     * so a linear scan keeps the dormant encoder simple. */
+     * so a linear scan is enough. */
     for (uint32_t i = 0; i < KANDELO_MARSHAL_SYSCALL_COUNT; i++) {
         if (kandelo_marshal_table[i].syscall_number == syscall_number)
             return &kandelo_marshal_table[i];
@@ -1084,7 +1080,7 @@ kandelo_marshal_lookup(uint32_t syscall_number) {
 /* Look up an ioctl request in the generated request->size/direction contract
  * (bits/kandelo_syscall_marshal.h, projected from
  * kandelo_shared::ioctl_contract). The table is sorted by request; a linear
- * scan keeps the dormant encoder simple. Returns NULL for an unknown request. */
+ * scan is enough. Returns NULL for an unknown request. */
 static const struct kandelo_ioctl_contract *
 kandelo_ioctl_lookup(uint32_t request) {
     for (uint32_t i = 0; i < KANDELO_IOCTL_CONTRACT_COUNT; i++) {
@@ -1156,7 +1152,7 @@ static long kandelo_marshal_arg_len(const struct kandelo_marshal_arg *arg,
 /* pointer width), so the guest self-marshals a generic In/Out/InOut    */
 /* span the kernel's `prepare_channel_record` lays back into the exact  */
 /* scratch layout the UNCHANGED `validate_special_layout`/dispatch      */
-/* accepts. DORMANT: reached only from the (dormant) record encoder.    */
+/* accepts.                                                             */
 /* ================================================================== */
 
 #define KANDELO_MARSHAL_NOT_SPECIAL (-2)
@@ -1790,7 +1786,7 @@ static long __do_syscall_impl(long n, long long a1, long long a2, long long a3,
 restart_wait_syscall:
     base = get_channel_base();
 
-    /* Phase 2 opaque transport (Option A). A non-RAW syscall self-marshals its
+    /* A non-RAW syscall self-marshals its
      * pointer arguments into a channel record at CH_DATA; the host transports
      * that region blindly and the kernel decodes it. RAW syscalls keep raw args
      * because the host owns their capability or blocking behaviour. On a record

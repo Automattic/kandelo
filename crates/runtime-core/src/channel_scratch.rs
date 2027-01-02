@@ -618,7 +618,7 @@ pub unsafe fn checked_cstr_len(
     Err(Errno::EFAULT)
 }
 
-/// Copy-back instruction for one record output span (Phase 2 opaque transport).
+/// Copy-back instruction for one record output span.
 ///
 /// After dispatch, the result bytes sitting in the contiguous scratch layout at
 /// `scratch_src` are copied into the channel data region at `channel_dest` (the
@@ -796,7 +796,7 @@ unsafe fn prepare_select_record(
 }
 
 /// Detect and prepare an opaque channel record at the head of a live channel
-/// scratch allocation (additive, dormant Phase 2 transport).
+/// scratch allocation.
 ///
 /// Today the host copies each pointer argument's bytes into the kernel scratch
 /// region and rewrites the six channel arg words to absolute scratch addresses
@@ -815,7 +815,7 @@ unsafe fn prepare_select_record(
 /// - `Some(Ok(prep))` when a well-formed record decoded and its flat spans were
 ///   laid into the region (`args` rewritten to scratch addresses).
 /// - `Some(Err(errno))` when a magic-bearing record is malformed or uses a span
-///   shape not yet reconstructable on this dormant path -- a truthful failure,
+///   shape that has no reconstruction -- a truthful failure,
 ///   never a silent success.
 ///
 /// The record's first `record_len` bytes are copied out ONCE before any
@@ -845,7 +845,7 @@ pub unsafe fn prepare_channel_record(
         Err(_) => return Some(Err(Errno::EINVAL)),
     };
 
-    // Peek the magic; a mismatch is the legacy path.
+    // Peek the magic; a mismatch is a call with its raw arguments.
     let read_u32_at = |offset: usize| -> u32 {
         // SAFETY: every caller proves `offset + 4 <= region_capacity` first.
         u32::from_le_bytes(unsafe {
@@ -1506,7 +1506,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Task 4 (Phase 2 opaque transport): kernel-side record preparation.
+    // Kernel-side record preparation.
     //
     // `prepare_channel_record` reconstructs the exact scratch layout + rewritten
     // arg words the host copy-in produces today, from a self-marshalled record.
@@ -1860,7 +1860,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Task 4b (Phase 2 opaque transport): nested iovec/msghdr reconstruction.
+    // Nested iovec/msghdr reconstruction.
     //
     // The record's nested regions are reconstructed into the exact
     // `KernelIovecWire`/`KernelMsghdrWire` scratch layout the UNCHANGED legacy
@@ -2085,17 +2085,14 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Task 5 (Phase 2 opaque transport): guest C-encoder byte-layout golden.
+    // Guest C-encoder byte-layout golden.
     //
     // `__marshal_channel_record` (libc/glue/channel_syscall.c) writes the exact
     // bytes assembled below. That C encoder cannot run inside this native Rust
     // test (it reads the `__channel_base` wasm global and the caller's linear
     // memory), so we hand-encode the record byte-for-byte per the encoder's
     // documented layout and prove the runtime-core decoder +
-    // `prepare_channel_record` consume it identically. This is the GOLDEN form
-    // of Task 5's round-trip; the "the C encoder actually emits these bytes"
-    // end-to-end assertion lands in Task 6, once the guest issues via the
-    // record path.
+    // `prepare_channel_record` consume it identically.
     // -----------------------------------------------------------------------
 
     use crate::channel_record_decode::{decode, Nested};
@@ -2270,7 +2267,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Task 5b (Phase 2 opaque transport): special-layout syscall families.
+    // Special-layout syscall families.
     //
     // The bespoke `validate_special_layout` families are NOT in the generated
     // descriptor header, so today they marshal scalar-only (their pointer args
@@ -2525,7 +2522,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Task 5c (Phase 2 opaque transport): the final three guest-side gaps.
+    // The final three guest-side gaps.
     //
     // One representative golden per gap the C encoder now covers: ioctl
     // request-sized buffers, select's timeout-as-scalar conversion, and semctl

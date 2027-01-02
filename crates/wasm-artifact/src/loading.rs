@@ -214,7 +214,7 @@ fn describe_claim(claim: WrongClaim) -> String {
 fn broken(facts: &ArtifactFacts, flags: u8, declared: Option<i32>) -> Option<String> {
     let host = kandelo_program_abi::ABI_VERSION;
     let Some(version) = declared else {
-        return Some("ABI 43 fork-instrumented side module is missing __abi_version; \
+        return Some("fork-instrumented side module is missing __abi_version; \
                      the activation-state capability epoch cannot be verified".into());
     };
     if i64::from(version) != i64::from(host) {
@@ -248,7 +248,7 @@ impl Library {
         // A `fork` that only fails saves nothing.
         let forks = self.forks && role != Role::NonForking;
         if role == Role::Forking && !self.instrumented {
-            return Some("fork-capable process requires complete ABI 43 side-boundary instrumentation; \
+            return Some("fork-capable process requires complete side-boundary instrumentation; \
                          rebuild the side module with wasm-fork-instrument");
         }
         // WHY refused here and not when one suspends: a function without

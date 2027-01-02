@@ -280,7 +280,7 @@ fn requires_each_export_once() {
         );
         assert_eq!(
             edited(&clause, &format!("{clause} {clause}")),
-            format!("duplicate ABI 43 wasm-fork-instrument export {}", export.name)
+            format!("duplicate wasm-fork-instrument export {}", export.name)
         );
     }
 }
@@ -299,17 +299,17 @@ fn rejects_repeated_imports_and_another_number_of_memories() {
     let fork = r#"(import "kernel" "kernel_fork" (func (param i32) (result i32)))"#;
     assert_eq!(
         edited(fork, &format!("{fork}\n{fork}")),
-        "duplicate ABI 43 process-fork import kernel.kernel_fork"
+        "duplicate process-fork import kernel.kernel_fork"
     );
     let commit = r#"(import "env" "__kandelo_fork_module_state_record_commit" (func (param i32) (result )))"#;
     assert_eq!(
         edited(commit, &format!("{commit}\n{commit}")),
-        "duplicate ABI 43 fork-runtime import env.__kandelo_fork_module_state_record_commit"
+        "duplicate fork-runtime import env.__kandelo_fork_module_state_record_commit"
     );
     for (memories, found) in [("", 0), ("(memory 1) (memory 1)", 2)] {
         assert_eq!(
             edited("(memory 1)", memories),
-            format!("ABI 43 fork instrumentation requires exactly one module memory, found {found}")
+            format!("fork instrumentation requires exactly one module memory, found {found}")
         );
     }
 }
@@ -394,7 +394,7 @@ fn rejects_the_wrong_process_fork_signature() {
     let mut fixture = Fixture::new(4);
     fixture.kernel_fork_params = "";
     assert!(contract(&fixture).contains(
-        &"ABI 43 process-fork import kernel.kernel_fork has the wrong signature; expected (i32) -> (i32)"
+        &"process-fork import kernel.kernel_fork has the wrong signature; expected (i32) -> (i32)"
             .to_string()
     ));
     assert!(!has_complete_fork_instrumentation(&fixture.bytes()));
@@ -464,7 +464,7 @@ fn rejects_pointer_width_drift_between_descriptor_and_memory() {
     let mut fixture = Fixture::new(8);
     fixture.memory64 = Some(false);
     assert!(contract(&fixture).contains(
-        &"ABI 43 linked-frame descriptor declares an 8-byte pointer but the module memory uses 4-byte addresses"
+        &"linked-frame descriptor declares an 8-byte pointer but the module memory uses 4-byte addresses"
             .to_string()
     ));
 
@@ -477,8 +477,8 @@ fn rejects_pointer_width_drift_between_descriptor_and_memory() {
             .any(|f| f.ends_with("pointer width 4 does not match linked frames 8"))
     );
     for reason in [
-        "ABI 43 wasm-fork-instrument export kandelo_fork_unwind_begin has the wrong signature; expected (i64) -> ()",
-        "ABI 43 fork-runtime import env.__kandelo_fork_ref_scratch_reserve has the wrong signature; expected (i64) -> (i64)",
+        "wasm-fork-instrument export kandelo_fork_unwind_begin has the wrong signature; expected (i64) -> ()",
+        "fork-runtime import env.__kandelo_fork_ref_scratch_reserve has the wrong signature; expected (i64) -> (i64)",
     ] {
         assert!(failures.iter().any(|f| f == reason), "{reason}: {failures:?}");
     }
